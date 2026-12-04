@@ -13,6 +13,8 @@
   </tr>
 </table>
 
+**▶ Try it in your browser:** the [RoboArm playground](https://huggingface.co/spaces/robomotic/roboarm-playground) on Hugging Face lets you move the joints and drag a target for inverse kinematics, using the real MuJoCo model running in WebAssembly.
+
 ## At a glance
 
 | | |
@@ -40,6 +42,7 @@ Each servo has two bus connectors, so one cable runs from the URT-2 adapter to t
 | [`hardware/print`](hardware/print) | Printable STL parts, Bambu Studio project and print presets |
 | [`hardware/pcb`](hardware/pcb) | Electronics and PCB design |
 | [`software/simulation/mujoco`](software/simulation/mujoco) | MuJoCo model of the arm, with servo model and simulation scripts |
+| [`software/web`](software/web) | Browser playground (forward/inverse kinematics with MuJoCo WASM), published as a Hugging Face Space |
 | [`software`](software) | Host-side control software |
 | [`firmware`](firmware) | Controller firmware |
 | [`docs/images`](docs/images) | Pictures used in the documentation |

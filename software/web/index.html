@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RoboArm playground: forward and inverse kinematics in MuJoCo</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="viewport"></div>
+
+  <aside id="panel">
+    <header>
+      <h1>RoboArm playground</h1>
+      <p class="sub">The Spinworks desktop arm, simulated with MuJoCo running in your browser.</p>
+    </header>
+
+    <div class="tabs" role="tablist">
+      <button class="tab active" data-mode="fk" role="tab">Forward kinematics</button>
+      <button class="tab" data-mode="ik" role="tab">Inverse kinematics</button>
+    </div>
+
+    <section id="fk-section">
+      <p class="hint">Move the joints and watch where the gripper goes.</p>
+      <div id="joint-sliders"></div>
+    </section>
+
+    <section id="ik-section" hidden>
+      <p class="hint">Drag the red target in the 3D view, or type a position. The arm reaches for it.</p>
+      <div class="xyz">
+        <label>x <input type="number" id="tx" step="5"> mm</label>
+        <label>y <input type="number" id="ty" step="5"> mm</label>
+        <label>z <input type="number" id="tz" step="5"> mm</label>
+      </div>
+      <div class="row">
+        <label>Solver
+          <select id="solver">
+            <option value="analytic">Closed form (two-link)</option>
+            <option value="dls">Numerical (MuJoCo Jacobian, damped least squares)</option>
+          </select>
+        </label>
+      </div>
+      <div class="row">
+        <label>Elbow
+          <select id="elbow">
+            <option value="up">Up</option>
+            <option value="down">Down</option>
+          </select>
+        </label>
+      </div>
+      <div id="ik-status" class="status"></div>
+      <div class="row">
+        <label>Gripper
+          <input type="range" id="ik-gripper" min="0" max="1" step="0.01" value="0.5">
+        </label>
+      </div>
+    </section>
+
+    <section>
+      <h2>Gripper tip</h2>
+      <table class="readout">
+        <tr><th>x</th><td id="px">–</td><th>y</th><td id="py">–</td><th>z</th><td id="pz">–</td></tr>
+      </table>
+      <h2>Joints</h2>
+      <table class="readout" id="joint-readout"></table>
+      <label class="check"><input type="checkbox" id="show-workspace" checked> Show reachable area</label>
+    </section>
+
+    <section>
+      <h2>Poses</h2>
+      <div class="buttons" id="presets"></div>
+      <div class="buttons">
+        <button id="share">Copy link to this pose</button>
+      </div>
+    </section>
+
+    <footer>
+      <span id="load-status">Loading MuJoCo…</span><br>
+      <a href="https://github.com/spinworks-tech/RoboArm" target="_blank" rel="noopener">github.com/spinworks-tech/RoboArm</a>
+    </footer>
+  </aside>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
