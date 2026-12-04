@@ -1,0 +1,97 @@
+<mujoco model="braccio_hd1910_light">
+  <compiler angle="radian" meshdir="meshes" inertiafromgeom="false" autolimits="true"/>
+  <option timestep="0.001" integrator="implicitfast"/>
+  <visual><global azimuth="135" elevation="-15"/><map znear="0.001"/></visual>
+  <statistic center="0 0 0.15" extent="0.35"/>
+  <default>
+    <geom contype="0" conaffinity="0" group="1"/>
+  </default>
+  <asset>
+    <texture name="griglia" type="2d" builtin="checker" rgb1="0.92 0.92 0.92" rgb2="0.85 0.85 0.85" width="300" height="300"/>
+    <material name="piano" texture="griglia" texrepeat="8 8"/>
+    <mesh name="base__J1_base" file="base__J1_base.stl"/>
+    <mesh name="base__J1_HD1910_motore" file="base__J1_HD1910_motore.stl"/>
+    <mesh name="spalla__J1_spalla" file="spalla__J1_spalla.stl"/>
+    <mesh name="spalla__J2_HD1910_motore" file="spalla__J2_HD1910_motore.stl"/>
+    <mesh name="spalla__vite_M2x6" file="spalla__vite_M2x6.stl"/>
+    <mesh name="braccio__link_L2_001" file="braccio__link_L2_001.stl"/>
+    <mesh name="braccio__J3_HD1910_motore" file="braccio__J3_HD1910_motore.stl"/>
+    <mesh name="avambraccio__link_L2_002" file="avambraccio__link_L2_002.stl"/>
+    <mesh name="avambraccio__J4_HD1910_motore" file="avambraccio__J4_HD1910_motore.stl"/>
+    <mesh name="avambraccio__main_frame_Right" file="avambraccio__main_frame_Right.stl"/>
+    <mesh name="avambraccio__vite_M2x6_output_J4_001" file="avambraccio__vite_M2x6_output_J4_001.stl"/>
+    <mesh name="pignone__Main_gear" file="pignone__Main_gear.stl"/>
+    <mesh name="pignone__vite_M2x6_output_J4" file="pignone__vite_M2x6_output_J4.stl"/>
+    <mesh name="pignone__rondella_M2_output_J4" file="pignone__rondella_M2_output_J4.stl"/>
+    <mesh name="dito_dx__Trapezio_001" file="dito_dx__Trapezio_001.stl"/>
+    <mesh name="dito_dx__Rack_Gear_001" file="dito_dx__Rack_Gear_001.stl"/>
+    <mesh name="dito_dx__gripper" file="dito_dx__gripper.stl"/>
+    <mesh name="dito_sx__Trapezio_002" file="dito_sx__Trapezio_002.stl"/>
+    <mesh name="dito_sx__Rack_Gear_002" file="dito_sx__Rack_Gear_002.stl"/>
+    <mesh name="dito_sx__gripper_001" file="dito_sx__gripper_001.stl"/>
+  </asset>
+  <worldbody>
+    <light pos="0.3 -0.6 1.0" dir="-0.3 0.6 -1"/>
+    <geom name="piano" type="plane" size="0.4 0.4 0.01" material="piano" group="0"/>
+    <geom type="mesh" mesh="base__J1_base" rgba="0.80 0.55 0.25 1"/>
+<geom type="mesh" mesh="base__J1_HD1910_motore" rgba="0.20 0.20 0.22 1"/>
+    <body name="spalla" pos="-0 0 0.031">
+      <inertial pos="-2.1e-05 0.006987 0.01783" mass="0.033283" fullinertia="8.59845e-06 6.50613e-06 4.70761e-06 -1.10253e-08 -3.2832e-08 1.02659e-06"/>
+      <joint name="J1" type="hinge" axis="0 0 1" range="-3.14 3.14" armature="0.002" damping="0.005" frictionloss="0.02"/>
+      <geom type="mesh" mesh="spalla__J1_spalla" rgba="0.80 0.55 0.25 1"/>
+<geom type="mesh" mesh="spalla__J2_HD1910_motore" rgba="0.20 0.20 0.22 1"/>
+<geom type="mesh" mesh="spalla__vite_M2x6" rgba="0.62 0.63 0.66 1"/>
+      <body name="braccio" pos="0 -0.012 0.03">
+        <inertial pos="9.8e-05 0.007054 0.08288" mass="0.031958" fullinertia="3.34051e-05 3.19163e-05 3.60541e-06 6.27002e-09 -3.78732e-08 -4.12107e-06"/>
+        <joint name="J2" type="hinge" axis="0 -1 0" range="-2.1 2.1" armature="0.002" damping="0.005" frictionloss="0.02"/>
+        <geom type="mesh" mesh="braccio__link_L2_001" rgba="0.80 0.55 0.25 1"/>
+<geom type="mesh" mesh="braccio__J3_HD1910_motore" rgba="0.20 0.20 0.22 1"/>
+        <body name="avambraccio" pos="1.1e-05 0.0263 0.104">
+          <inertial pos="0.006083 0.002269 0.076611" mass="0.034985" fullinertia="2.99056e-05 3.20601e-05 4.58639e-06 -4.37477e-08 -2.34011e-06 -1.30918e-07"/>
+          <joint name="J3" type="hinge" axis="0 1 0" range="-2.6 2.6" armature="0.002" damping="0.005" frictionloss="0.02"/>
+          <geom type="mesh" mesh="avambraccio__link_L2_002" rgba="0.80 0.55 0.25 1"/>
+<geom type="mesh" mesh="avambraccio__J4_HD1910_motore" rgba="0.20 0.20 0.22 1"/>
+<geom type="mesh" mesh="avambraccio__main_frame_Right" rgba="0.80 0.55 0.25 1"/>
+<geom type="mesh" mesh="avambraccio__vite_M2x6_output_J4_001" rgba="0.62 0.63 0.66 1"/>
+          <body name="pignone" pos="0 0.0024 0.102122">
+            <inertial pos="0 -0 0.004155" mass="0.000754" fullinertia="9.93558e-09 9.93559e-09 1.10063e-08 1.03255e-15 6.12338e-13 -5.27527e-13"/>
+            <joint name="J4" type="hinge" axis="0 0 1" range="-1.3928 1.2460" armature="0.002" damping="0.005" frictionloss="0.02"/>
+            <geom type="mesh" mesh="pignone__Main_gear" rgba="0.80 0.55 0.25 1"/>
+<geom type="mesh" mesh="pignone__vite_M2x6_output_J4" rgba="0.62 0.63 0.66 1"/>
+<geom type="mesh" mesh="pignone__rondella_M2_output_J4" rgba="0.62 0.63 0.66 1"/>
+          </body>
+          <body name="dito_dx" pos="0 -0.00368 0.108612">
+            <inertial pos="-0.006845 0.00309 0.006501" mass="0.00268" fullinertia="1.81943e-07 2.57146e-07 1.80796e-07 3.62378e-08 3.26251e-08 -4.8153e-08"/>
+            <joint name="dito_dx" type="slide" axis="1 0 0" range="-0.006964 0.006230" damping="0.5"/>
+            <geom type="mesh" mesh="dito_dx__Trapezio_001" rgba="0.80 0.55 0.25 1"/>
+<geom type="mesh" mesh="dito_dx__Rack_Gear_001" rgba="0.80 0.55 0.25 1"/>
+<geom type="mesh" mesh="dito_dx__gripper" rgba="0.80 0.55 0.25 1"/>
+          </body>
+          <body name="dito_sx" pos="0 0.00848 0.108612">
+            <inertial pos="0.006889 -0.003117 0.006544" mass="0.002709" fullinertia="1.83537e-07 2.58502e-07 1.81034e-07 3.63659e-08 -3.27027e-08 4.85577e-08"/>
+            <joint name="dito_sx" type="slide" axis="1 0 0" range="-0.006230 0.006964" damping="0.5"/>
+            <geom type="mesh" mesh="dito_sx__Trapezio_002" rgba="0.80 0.55 0.25 1"/>
+<geom type="mesh" mesh="dito_sx__Rack_Gear_002" rgba="0.80 0.55 0.25 1"/>
+<geom type="mesh" mesh="dito_sx__gripper_001" rgba="0.80 0.55 0.25 1"/>
+          </body>
+          <body name="carico" pos="-8.59145e-14 0.0024 0.1218">
+            <inertial pos="0 0 0" mass="0.01" diaginertia="1e-7 1e-7 1e-7"/>
+            <geom type="box" size="0.006 0.006 0.006" rgba="0.75 0.22 0.17 0.6"/>
+            <site name="tcp" size="0.002" rgba="0.75 0.22 0.17 1"/>
+          </body>
+        </body>
+      </body>
+    </body>
+  </worldbody>
+  <equality>
+    <!-- cremagliere: la corsa di ogni dito e' raggio primitivo x angolo del pignone -->
+    <joint joint1="dito_dx" joint2="J4" polycoef="0 0.005 0 0 0" solref="0.002 1" solimp="0.99 0.999 0.0001"/>
+    <joint joint1="dito_sx" joint2="J4" polycoef="0 -0.005 0 0 0" solref="0.002 1" solimp="0.99 0.999 0.0001"/>
+  </equality>
+  <actuator>
+    <motor name="m_J1" joint="J1" ctrllimited="false"/>
+    <motor name="m_J2" joint="J2" ctrllimited="false"/>
+    <motor name="m_J3" joint="J3" ctrllimited="false"/>
+    <motor name="m_J4" joint="J4" ctrllimited="false"/>
+  </actuator>
+</mujoco>

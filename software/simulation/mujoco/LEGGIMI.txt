@@ -1,0 +1,49 @@
+BRACCIO 3+1 GIUNTI "LIGHT" CON SERVO FEETECH HD-1910 - MODELLO MUJOCO
+======================================================================
+
+Contenuto
+---------
+braccio_hd1910_light.xml   modello MuJoCo (MJCF) pronto da aprire
+meshes/                    20 mesh STL dei pezzi (in metri), usate dall'XML: tenere la cartella accanto all'XML
+modello_light.json         masse, baricentri, inerzie, assi e corse della pinza (esportati dal CAD Blender)
+braccio_hd1910_light.py    modello dei motori + simulazione (genera di nuovo l'XML dal JSON)
+loop_forze.py              il robot ripete una sequenza di movimenti e puoi spingerlo col mouse
+
+Requisiti
+---------
+Python 3.10 o piu' recente:
+    pip install mujoco numpy matplotlib
+
+Come si usa
+-----------
+1) Solo vedere il modello (senza motori: il braccio cade per gravita', gli slider "Control" danno coppie a mano):
+       python -m mujoco.viewer --mjcf braccio_hd1910_light.xml
+2) Movimento in loop con forze applicabili col mouse:
+       python loop_forze.py              (opzioni: --morbido 0.3  --lento 2  --carico 0.02)
+3) Coppie statiche, simulazione e grafico in risultati/:
+       python braccio_hd1910_light.py
+       python braccio_hd1910_light.py --viewer      traiettoria nel viewer
+       python braccio_hd1910_light.py --compensa    compensazione di gravita': il braccio resta dove lo lasci
+
+Nel viewer: doppio clic su un pezzo per selezionarlo, poi
+    Ctrl + tasto destro e trascina  -> forza
+    Ctrl + tasto sinistro e trascina -> coppia
+Spazio = pausa, Backspace = reset.
+
+Modello
+-------
+Giunti (q = 0: braccio eretto, pinza nella posa del CAD):
+    J1  base, rotazione attorno a z
+    J2  spalla, asse -y  (q2 = -90 gradi -> braccio orizzontale verso +x)
+    J3  gomito, asse +y
+    J4  pignone della pinza (modulo 0,5, 20 denti, raggio primitivo 5 mm);
+        le due dita sono slitte accoppiate: corsa dito = 5 mm x angolo di J4
+L2 = L3 = 104 mm. Carico di 10 g al centro delle dita (modificabile con --carico).
+Masse dal CAD: parti stampate in PLA pieno (1240 kg/m^3), viti in acciaio, motori 21 g.
+Collisioni disattivate (il braccio puo' attraversare se stesso e il piano).
+
+Motori Feetech HD-1910 (VALORI DI PARTENZA, NON MISURATI):
+    6 V, kt = 0,65 N*m/A, R = 3,3 ohm  -> stallo 1,18 N*m, velocita' a vuoto 9,2 rad/s (dati di targa)
+    limite di corrente 2 A, inerzia riflessa 0,002 kg*m^2, attrito secco 0,02 N*m, viscoso 0,005 N*m*s/rad,
+    controllo di posizione Kp = 30 V/rad, Kd = 0,5 V*s/rad
+    -> si modificano nella classe HD1910 in braccio_hd1910_light.py
