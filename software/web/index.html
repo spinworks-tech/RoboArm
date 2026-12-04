@@ -15,7 +15,9 @@
   </script>
 </head>
 <body>
-  <div id="viewport"></div>
+  <div id="viewport">
+    <div class="credit">Designed by Cristiano Granchelli</div>
+  </div>
 
   <aside id="panel">
     <header>
@@ -72,6 +74,36 @@
       <h2>Joints</h2>
       <table class="readout" id="joint-readout"></table>
       <label class="check"><input type="checkbox" id="show-workspace" checked> Show reachable area</label>
+    </section>
+
+    <section id="power-section">
+      <h2>Power</h2>
+      <label class="check"><input type="checkbox" id="phys"> Simulate the motors (moves take time, like the real arm)</label>
+      <div class="row"><label>Supply voltage <input type="range" id="volt" min="4.8" max="8.4" step="0.1" value="6"> <span id="volt-v" class="val">6.0 V</span></label></div>
+      <div class="row"><label>Payload <input type="range" id="payload" min="0" max="200" step="5" value="10"> <span id="payload-v" class="val">10 g</span></label></div>
+      <div class="row"><label>Move time <input type="range" id="movetime" min="0.3" max="3" step="0.1" value="1.5"> <span id="movetime-v" class="val">1.5 s</span></label></div>
+      <p class="note" id="motor-note"></p>
+
+      <table class="readout" id="power-table"></table>
+      <div class="supply">Supply: <b id="isup">–</b> A · <b id="psup">–</b> W</div>
+
+      <div id="power-static">
+        <p class="note">This is the current needed to <em>hold</em> the pose against gravity. Turn on the motor simulation to see the current while the arm moves.</p>
+      </div>
+
+      <div id="power-live" hidden>
+        <canvas id="chart"></canvas>
+        <table class="readout">
+          <tr><th>Peak since reset</th><td id="peak">–</td><th>Suggested supply</th><td id="psu">–</td></tr>
+        </table>
+        <div id="move-stats" class="note"></div>
+        <div id="cycle-stats" class="note"></div>
+      </div>
+      <div class="buttons">
+        <button id="cycle">Run test cycle</button>
+        <button id="reset-peak">Reset peak</button>
+      </div>
+      <p class="note">The motor values (kt 0.65 N·m/A, R 3.3 Ω, 2 A limit) are starting estimates from the simulation, not measurements yet. Only the motors' current is counted: not the servos' own electronics, and no energy is recovered when braking. The suggested supply is 1.5 × the peak seen.</p>
     </section>
 
     <section>

@@ -1,5 +1,5 @@
-// RoboArm playground: forward and inverse kinematics of the Spinworks arm,
-// using the official MuJoCo WebAssembly bindings and three.js.
+// RoboArm playground: forward and inverse kinematics of the Spinworks arm, plus a
+// motor and power simulation, using the official MuJoCo WebAssembly bindings and three.js.
 
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -13,10 +13,19 @@ const MODEL_FILE = 'braccio_hd1910_light.xml';
 
 const ARM_JOINTS = ['J1', 'J2', 'J3'];
 const GRIPPER_JOINT = 'J4';
+const ALL_JOINTS = [...ARM_JOINTS, GRIPPER_JOINT];
 const FINGERS = [['dito_dx', 0.005], ['dito_sx', -0.005]]; // finger travel = coef * J4 (rack and pinion)
 const TCP_SITE = 'tcp';
+const PAYLOAD_BODY = 'carico';
 const DEG = Math.PI / 180;
 const TICKS_PER_RAD = 4096 / (2 * Math.PI); // HD1910: 4096 steps per turn
+
+// Feetech HD1910 motor model: the same starting values as HD1910 in
+// software/simulation/mujoco/braccio_hd1910_light.py (not measured yet).
+//   u = clamp(Kp (q_ref - q) - Kd w, -V, V)     voltage from the servo's position loop
+//   i = clamp((u - kt w) / R, -Imax, Imax)       motor current
+//   tau = kt i                                   output torque
+const MOTOR = { kt: 0.65, R: 3.3, Imax: 2.0, Kp: 30.0, Kd: 0.5 };
 
 const $ = (id) => document.getElementById(id);
 const status = (msg, bad = false) => {
@@ -27,11 +36,13 @@ const status = (msg, bad = false) => {
 
 // ---------------------------------------------------------------- MuJoCo
 
-let mujoco, model, data;
-const joint = {}; // name -> { id, adr, lo, hi }
+let mujoco, model, data, dataK; // data: what is shown and simulated; dataK: scratch for IK
+const joint = {}; // name -> { id, adr, dof, lo, hi, act }
 let tcpSite = -1;
-let geo = null;  // arm geometry for the closed-form solver
+let payloadBody = -1;
+let geo = null; // arm geometry for the closed-form solver
 let jacp, jacr;
+let timestep = 0.001;
 
 async function loadModel() {
   const { default: loadMujoco } = await import(MUJOCO_BASE + 'mujoco.js');
@@ -54,16 +65,26 @@ async function loadModel() {
   for (const [f, bytes] of buffers) vfs.addBuffer((meshdir ? meshdir + '/' : '') + f, bytes);
   model = mujoco.MjModel.from_xml_string(xmlText, vfs);
   data = new mujoco.MjData(model);
+  dataK = new mujoco.MjData(model);
+  timestep = model.opt.timestep;
 
   const JOINT = mujoco.mjtObj.mjOBJ_JOINT.value;
-  for (const name of [...ARM_JOINTS, GRIPPER_JOINT, ...FINGERS.map((f) => f[0])]) {
+  const ACT = mujoco.mjtObj.mjOBJ_ACTUATOR.value;
+  for (const name of [...ALL_JOINTS, ...FINGERS.map((f) => f[0])]) {
     const id = mujoco.mj_name2id(model, JOINT, name);
     if (id < 0) throw new Error(`Joint "${name}" not found in the model`);
     const r = model.jnt_range;
-    joint[name] = { id, adr: model.jnt_qposadr[id], lo: r[2 * id], hi: r[2 * id + 1] };
+    joint[name] = {
+      id, adr: model.jnt_qposadr[id], dof: model.jnt_dofadr[id], lo: r[2 * id], hi: r[2 * id + 1],
+      act: mujoco.mj_name2id(model, ACT, 'm_' + name),
+    };
+  }
+  for (const name of ALL_JOINTS) {
+    if (joint[name].act < 0) throw new Error(`Actuator "m_${name}" not found in the model`);
   }
   tcpSite = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SITE.value, TCP_SITE);
   if (tcpSite < 0) throw new Error(`Site "${TCP_SITE}" not found in the model`);
+  payloadBody = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY.value, PAYLOAD_BODY);
 
   geo = armGeometry();
   jacp = new mujoco.DoubleBuffer(3 * model.nv);
@@ -101,28 +122,211 @@ function armGeometry() {
   };
 }
 
-// q = [J1, J2, J3, J4] in radians
-function setPose(q) {
-  const qpos = data.qpos;
-  ARM_JOINTS.forEach((n, i) => { qpos[joint[n].adr] = clamp(q[i], joint[n].lo, joint[n].hi); });
-  const g = clamp(q[3], joint[GRIPPER_JOINT].lo, joint[GRIPPER_JOINT].hi);
-  qpos[joint[GRIPPER_JOINT].adr] = g;
-  for (const [name, coef] of FINGERS) qpos[joint[name].adr] = clamp(coef * g, joint[name].lo, joint[name].hi);
-  mujoco.mj_forward(model, data);
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+const clampPose = (q) => ALL_JOINTS.map((n, i) => clamp(q[i], joint[n].lo, joint[n].hi));
+
+// Set q = [J1, J2, J3, J4] (radians) directly, with the fingers following J4.
+function setPose(d, q) {
+  const qpos = d.qpos;
+  const c = clampPose(q);
+  ALL_JOINTS.forEach((n, i) => { qpos[joint[n].adr] = c[i]; });
+  for (const [name, coef] of FINGERS) qpos[joint[name].adr] = clamp(coef * c[3], joint[name].lo, joint[name].hi);
+  d.qvel.fill(0);
+  mujoco.mj_forward(model, d);
 }
 
-function getPose() {
-  const qpos = data.qpos;
-  return [...ARM_JOINTS, GRIPPER_JOINT].map((n) => qpos[joint[n].adr]);
+function readPose(d) {
+  const qpos = d.qpos;
+  return ALL_JOINTS.map((n) => qpos[joint[n].adr]);
 }
 
-function tcpPos() {
-  const p = data.site_xpos;
+function tcpPos(d) {
+  const p = d.site_xpos;
   return [p[3 * tcpSite], p[3 * tcpSite + 1], p[3 * tcpSite + 2]];
 }
 
-const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
-const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+function tipOf(q) {
+  setPose(dataK, q);
+  return tcpPos(dataK);
+}
+
+// ---------------------------------------------------------------- commands
+// In kinematic mode a command moves the arm instantly. In motor mode it starts a
+// smooth (minimum-jerk) move of the servo references, and the physics follows.
+
+const phys = {
+  on: false,
+  V: 6.0,
+  moveTime: 1.5,
+  ref: [0, 0, 0, 0],      // servo position references (rad)
+  move: null,             // { q0, q1, t0, T }
+  queue: [],              // test cycle steps
+  cycle: null,            // test cycle statistics
+  out: ALL_JOINTS.map(() => ({ u: 0, i: 0, tau: 0 })),
+  supplyI: 0,
+  supplyP: 0,
+  peakI: 0,
+  last: null,             // statistics of the last move
+  history: [],            // [t, I, P] for the chart
+};
+
+let command = [0, 0, 0, 0]; // last commanded pose
+
+function commandPose(q, T = phys.moveTime) {
+  command = clampPose(q);
+  if (phys.on) {
+    startMove(command, T);
+  } else {
+    setPose(data, command);
+    updateStatic();
+  }
+  syncSliders();
+  updateReadouts();
+}
+
+const minJerk = (s) => 10 * s ** 3 - 15 * s ** 4 + 6 * s ** 5;
+
+function refAt(t) {
+  const m = phys.move;
+  if (!m) return phys.ref;
+  const s = clamp((t - m.t0) / m.T, 0, 1);
+  return m.q0.map((a, k) => a + (m.q1[k] - a) * minJerk(s));
+}
+
+function startMove(q1, T) {
+  phys.move = { q0: refAt(data.time).slice(), q1: q1.slice(), t0: data.time, T: Math.max(T, 0.05) };
+  phys.last = { t0: data.time, peakI: 0, energy: 0, done: false, T: phys.move.T };
+}
+
+function setPhysics(on) {
+  phys.on = on;
+  if (on) {
+    const q = readPose(data);
+    setPose(data, q);
+    phys.ref = q.slice();
+    phys.move = null;
+    phys.history = [];
+  } else {
+    phys.queue = [];
+    phys.cycle = null;
+    command = readPose(data);
+    setPose(data, command);
+    updateStatic();
+  }
+  $('power-live').hidden = !on;
+  $('power-static').hidden = on;
+  syncSliders();
+  updateReadouts();
+}
+
+// One physics step with the HD1910 model on every joint.
+function physicsStep(views) {
+  const { qpos, qvel, ctrl } = views;
+  const ref = refAt(data.time);
+  phys.ref = ref;
+  let p = 0;
+  ALL_JOINTS.forEach((n, k) => {
+    const j = joint[n];
+    const q = qpos[j.adr];
+    const w = qvel[j.dof];
+    const u = clamp(MOTOR.Kp * (ref[k] - q) - MOTOR.Kd * w, -phys.V, phys.V);
+    const i = clamp((u - MOTOR.kt * w) / MOTOR.R, -MOTOR.Imax, MOTOR.Imax);
+    const tau = MOTOR.kt * i;
+    ctrl[j.act] = tau;
+    const o = phys.out[k];
+    o.u = u; o.i = i; o.tau = tau;
+    p += Math.max(u * i, 0); // power drawn from the supply; braking energy is not returned
+  });
+  mujoco.mj_step(model, data);
+  phys.supplyP = p;
+  phys.supplyI = p / phys.V;
+  phys.peakI = Math.max(phys.peakI, phys.supplyI);
+  for (const stats of [phys.last, phys.cycle]) {
+    if (!stats || stats.done) continue;
+    stats.peakI = Math.max(stats.peakI, phys.supplyI);
+    stats.energy += p * timestep;
+    stats.charge = (stats.charge || 0) + phys.supplyI * timestep;
+  }
+}
+
+function advancePhysics(frameDt) {
+  const steps = Math.min(Math.round(frameDt / timestep), 50);
+  const views = { qpos: data.qpos, qvel: data.qvel, ctrl: data.ctrl };
+  for (let s = 0; s < steps; s++) {
+    physicsStep(views);
+    const m = phys.move;
+    if (m && data.time >= m.t0 + m.T) {
+      phys.ref = m.q1.slice();
+      phys.move = null;
+      if (phys.last && !phys.last.done) {
+        phys.last.done = true;
+        phys.last.duration = data.time - phys.last.t0;
+        showMoveStats();
+      }
+      nextCycleStep();
+    }
+  }
+  phys.history.push([data.time, phys.supplyI, phys.supplyP]);
+  while (phys.history.length && data.time - phys.history[0][0] > 8) phys.history.shift();
+}
+
+// Holding current at a static pose: gravity torque from MuJoCo -> current -> power.
+function updateStatic() {
+  setPose(data, command);
+  const bias = data.qfrc_bias;
+  let p = 0;
+  const rows = ALL_JOINTS.map((n, k) => {
+    const tau = bias[joint[n].dof];
+    const i = tau / MOTOR.kt;
+    p += i * i * MOTOR.R;
+    phys.out[k] = { u: i * MOTOR.R, i, tau };
+    return { tau, i };
+  });
+  phys.supplyP = p;
+  phys.supplyI = p / phys.V;
+  return rows;
+}
+
+// Test cycle, like the Python simulation: home -> horizontal -> close the
+// gripper -> hold -> open -> home.
+function startCycle() {
+  if (!phys.on) { $('phys').checked = true; setPhysics(true); }
+  const closed = joint[GRIPPER_JOINT].hi;
+  phys.queue = [
+    { q: [0, 0, 0, 0], T: 1.0 },
+    { q: [0, -90 * DEG, 0, 0], T: 2.0 },
+    { q: [0, -90 * DEG, 0, closed], T: 1.0 },
+    { hold: 1.5 },
+    { q: [0, -90 * DEG, 0, 0], T: 1.0 },
+    { q: [0, 0, 0, 0], T: 2.0 },
+  ];
+  phys.cycle = { t0: data.time, peakI: 0, energy: 0, charge: 0, done: false };
+  $('cycle-stats').textContent = 'Test cycle running…';
+  nextCycleStep();
+}
+
+function nextCycleStep() {
+  if (!phys.queue.length) {
+    if (phys.cycle && !phys.cycle.done) {
+      const c = phys.cycle;
+      c.done = true;
+      const dur = data.time - c.t0;
+      $('cycle-stats').innerHTML =
+        `Test cycle (${dur.toFixed(1)} s): peak <b>${c.peakI.toFixed(2)} A</b>, ` +
+        `average ${(c.charge / dur).toFixed(2)} A, energy ${c.energy.toFixed(1)} J (${(c.energy / 3.6).toFixed(2)} mWh)`;
+    }
+    return;
+  }
+  const step = phys.queue.shift();
+  if (step.hold) {
+    phys.move = { q0: phys.ref.slice(), q1: phys.ref.slice(), t0: data.time, T: step.hold };
+  } else {
+    command = step.q;
+    startMove(step.q, step.T);
+    syncSliders();
+  }
+}
 
 // ---------------------------------------------------------------- IK
 
@@ -150,20 +354,20 @@ function solveAnalytic(target, elbowUp) {
 
 // Numerical: damped least squares on the MuJoCo site Jacobian (J1..J3).
 function solveDLS(target, elbowUp, gripper) {
-  let q = getPose();
+  let q = command.slice();
   if ((q[2] >= 0) !== elbowUp || Math.abs(q[2]) < 0.05) q[2] = elbowUp ? 0.8 : -0.8;
   const lambda2 = 0.01 * 0.01;
   let err = Infinity;
+  const cols = ARM_JOINTS.map((n) => joint[n].dof);
   for (let it = 0; it < 200; it++) {
-    setPose([q[0], q[1], q[2], gripper]);
-    const p = tcpPos();
+    setPose(dataK, [q[0], q[1], q[2], gripper]);
+    const p = tcpPos(dataK);
     const e = [target[0] - p[0], target[1] - p[1], target[2] - p[2]];
     err = Math.hypot(...e);
     if (err < 1e-4) break;
-    mujoco.mj_jacSite(model, data, jacp, jacr, tcpSite);
+    mujoco.mj_jacSite(model, dataK, jacp, jacr, tcpSite);
     const Jfull = jacp.GetView();
     const nv = model.nv;
-    const cols = ARM_JOINTS.map((n) => joint[n].adr); // hinge joints: dof index = qpos index
     const J = [0, 1, 2].map((r) => cols.map((c) => Jfull[r * nv + c]));
     // A = J J^T + lambda^2 I ; dq = J^T A^-1 e
     const A = [0, 1, 2].map((i) => [0, 1, 2].map((j) => J[i].reduce((s, _, k) => s + J[i][k] * J[j][k], 0) + (i === j ? lambda2 : 0)));
@@ -310,15 +514,15 @@ function syncGeoms() {
       0, 0, 0, 1,
     );
   }
-  const t = tcpPos();
+  const t = tcpPos(data);
   tcpMarker.position.set(t[0], t[1], t[2]);
 }
 
 // Reachable area of the tip in the arm's current plane, above the table.
 let workspaceJ1 = null;
 function updateWorkspace(force = false) {
-  const q1 = getPose()[0];
-  if (!force && workspaceJ1 !== null && Math.abs(q1 - workspaceJ1) < 1e-6) return;
+  const q1 = readPose(data)[0];
+  if (!force && workspaceJ1 !== null && Math.abs(q1 - workspaceJ1) < 1e-3) return;
   workspaceJ1 = q1;
   const { h, L2, L3, off } = geo;
   const j2 = joint.J2, j3 = joint.J3;
@@ -338,6 +542,48 @@ function updateWorkspace(force = false) {
   workspace.geometry.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
 }
 
+// ---------------------------------------------------------------- power chart
+
+function drawChart() {
+  const canvas = $('chart');
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  const dpr = window.devicePixelRatio || 1;
+  if (canvas.width !== w * dpr || canvas.height !== h * dpr) { canvas.width = w * dpr; canvas.height = h * dpr; }
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  const hist = phys.history;
+  if (hist.length < 2) return;
+  const t1 = hist[hist.length - 1][0], t0 = t1 - 8;
+  const maxI = Math.max(0.5, ...hist.map((r) => r[1])) * 1.15;
+  const maxP = maxI * phys.V;
+  const pad = { l: 34, r: 38, t: 6, b: 16 };
+  const X = (t) => pad.l + ((t - t0) / 8) * (w - pad.l - pad.r);
+  const Y = (v, max) => h - pad.b - (v / max) * (h - pad.t - pad.b);
+
+  ctx.strokeStyle = '#e2e2df';
+  ctx.lineWidth = 1;
+  ctx.font = '10px system-ui, sans-serif';
+  ctx.fillStyle = '#6b6b6b';
+  for (let k = 0; k <= 2; k++) {
+    const y = Y((maxI * k) / 2, maxI);
+    ctx.beginPath(); ctx.moveTo(pad.l, y); ctx.lineTo(w - pad.r, y); ctx.stroke();
+    ctx.textAlign = 'right'; ctx.fillText(`${((maxI * k) / 2).toFixed(1)} A`, pad.l - 4, y + 3);
+    ctx.textAlign = 'left'; ctx.fillText(`${((maxP * k) / 2).toFixed(1)} W`, w - pad.r + 4, y + 3);
+  }
+  ctx.textAlign = 'center';
+  ctx.fillText('last 8 s', (pad.l + w - pad.r) / 2, h - 3);
+
+  const line = (idx, max, color) => {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    hist.forEach((r, k) => { const x = X(r[0]), y = Y(r[idx], max); if (k) ctx.lineTo(x, y); else ctx.moveTo(x, y); });
+    ctx.stroke();
+  };
+  line(1, maxI, '#c8781e'); // current, left axis
+}
+
 // ---------------------------------------------------------------- UI
 
 let mode = 'fk';
@@ -352,7 +598,7 @@ const JOINT_LABELS = {
 
 function buildUI() {
   const host = $('joint-sliders');
-  for (const name of [...ARM_JOINTS, GRIPPER_JOINT]) {
+  for (const name of ALL_JOINTS) {
     const j = joint[name];
     const wrapEl = document.createElement('div');
     wrapEl.className = 'slider';
@@ -361,16 +607,18 @@ function buildUI() {
     host.appendChild(wrapEl);
     const input = wrapEl.querySelector('input');
     input.addEventListener('input', () => {
-      const q = getPose();
-      q[[...ARM_JOINTS, GRIPPER_JOINT].indexOf(name)] = Number(input.value) * DEG;
-      applyPose(q);
+      const q = command.slice();
+      q[ALL_JOINTS.indexOf(name)] = Number(input.value) * DEG;
+      commandPose(q, 0.3);
     });
     sliders[name] = input;
   }
 
-  const readout = $('joint-readout');
-  readout.innerHTML = '<tr><th></th><th>angle</th><th>servo position</th></tr>' +
-    [...ARM_JOINTS, GRIPPER_JOINT].map((n) => `<tr><th>${n}</th><td id="a-${n}"></td><td id="t-${n}"></td></tr>`).join('');
+  $('joint-readout').innerHTML = '<tr><th></th><th>angle</th><th>servo position</th></tr>' +
+    ALL_JOINTS.map((n) => `<tr><th>${n}</th><td id="a-${n}"></td><td id="t-${n}"></td></tr>`).join('');
+
+  $('power-table').innerHTML = '<tr><th></th><th>torque</th><th>current</th><th>of stall</th></tr>' +
+    ALL_JOINTS.map((n) => `<tr><th>${n}</th><td id="pt-${n}"></td><td id="pi-${n}"></td><td id="ps-${n}"></td></tr>`).join('');
 
   document.querySelectorAll('.tab').forEach((tab) => tab.addEventListener('click', () => setMode(tab.dataset.mode)));
 
@@ -383,11 +631,21 @@ function buildUI() {
   $('solver').addEventListener('change', onTargetMoved);
   $('elbow').addEventListener('change', onTargetMoved);
   $('ik-gripper').addEventListener('input', () => {
-    const q = getPose();
+    const q = command.slice();
     q[3] = gripperFromFraction(Number($('ik-gripper').value));
-    applyPose(q);
+    commandPose(q, 0.5);
   });
   $('show-workspace').addEventListener('change', (e) => { workspace.visible = e.target.checked; });
+
+  // Power controls
+  $('phys').addEventListener('change', (e) => setPhysics(e.target.checked));
+  $('volt').addEventListener('input', () => { phys.V = Number($('volt').value); updateMotorNote(); if (!phys.on) updateStatic(); updateReadouts(); });
+  $('payload').addEventListener('input', () => { setPayload(Number($('payload').value)); });
+  $('movetime').addEventListener('input', () => { phys.moveTime = Number($('movetime').value); $('movetime-v').textContent = `${phys.moveTime.toFixed(1)} s`; });
+  $('cycle').addEventListener('click', startCycle);
+  $('reset-peak').addEventListener('click', () => { phys.peakI = 0; updateReadouts(); });
+  updateMotorNote();
+  setPayload(Number($('payload').value));
 
   const presets = [
     ['Home', { q: [0, 0, 0, 0] }],
@@ -402,7 +660,7 @@ function buildUI() {
     b.textContent = label;
     b.addEventListener('click', () => {
       if (p.q) {
-        applyPose(p.q.map((v) => v * DEG));
+        commandPose(p.q.map((v) => v * DEG));
         if (mode === 'ik') placeTargetAtTip();
       } else {
         setMode('ik');
@@ -414,12 +672,30 @@ function buildUI() {
   }
 
   $('share').addEventListener('click', async () => {
-    const url = location.href.split('#')[0] + '#q=' + getPose().map((v) => (v / DEG).toFixed(1)).join(',');
+    const url = location.href.split('#')[0] + '#q=' + command.map((v) => (v / DEG).toFixed(1)).join(',');
     history.replaceState(null, '', url);
     try { await navigator.clipboard.writeText(url); $('share').textContent = 'Link copied'; }
     catch { $('share').textContent = 'Link in the address bar'; }
     setTimeout(() => { $('share').textContent = 'Copy link to this pose'; }, 1800);
   });
+}
+
+function setPayload(grams) {
+  $('payload-v').textContent = `${grams.toFixed(0)} g`;
+  if (payloadBody >= 0) model.body_mass[payloadBody] = Math.max(grams / 1000, 1e-6);
+  if (!phys.on) { updateStatic(); updateReadouts(); }
+}
+
+function stallTorque() { return (MOTOR.kt * Math.min(phys.V, MOTOR.Imax * MOTOR.R)) / MOTOR.R; }
+
+function updateMotorNote() {
+  $('volt-v').textContent = `${phys.V.toFixed(1)} V`;
+  const stall = stallTorque();
+  const speed = phys.V / MOTOR.kt;
+  const limitedBy = phys.V > MOTOR.Imax * MOTOR.R ? `the ${MOTOR.Imax} A current limit` : 'the supply voltage';
+  $('motor-note').textContent =
+    `At ${phys.V.toFixed(1)} V each HD1910 gives up to ${stall.toFixed(2)} N·m (${(stall / 0.0981).toFixed(1)} kg·cm, ` +
+    `set by ${limitedBy}) and turns at most ${(speed / DEG).toFixed(0)}°/s with no load.`;
 }
 
 function gripperFromFraction(f) {
@@ -436,14 +712,14 @@ function setMode(m) {
   if (m === 'ik') {
     placeTargetAtTip();
     const j = joint[GRIPPER_JOINT];
-    $('ik-gripper').value = String((getPose()[3] - j.lo) / (j.hi - j.lo));
-    $('elbow').value = getPose()[2] >= 0 ? 'up' : 'down';
+    $('ik-gripper').value = String((command[3] - j.lo) / (j.hi - j.lo));
+    $('elbow').value = command[2] >= 0 ? 'up' : 'down';
     setIkStatus('', true);
   }
 }
 
 function placeTargetAtTip() {
-  const t = tcpPos();
+  const t = tipOf(command);
   target.position.set(t[0], t[1], t[2]);
   updateTargetInputs();
 }
@@ -465,31 +741,57 @@ function onTargetMoved() {
   updateTargetInputs();
   const t = [target.position.x, target.position.y, target.position.z];
   const elbowUp = $('elbow').value === 'up';
-  const gripper = getPose()[3];
+  const gripper = command[3];
   const res = $('solver').value === 'dls' ? solveDLS(t, elbowUp, gripper) : solveAnalytic(t, elbowUp);
-  if (res.q) applyPose([res.q[0], res.q[1], res.q[2], gripper]);
+  if (res.q) commandPose([res.q[0], res.q[1], res.q[2], gripper], 0.4);
   if (res.ok) {
-    const e = Math.hypot(...tcpPos().map((v, i) => v - t[i])) * 1000;
+    const e = Math.hypot(...tipOf(command).map((v, i) => v - t[i])) * 1000;
     setIkStatus(`Reached (error ${e.toFixed(2)} mm)`, true);
   } else {
     setIkStatus(res.reason, false);
   }
 }
 
-function applyPose(q) {
-  setPose(q);
-  const now = getPose();
-  [...ARM_JOINTS, GRIPPER_JOINT].forEach((n, i) => {
-    sliders[n].value = (now[i] / DEG).toFixed(1);
-    $('v-' + n).textContent = `${(now[i] / DEG).toFixed(1)}°`;
+function syncSliders() {
+  ALL_JOINTS.forEach((n, i) => {
+    if (document.activeElement !== sliders[n]) sliders[n].value = (command[i] / DEG).toFixed(1);
+    $('v-' + n).textContent = `${(command[i] / DEG).toFixed(1)}°`;
+  });
+}
+
+function updateReadouts() {
+  const now = readPose(data);
+  ALL_JOINTS.forEach((n, i) => {
     $('a-' + n).textContent = `${(now[i] / DEG).toFixed(1)}°`;
     $('t-' + n).textContent = String(Math.round(2048 + now[i] * TICKS_PER_RAD));
   });
-  const p = tcpPos();
+  const p = tcpPos(data);
   $('px').textContent = `${(p[0] * 1000).toFixed(1)} mm`;
   $('py').textContent = `${(p[1] * 1000).toFixed(1)} mm`;
   $('pz').textContent = `${(p[2] * 1000).toFixed(1)} mm`;
+
+  const stall = stallTorque();
+  ALL_JOINTS.forEach((n, k) => {
+    const o = phys.out[k];
+    const atLimit = Math.abs(o.i) >= MOTOR.Imax - 1e-6 || Math.abs(o.tau) > stall;
+    $('pt-' + n).textContent = `${o.tau.toFixed(3)} N·m`;
+    $('pi-' + n).textContent = `${Math.abs(o.i).toFixed(2)} A`;
+    const ps = $('ps-' + n);
+    ps.textContent = `${((100 * Math.abs(o.tau)) / stall).toFixed(0)}%`;
+    ps.className = atLimit ? 'warn' : '';
+  });
+  $('isup').textContent = phys.supplyI.toFixed(2);
+  $('psup').textContent = phys.supplyP.toFixed(2);
+  if (phys.on) {
+    $('peak').textContent = `${phys.peakI.toFixed(2)} A`;
+    $('psu').textContent = `${Math.max(1, Math.ceil(phys.peakI * 1.5 * 2) / 2).toFixed(1)} A`;
+  }
   updateWorkspace();
+}
+
+function showMoveStats() {
+  const s = phys.last;
+  $('move-stats').innerHTML = `Last move (${s.duration.toFixed(1)} s): peak <b>${s.peakI.toFixed(2)} A</b>, energy ${s.energy.toFixed(2)} J`;
 }
 
 function poseFromHash() {
@@ -500,8 +802,16 @@ function poseFromHash() {
   return [v[0], v[1], v[2], v[3] || 0].map((x) => x * DEG);
 }
 
-function animate() {
+let lastFrame = performance.now();
+let lastReadout = 0;
+function animate(now) {
   requestAnimationFrame(animate);
+  const dt = Math.min((now - lastFrame) / 1000, 0.05);
+  lastFrame = now;
+  if (phys.on) {
+    advancePhysics(dt);
+    if (now - lastReadout > 100) { lastReadout = now; updateReadouts(); drawChart(); }
+  }
   syncGeoms();
   renderer.render(scene, camera);
 }
@@ -513,10 +823,10 @@ try {
   await loadModel();
   buildGeoms();
   buildUI();
-  applyPose(poseFromHash() || [0, -30, 90, 0]);
+  commandPose(poseFromHash() || [0, -30 * DEG, 90 * DEG, 0]);
   updateWorkspace(true);
   status(`MuJoCo ${MUJOCO_VERSION} (WebAssembly) · model ${MODEL_FILE}`);
-  animate();
+  requestAnimationFrame(animate);
 } catch (err) {
   console.error(err);
   status('Could not start: ' + err.message, true);
