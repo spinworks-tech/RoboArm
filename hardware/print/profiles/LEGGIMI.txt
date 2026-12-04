@@ -1,0 +1,33 @@
+Preset Bambu Studio per Bambu Lab A1, ugello 0.4
+Convertiti dal profilo ELEGOO Slicer "0.20mm Standard Settings per robot spinworks 0.4 nozzle"
+(stampante Elegoo Centauri Carbon 2) e dal filamento Elegoo PLA+.
+
+COME IMPORTARLI
+1. Bambu Studio > File > Importa > Importa configurazioni (Import Configs)
+2. Seleziona i due file .json
+3. In alto scegli la stampante "Bambu Lab A1 0.4 nozzle": i preset compaiono
+   tra quelli utente:
+   - Processo:  "0.20mm Standard robot spinworks @BBL A1"
+   - Filamento: "Elegoo PLA+ @BBL A1"
+
+COSA CONTENGONO
+Processo, basato su "0.20mm Standard @BBL A1":
+- 3 pareti
+- 3 strati superiori (lo spessore minimo di 1.0 mm porta comunque a 5 strati
+  a 0.2 mm, come nell'originale)
+- 3 strati inferiori (0.6 mm)
+- riempimento 15% rettilineo, sovrapposizione riempimento/pareti 25%
+- supporti attivi: albero (auto), soglia 30°, distanza Z 0.2 mm,
+  base rettilinea con passo 1 mm
+- compensazione piede d'elefante 0.1 mm
+
+Velocità, accelerazioni, larghezze di linea e flusso restano quelli Bambu
+dell'A1, perché dipendono dalla stampante.
+
+Filamento, basato su "Generic PLA @BBL A1":
+- ugello 220 °C
+- piatto 55 °C (PEI testurizzato e liscio), 45 °C cool plate
+- ventola 50–100%, spenta al primo strato
+- portata massima 20 mm³/s, densità 1.30 g/cm³
+Il pressure advance non è incluso: l'A1 lo calibra in automatico
+(calibrazione del flusso dinamico).
