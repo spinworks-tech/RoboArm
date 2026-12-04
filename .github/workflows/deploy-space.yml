@@ -1,0 +1,53 @@
+# Rebuild the RoboArm playground and upload it to the Hugging Face Space
+# whenever the web app or the MuJoCo model changes on main.
+#
+# Needs a repository secret HF_TOKEN: a Hugging Face access token with write
+# access to the Space (Settings > Secrets and variables > Actions).
+
+name: Deploy Hugging Face Space
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "software/web/**"
+      - "software/simulation/mujoco/**"
+      - ".github/workflows/deploy-space.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-space
+  cancel-in-progress: true
+
+env:
+  SPACE_ID: robomotic/roboarm-playground
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+    steps:
+      - name: Check the token is set
+        if: ${{ env.HF_TOKEN == '' }}
+        run: |
+          echo "::error::The HF_TOKEN secret is not set. Add it under Settings > Secrets and variables > Actions."
+          exit 1
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install the Hugging Face CLI
+        run: pip install --quiet huggingface_hub
+
+      - name: Build the Space
+        run: python software/web/build_space.py
+
+      - name: Upload to the Space
+        run: >
+          hf upload "$SPACE_ID" software/web/dist .
+          --repo-type space
+          --commit-message "Deploy ${GITHUB_SHA::7} from ${GITHUB_REPOSITORY}"

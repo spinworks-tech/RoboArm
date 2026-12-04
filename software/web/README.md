@@ -52,6 +52,14 @@ with the Space settings.
 
 Run `python build_space.py` again before each upload so the Space gets the latest model.
 
+### Automatic deploys
+
+The GitHub Action [`deploy-space.yml`](../../.github/workflows/deploy-space.yml) does the
+build and upload on every push to `main` that touches `software/web/` or
+`software/simulation/mujoco/`. You can also start it by hand from the repository's Actions
+tab. It needs the repository secret `HF_TOKEN`, a Hugging Face token with write access to
+the Space.
+
 ## Files
 
 | File | What it is |
