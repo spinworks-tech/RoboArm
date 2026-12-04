@@ -1,0 +1,14 @@
+Category,Item,Part number / file,Qty per arm,Status,Specs / notes,Example source
+Actuators,Feetech HD1910 coreless TTL bus servo (360°),HD-1910-C001,TBD (5 in the sim model?),Confirmed model; qty TBD,"Coreless motor, metal gears, 1/320 ratio, 25T spline; 360° magnetic encoder 0-4095 (0.088°/count); half-duplex TTL serial, IDs 0-253, 38400 bps-1 Mbps; feedback: position, speed, load, voltage, current, temperature; 4.8-8.4 V (vendors quote 9 kg·cm @ 4.8 V or 10 kg·cm); ~34 x 20 x 23 mm, ~21 g",https://openelab.io/products/feetech-hd1910-microduck-coreless-servo
+Printed parts,Base plate,print/Base.stl,1,Confirmed,"90 x 90 x 6.5 mm, PLA, ~49 cm³",
+Printed parts,Arm link (long bar),print/Part_A_long_bar.stl,TBD,Qty TBD,"126.5 x 24 x 6.5 mm, PLA",
+Printed parts,Block,print/Part_B_block.stl,TBD,Qty TBD,"42 x 27 x 42 mm, PLA",
+Printed parts,Tall post,print/Part_C_tall_post.stl,TBD,Qty TBD,"24 x 38 x 87.6 mm, PLA",
+Printed parts,Gripper parts,TBD,TBD,Missing,Not in the repo yet,
+Filament,PLA / PLA+ filament,Elegoo PLA+ or Bambu PLA Basic,~60 g,Confirmed,One plate of the current parts uses ~58 g,
+Electronics,TTL bus servo adapter (USB or MCU to half-duplex TTL),TBD,1,To choose,Must support the Feetech protocol at up to 1 Mbps,
+Electronics,Servo power supply,TBD,1,To choose,"Within 4.8-8.4 V, sized for all servos' stall current at once",
+Electronics,Controller PCB,pcb/,1,In design,See hardware/pcb,
+Cables,Servo bus cables (3-pin daisy chain),TBD,1 per joint,Lengths estimated,"Bus servos chain from one to the next. Estimated per-segment lengths: base→shoulder ~200 mm, shoulder→elbow ~200 mm, elbow→wrist ~200 mm, wrist→gripper ~120 mm",
+Fasteners,Base mounting screws,M3 (3.4 mm clearance holes),4,Size from holes; length TBD,Corner holes of the base plate,
+Fasteners,Servo horn / bracket screws,TBD,TBD,TBD,"Long bar has 4.2 mm holes: 4 around the horn hub (6 mm centre hole) and 4 at the bracket end",
