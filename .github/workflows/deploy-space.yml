@@ -34,9 +34,9 @@ jobs:
           echo "::error::The HF_TOKEN secret is not set. Add it under Settings > Secrets and variables > Actions."
           exit 1
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
