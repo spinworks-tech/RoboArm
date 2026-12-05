@@ -1,6 +1,6 @@
 # RoboArm
 
-**Our open source desktop robot arm.** A small 3-joint arm with a rack-and-pinion gripper, made from 3D-printed PLA parts and four Feetech HD1910 coreless bus servos. The repository holds everything needed to build it: printable parts, the bill of materials, a MuJoCo simulation, and (soon) the electronics, firmware and control software.
+**Our open source desktop robot arm.** A small 3-joint arm with a rack-and-pinion gripper, made from 3D-printed PLA parts and four Feetech HD1910 coreless bus servos. The repository holds everything needed to build it: printable parts, the bill of materials, a MuJoCo simulation, a console to set up and drive the servos, and (soon) the electronics and firmware.
 
 <table>
   <tr>
@@ -43,6 +43,7 @@ Each servo has two bus connectors, so one cable runs from the URT-2 adapter to t
 | [`hardware/pcb`](hardware/pcb) | Electronics and PCB design |
 | [`software/simulation/mujoco`](software/simulation/mujoco) | MuJoCo model of the arm, with servo model and simulation scripts |
 | [`software/web`](software/web) | Browser playground (forward/inverse kinematics with MuJoCo WASM), published as a Hugging Face Space |
+| [`software/console`](software/console) | Terminal console: set servo IDs, centre the joints, move the arm, live readings, servo settings |
 | [`software`](software) | Host-side control software |
 | [`firmware`](firmware) | Controller firmware |
 | [`docs/images`](docs/images) | Pictures used in the documentation |
@@ -51,7 +52,12 @@ Each servo has two bus connectors, so one cable runs from the URT-2 adapter to t
 
 1. **Print the parts.** Open `hardware/print/RoboArm_A1_TexturedPEI.3mf` in Bambu Studio, or slice the STLs with the presets in `hardware/print/profiles/`. See the [print README](hardware/print/README.md).
 2. **Get the hardware.** Everything is listed in [`hardware/BOM.csv`](hardware/BOM.csv).
-3. **Set the servo IDs.** Connect one servo at a time to the URT-2 and give the servos IDs 1–4 (J1 to J4) with Feetech's FD software. They all ship with the same ID, so do this before chaining them.
+3. **Set the servo IDs.** They all ship with the same ID, so do this before chaining them. Connect one servo at a time to the URT-2 and give the servos IDs 1–4 (J1 to J4) in the tab *1 · Servo IDs* of the [console](software/console/README.md):
+   ```
+   pip install -r software/console/requirements.txt
+   python software/console/roboarm_console.py          # --demo to try it without hardware
+   ```
+   The same console centres the joints (tab *2 · Centre*: move each servo to 0° before fitting the parts so the arm stands upright), moves the arm, and shows voltage, current and temperature.
 4. **Assemble and wire.** Daisy-chain the servos from the base up, leaving a loop at each joint so the cable doesn't pull when the joint turns. Suggested cable lengths are in the BOM.
 5. **Try it in simulation.** See the [MuJoCo README](software/simulation/mujoco/README.md):
    ```
@@ -61,7 +67,7 @@ Each servo has two bus connectors, so one cable runs from the URT-2 adapter to t
 
 ## Status
 
-Early prototype. The first arm is assembled; the printed parts and the BOM are still being completed, and the PCB, firmware and control software are next.
+Early prototype. The first arm is assembled and the servo console is ready for hardware testing. The printed parts and the BOM are still being completed, and the PCB and firmware are next.
 
 ## License
 
