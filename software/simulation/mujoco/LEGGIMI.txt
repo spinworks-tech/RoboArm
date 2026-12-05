@@ -4,7 +4,7 @@ BRACCIO 3+1 GIUNTI "LIGHT" CON SERVO FEETECH HD-1910 - MODELLO MUJOCO
 Contenuto
 ---------
 braccio_hd1910_light.xml   modello MuJoCo (MJCF) pronto da aprire
-meshes/                    20 mesh STL dei pezzi (in metri), usate dall'XML: tenere la cartella accanto all'XML
+meshes/                    21 mesh STL dei pezzi (in metri), usate dall'XML: tenere la cartella accanto all'XML
 modello_light.json         masse, baricentri, inerzie, assi e corse della pinza (esportati dal CAD Blender)
 braccio_hd1910_light.py    modello dei motori + simulazione (genera di nuovo l'XML dal JSON)
 loop_forze.py              il robot ripete una sequenza di movimenti e puoi spingerlo col mouse
@@ -47,3 +47,15 @@ Motori Feetech HD-1910 (VALORI DI PARTENZA, NON MISURATI):
     limite di corrente 2 A, inerzia riflessa 0,002 kg*m^2, attrito secco 0,02 N*m, viscoso 0,005 N*m*s/rad,
     controllo di posizione Kp = 30 V/rad, Kd = 0,5 V*s/rad
     -> si modificano nella classe HD1910 in braccio_hd1910_light.py
+
+Modifiche
+---------
+5 dicembre 2026 - modello riesportato dal CAD attuale (HD1910_light.blend), come il braccio e' stampato e montato ora:
+    base         68,9 -> 82,0 g  piastra J1_base piu' spessa (6,5 mm), motore J1 piu' alto di 1,45 mm
+    spalla       33,3 -> 34,2 g  J2_base (mesh spalla__J2_base.stl) sostituisce J1_spalla (spalla__J1_spalla.stl, rimossa)
+    braccio      32,0 -> 31,8 g  link_L2.001 ritoccato
+    avambraccio  35,0 -> 35,4 g  link_L2.002 alleggerito (10,2 -> 6,4 g) + nuova placca j3 sotto il servo J4 (avambraccio__placca_j3.stl)
+    pignone      0,75 -> 0,93 g  ingranaggio della pinza piu' pesante
+    dita         invariate
+    Massa mobile sopra J1 116,4 -> 117,6 g; coppia statica J2 con braccio orizzontale e 10 g di carico 0,123 -> 0,124 N*m.
+    Invariati: parametri dei servo HD1910, campi dei giunti, corsa della pinza.
