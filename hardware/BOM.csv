@@ -1,9 +1,9 @@
 Category,Item,Part number / file,Qty per arm,Status,Specs / notes,Example source
 Actuators,Feetech HD1910 coreless TTL bus servo (360°),HD-1910-C001,4,Confirmed,"J1 base yaw, J2 shoulder, J3 elbow, J4 gripper pinion. Coreless motor, metal gears, 1/320 ratio, 25T spline; 360° magnetic encoder 0-4095 (0.088°/count); half-duplex TTL serial, IDs 0-253, 38400 bps-1 Mbps; feedback: position, speed, load, voltage, current, temperature; 4.8-8.4 V (vendors quote 9 kg·cm @ 4.8 V or 10 kg·cm); ~34 x 20 x 23 mm, ~21 g",https://openelab.io/products/feetech-hd1910-microduck-coreless-servo
 Printed parts,Base (J1 base),print/Base.stl,1,Confirmed,"90 x 90 x 6.5 mm, PLA. MuJoCo mesh: base__J1_base",
-Printed parts,Shoulder (J1 spalla),TBD,1,STL missing from print/,MuJoCo mesh: spalla__J1_spalla,
+Printed parts,Shoulder (J1 spalla),TBD,1,STL missing from print/,MuJoCo mesh: spalla__J2_base,
 Printed parts,Upper arm link L2,TBD,1,STL missing from print/,"MuJoCo mesh: braccio__link_L2_001. J2-J3 axis distance 104 mm",
-Printed parts,Forearm link L3,TBD,1,STL missing from print/,"MuJoCo mesh: avambraccio__link_L2_002. J3 to gripper ~104 mm",
+Printed parts,Forearm link L3,TBD,1,STL missing from print/,"MuJoCo meshes: avambraccio__link_L2_002 + avambraccio__placca_j3 (plate under the J4 servo). J3 to gripper ~104 mm",
 Printed parts,Gripper main frame,TBD,1,STL missing from print/,MuJoCo mesh: avambraccio__main_frame_Right,
 Printed parts,Gripper pinion (module 0.5; 20 teeth),TBD,1,STL missing from print/,MuJoCo mesh: pignone__Main_gear. Pitch radius 5 mm,
 Printed parts,Gripper rack,TBD,2,STL missing from print/,MuJoCo meshes: dito_dx__Rack_Gear_001 / dito_sx__Rack_Gear_002,
