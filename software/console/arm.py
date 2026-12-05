@@ -1,0 +1,544 @@
+"""RoboArm logic on top of the HD1910M bus: joints, safety limits, centring, IDs and settings.
+
+Nothing here draws on screen, so it can be tested against the simulated bus (tests/test_arm.py).
+Angles are joint angles in degrees from upright: 0 deg = the servo's middle position (step 2048).
+"""
+from __future__ import annotations
+
+import csv
+import os
+import threading
+import time
+from dataclasses import dataclass, field
+
+from hd1910 import (
+    ADDR_DEADZONE_NEG, ADDR_DEADZONE_POS, ADDR_GOAL_CURRENT, ADDR_ID, ADDR_KD, ADDR_KD_LIVE, ADDR_KI,
+    ADDR_KI_LIVE, ADDR_KP, ADDR_KP_LIVE, ADDR_LOCK, ADDR_MAX_ANGLE, ADDR_MAX_TEMP, ADDR_MAX_TORQUE,
+    ADDR_MAX_VOLT, ADDR_MIN_ANGLE, ADDR_MIN_VOLT, ADDR_MODE, ADDR_OFFSET, ADDR_OVERCURRENT_TIME,
+    ADDR_PROT_CURRENT, ADDR_TORQUE, ADDR_TORQUE_LIMIT, BROADCAST_ID, CENTER, DEG_PER_STEP, MA_PER_UNIT,
+    MAX_ID, MODE_CURRENT, MODE_POSITION, MODE_SPEED, STEPS_PER_REV, Bus, Feedback, deg_to_steps,
+    dps_to_speed_units, enc_sm, le16, speed_units_to_dps, status_problems, steps_to_deg, u16,
+)
+
+
+@dataclass(frozen=True)
+class Joint:
+    key: str          # J1..J4
+    name: str         # plain name shown to the user
+    role: str         # what it does, in a few words
+    id: int           # servo ID on the bus
+    min_deg: float    # safe range, from the MuJoCo model
+    max_deg: float
+
+
+JOINTS = [
+    Joint("J1", "Base", "turns the whole arm left and right", 1, -180.0, 180.0),
+    Joint("J2", "Shoulder", "tilts the upper arm forward and back", 2, -120.0, 120.0),
+    Joint("J3", "Elbow", "bends the forearm", 3, -149.0, 149.0),
+    Joint("J4", "Gripper", "opens and closes the fingers", 4, -79.8, 71.4),
+]
+
+MODE_LABELS = {
+    MODE_POSITION: "Go to an angle",
+    MODE_SPEED: "Spin at a steady speed",
+    MODE_CURRENT: "Push with a set force",
+}
+
+ACC = 20                     # ~174 deg/s^2: smooth starts and stops
+MAX_SPEED_DPS = 90.0         # speed-mode cap for beginners
+MAX_FORCE_MA = 1500.0        # force-mode cap (the servo's own current limit may be lower)
+DEFAULT_STRENGTH_MA = 800.0  # current limit while moving; below ~500 mA the gears may not turn
+DEFAULT_MOVE_DPS = 30.0
+LOOKAHEAD_S = 0.15           # speed/force watchdog: stop this far before a limit
+
+
+def deg_from_pos(pos: int) -> float:
+    """Present position (0..4095) -> degrees from upright (-180..+180)."""
+    d = (pos - CENTER) % STEPS_PER_REV
+    if d >= STEPS_PER_REV // 2:
+        d -= STEPS_PER_REV
+    return steps_to_deg(d)
+
+
+def pos_from_deg(deg: float) -> int:
+    return max(0, min(STEPS_PER_REV - 1, CENTER + deg_to_steps(deg)))
+
+
+@dataclass
+class JointState:
+    joint: Joint
+    id: int
+    online: bool = False
+    fb: Feedback | None = None
+    torque: bool = False
+    mode: int | None = None
+    orig_mode: int | None = None
+    prot_ma: float = 3250.0
+    goal_deg: float = 0.0
+    speed_dps: float = 0.0
+    force_ma: float = 0.0
+    move_dps: float = DEFAULT_MOVE_DPS
+    strength_ma: float = DEFAULT_STRENGTH_MA
+    misses: int = 0
+    last_try: float = 0.0
+    peak_ma: float = 0.0
+
+    @property
+    def angle(self) -> float | None:
+        return deg_from_pos(self.fb.pos) if self.fb else None
+
+    @property
+    def speed_dps_now(self) -> float | None:
+        return speed_units_to_dps(self.fb.speed) if self.fb else None
+
+    @property
+    def label(self) -> str:
+        return f"{self.joint.key} {self.joint.name}"
+
+
+# ---- settings (EEPROM) ------------------------------------------------------------------
+@dataclass(frozen=True)
+class Setting:
+    key: str
+    label: str
+    unit: str
+    help: str
+    addr: int
+    size: int
+    lo: float
+    hi: float
+    scale: float = 1.0           # user value = raw * scale (+ shift)
+    angle: bool = False          # raw is a position: user value = degrees from upright
+    live: int | None = None      # RAM copy to update at once, so the change works without a power cycle
+    also: int | None = None      # second EEPROM address that gets the same value
+    advanced: bool = False
+    decimals: int = 0
+    factory: float = 0.0         # value read from a new HD1910M (firmware 3.46)
+
+    def to_user(self, raw: int) -> float:
+        if self.angle:
+            return round(steps_to_deg(raw - CENTER), 1)
+        return round(raw * self.scale, self.decimals)
+
+    def to_raw(self, value: float) -> int:
+        if self.angle:
+            return pos_from_deg(value)
+        return int(round(value / self.scale))
+
+
+SETTINGS = [
+    Setting("kp", "Stiffness (P)", "", "How hard the motor pushes back toward its target. Higher = snappier "
+            "and holds better; too high and the joint shakes.", ADDR_KP, 1, 0, 254, live=ADDR_KP_LIVE,
+            factory=32),
+    Setting("kd", "Damping (D)", "", "Brakes the motor as it nears the target, to stop overshoot and wobble. "
+            "Too high and it buzzes.", ADDR_KD, 1, 0, 254, live=ADDR_KD_LIVE, factory=40),
+    Setting("ki", "Drift correction (I)", "", "Slowly adds push when the joint stays a little off target, "
+            "e.g. under gravity. Leave at 0 unless needed.", ADDR_KI, 1, 0, 254, live=ADDR_KI_LIVE, advanced=True,
+            factory=0),
+    Setting("min_angle", "Lowest angle allowed", "deg", "The servo will not go below this angle "
+            "(0 = upright). -180 means no limit on this side.", ADDR_MIN_ANGLE, 2, -180, 180, angle=True,
+            decimals=1, factory=-180),
+    Setting("max_angle", "Highest angle allowed", "deg", "The servo will not go above this angle. "
+            "+180 means no limit on this side.", ADDR_MAX_ANGLE, 2, -180, 180, angle=True, decimals=1,
+            factory=179.9),
+    Setting("prot_current", "Current limit", "mA", "Most current the motor may draw. Lower = gentler "
+            "and safer for fingers; too low and the arm cannot lift itself.", ADDR_PROT_CURRENT, 2, 0, 13300,
+            scale=MA_PER_UNIT, factory=3250),
+    Setting("max_torque", "Maximum power", "%", "Caps the motor drive. 100 = full strength.",
+            ADDR_MAX_TORQUE, 2, 0, 100, scale=0.1, live=ADDR_TORQUE_LIMIT, decimals=1, factory=100),
+    Setting("max_temp", "Shut-off temperature", "C", "Above this the servo switches its motor off "
+            "to protect itself.", ADDR_MAX_TEMP, 1, 30, 100, factory=80),
+    Setting("min_volt", "Lowest supply voltage", "V", "Below this the servo reports a voltage problem. "
+            "The arm runs on 6 V.", ADDR_MIN_VOLT, 1, 3.5, 25.4, scale=0.1, decimals=1, advanced=True,
+            factory=4.0),
+    Setting("max_volt", "Highest supply voltage", "V", "Above this the servo reports a voltage problem. "
+            "The servo is rated up to 8.4 V.", ADDR_MAX_VOLT, 1, 3.5, 25.4, scale=0.1, decimals=1,
+            advanced=True, factory=10.0),
+    Setting("overcurrent_time", "Over-current delay", "ms", "How long the current may stay above the limit "
+            "before the servo cuts out.", ADDR_OVERCURRENT_TIME, 1, 0, 2540, scale=10, advanced=True,
+            factory=2000),
+    Setting("deadzone", "Dead zone", "steps", "Tiny position errors (1 step = 0.09 deg) the motor ignores, "
+            "so it does not hunt back and forth.", ADDR_DEADZONE_POS, 1, 0, 16, also=ADDR_DEADZONE_NEG,
+            advanced=True, factory=1),
+]
+SETTINGS_BY_KEY = {s.key: s for s in SETTINGS}
+
+
+class Arm:
+    def __init__(self, bus: Bus, joints: list[Joint] = JOINTS):
+        self.bus = bus
+        self.joints = joints
+        self.states = [JointState(j, j.id) for j in joints]
+        self.lock = threading.RLock()
+        self.rec_file = None
+        self.rec_writer = None
+        self.rec_path: str | None = None
+        self.t0 = time.monotonic()
+
+    # ---- connection ----
+    def state(self, key: str) -> JointState:
+        return next(s for s in self.states if s.joint.key == key)
+
+    def connect(self) -> list[JointState]:
+        """Look for every joint's servo. Returns the ones that answered."""
+        with self.lock:
+            for st in self.states:
+                st.id = st.joint.id
+                self._attach(st)
+            return [s for s in self.states if s.online]
+
+    def _attach(self, st: JointState) -> bool:
+        st.last_try = time.monotonic()
+        if not self.bus.ping(st.id):
+            st.online = False
+            return False
+        mode = self.bus.r1(st.id, ADDR_MODE)
+        if st.orig_mode is None:
+            st.orig_mode = mode
+        st.mode = mode
+        st.torque = bool(self.bus.r1(st.id, ADDR_TORQUE))
+        prot = self.bus.r2(st.id, ADDR_PROT_CURRENT)
+        if prot:
+            st.prot_ma = prot * MA_PER_UNIT
+            st.strength_ma = min(DEFAULT_STRENGTH_MA, st.prot_ma)
+        st.fb = self.bus.feedback(st.id)
+        st.online = st.fb is not None
+        st.misses = 0
+        return st.online
+
+    def scan(self, top: int = 20) -> list[int]:
+        with self.lock:
+            return [i for i in range(0, min(top, MAX_ID) + 1) if self.bus.ping(i)]
+
+    # ---- polling, called ~20 times a second from a background thread ----
+    def poll(self) -> list[str]:
+        events: list[str] = []
+        with self.lock:
+            now = time.monotonic()
+            for st in self.states:
+                if not st.online:
+                    if now - st.last_try > 2.0 and self._attach(st):
+                        events.append(f"{st.label} (ID {st.id}) is connected.")
+                    continue
+                fb = self.bus.feedback(st.id)
+                if fb is None:
+                    st.misses += 1
+                    if st.misses >= 5:
+                        st.online = False
+                        st.last_try = now
+                        events.append(f"Lost contact with {st.label} (ID {st.id}). Check its cable.")
+                    continue
+                st.misses = 0
+                st.fb = fb
+                st.peak_ma = max(st.peak_ma, abs(fb.current))
+                tq = self.bus.r1(st.id, ADDR_TORQUE)
+                if tq is not None:
+                    if st.torque and not tq:
+                        why = ", ".join(status_problems(fb.status)) or "protection or power dip"
+                        events.append(f"{st.label} switched its motor off by itself ({why}).")
+                    st.torque = bool(tq)
+                events += self._watchdog(st)
+            if self.rec_writer:
+                self._record()
+        return events
+
+    def _watchdog(self, st: JointState) -> list[str]:
+        """Speed and force modes have no target angle, so stop them before a joint limit."""
+        if not st.torque or st.mode not in (MODE_SPEED, MODE_CURRENT) or st.fb is None:
+            return []
+        cmd = st.speed_dps if st.mode == MODE_SPEED else st.force_ma
+        if cmd == 0:
+            return []
+        a = st.angle
+        ahead = a + (st.speed_dps_now or 0.0) * LOOKAHEAD_S
+        j = st.joint
+        if (cmd > 0 and max(a, ahead) >= j.max_deg - 1) or (cmd < 0 and min(a, ahead) <= j.min_deg + 1):
+            self._zero_command(st)
+            edge = j.max_deg if cmd > 0 else j.min_deg
+            return [f"{st.label} stopped: it reached its safe limit ({edge:+.0f} deg)."]
+        return []
+
+    # ---- commands ----
+    def _units(self, ma: float) -> int:
+        return max(1, int(round(ma / MA_PER_UNIT)))
+
+    def _zero_command(self, st: JointState) -> None:
+        if st.mode == MODE_SPEED:
+            st.speed_dps = 0.0
+            self.bus.move_block(st.id, ACC, 0, self._units(st.strength_ma), 0)
+        elif st.mode == MODE_CURRENT:
+            st.force_ma = 0.0
+            self.bus.w2(st.id, ADDR_GOAL_CURRENT, 0)
+
+    def stop_all(self) -> None:
+        """Emergency stop: motor power off everywhere (broadcast, then each servo to be sure)."""
+        with self.lock:
+            self.bus.w1(BROADCAST_ID, ADDR_TORQUE, 0)
+            for st in self.states:
+                st.speed_dps = st.force_ma = 0.0
+                if st.online:
+                    self.bus.w1(st.id, ADDR_TORQUE, 0)
+                st.torque = False
+
+    def set_mode(self, st: JointState, mode: int) -> bool:
+        """Changing mode always switches the motor off first, so nothing jumps."""
+        with self.lock:
+            self.bus.w1(st.id, ADDR_TORQUE, 0)
+            st.torque = False
+            ok = self.bus.w1(st.id, ADDR_MODE, mode)
+            if ok:
+                st.mode = mode
+            st.speed_dps = st.force_ma = 0.0
+            if st.angle is not None:
+                st.goal_deg = round(st.angle, 1)
+            return ok
+
+    def hold(self, st: JointState, on: bool) -> str:
+        with self.lock:
+            if not on:
+                self.bus.w1(st.id, ADDR_TORQUE, 0)
+                st.torque = False
+                return f"{st.label} is relaxed (motor off)."
+            if st.mode not in MODE_LABELS:
+                self.set_mode(st, MODE_POSITION)
+            fb = self.bus.feedback(st.id)
+            if fb is None:
+                return f"{st.label} does not answer."
+            st.fb = fb
+            if st.mode == MODE_POSITION:
+                st.goal_deg = round(st.angle, 1)        # hold where it is: no jump
+                self.bus.move_block(st.id, ACC, fb.pos, self._units(st.strength_ma), self._move_units(st))
+            elif st.mode == MODE_SPEED:
+                st.speed_dps = 0.0
+                self.bus.move_block(st.id, ACC, 0, self._units(st.strength_ma), 0)
+            else:
+                st.force_ma = 0.0
+                self.bus.w2(st.id, ADDR_GOAL_CURRENT, 0)
+            ok = self.bus.w1(st.id, ADDR_TORQUE, 1)
+            st.torque = ok
+            return f"{st.label} is holding (motor on)." if ok else f"{st.label}: could not switch the motor on."
+
+    def _move_units(self, st: JointState) -> int:
+        return max(1, dps_to_speed_units(st.move_dps))
+
+    def go_to(self, st: JointState, deg: float) -> str:
+        """Position mode: move to an angle, clamped to the joint's safe range."""
+        with self.lock:
+            j = st.joint
+            clamped = max(j.min_deg, min(j.max_deg, deg))
+            st.goal_deg = round(clamped, 1)
+            note = "" if clamped == deg else f" (limited to the safe range {j.min_deg:+.0f}..{j.max_deg:+.0f} deg)"
+            if st.mode != MODE_POSITION or not st.torque:
+                return f"Target set to {st.goal_deg:+.1f} deg{note}. Press Hold to power the motor."
+            self.bus.move_block(st.id, ACC, pos_from_deg(clamped), self._units(st.strength_ma),
+                                self._move_units(st))
+            return f"{st.label} moving to {st.goal_deg:+.1f} deg{note}."
+
+    def set_speed(self, st: JointState, dps: float) -> str:
+        with self.lock:
+            dps = max(-MAX_SPEED_DPS, min(MAX_SPEED_DPS, dps))
+            units = dps_to_speed_units(dps)
+            st.speed_dps = speed_units_to_dps(units)      # what the servo can really do
+            if st.mode != MODE_SPEED or not st.torque:
+                return f"Speed set to {st.speed_dps:+.1f} deg/s. Press Hold to power the motor."
+            self.bus.move_block(st.id, ACC, 0, self._units(st.strength_ma), units)
+            return f"{st.label} spinning at {st.speed_dps:+.1f} deg/s."
+
+    def set_force(self, st: JointState, ma: float) -> str:
+        with self.lock:
+            cap = min(MAX_FORCE_MA, st.prot_ma)
+            ma = max(-cap, min(cap, ma))
+            units = int(ma / MA_PER_UNIT)               # truncate: never above the cap
+            st.force_ma = units * MA_PER_UNIT
+            if st.mode != MODE_CURRENT or not st.torque:
+                return f"Force set to {st.force_ma:+.0f} mA. Press Hold to power the motor."
+            self.bus.w2(st.id, ADDR_GOAL_CURRENT, enc_sm(units))
+            return f"{st.label} pushing with {st.force_ma:+.0f} mA."
+
+    def set_move_speed(self, st: JointState, dps: float) -> None:
+        with self.lock:
+            st.move_dps = max(speed_units_to_dps(1), min(MAX_SPEED_DPS * 2, dps))
+            if st.torque and st.mode == MODE_POSITION:
+                self.go_to(st, st.goal_deg)
+
+    def set_strength(self, st: JointState, ma: float) -> None:
+        with self.lock:
+            st.strength_ma = max(MA_PER_UNIT * 10, min(st.prot_ma, ma))
+            if st.torque and st.mode == MODE_POSITION:
+                self.go_to(st, st.goal_deg)
+            elif st.torque and st.mode == MODE_SPEED:
+                self.set_speed(st, st.speed_dps)
+
+    # ---- centring ----
+    def move_to_center(self, st: JointState, dps: float = 20.0) -> str:
+        """Drive the servo slowly to its middle position (0 deg = upright)."""
+        with self.lock:
+            if st.mode != MODE_POSITION:
+                self.set_mode(st, MODE_POSITION)
+            st.move_dps = dps
+            st.goal_deg = 0.0
+            self.bus.move_block(st.id, ACC, CENTER, self._units(st.strength_ma), self._move_units(st))
+            st.torque = self.bus.w1(st.id, ADDR_TORQUE, 1)
+            return f"{st.label} moving to its centre (0 deg) at {dps:.0f} deg/s."
+
+    def center_here(self, st: JointState) -> tuple[bool, str]:
+        """Make the present position the servo's new centre, saved in the servo.
+
+        The HLS map has no 'set middle' command (the STS 'write 128 to torque enable' trick is not
+        documented for HLS), so this writes the position offset (address 31). Neither the sign bit
+        (bit 15 per the HLS table, bit 11 on STS servos) nor which way the offset is applied has been
+        confirmed on the HD1910M, so each candidate is written and checked against the servo's own
+        reading; the original offset is put back if none works.
+        """
+        with self.lock, self.bus.lock:
+            sid = st.id
+            was_holding = st.torque
+            self.bus.w1(sid, ADDR_TORQUE, 0)
+            st.torque = False
+            orig = self.bus.r2(sid, ADDR_OFFSET)
+            if orig is None:
+                return False, f"{st.label} does not answer."
+            self.bus.w1(sid, ADDR_LOCK, 0)
+            try:
+                self.bus.w2(sid, ADDR_OFFSET, 0)
+                time.sleep(0.05)
+                fb = self.bus.feedback(sid)
+                if fb is None:
+                    self.bus.w2(sid, ADDR_OFFSET, orig)
+                    return False, f"{st.label} stopped answering; offset left unchanged."
+                d = (fb.pos % STEPS_PER_REV) - CENTER          # -2048..2047 steps
+                found = None
+                if abs(d) <= 1:
+                    found = (0, "none needed")
+                else:
+                    cands = []
+                    for v, bit in ((d, 15), (-d, 15), (d, 11), (-d, 11)):
+                        raw = enc_sm(v, bit)
+                        if raw not in [c[0] for c in cands]:
+                            cands.append((raw, f"sign bit {bit}"))
+                    for raw, how in cands:
+                        self.bus.w2(sid, ADDR_OFFSET, raw)
+                        time.sleep(0.05)
+                        fb = self.bus.feedback(sid)
+                        if fb and abs(deg_from_pos(fb.pos)) <= 3 * DEG_PER_STEP:
+                            found = (raw, how)
+                            break
+                if found is None:
+                    self.bus.w2(sid, ADDR_OFFSET, orig)
+                    return False, (f"{st.label}: the servo did not accept a new centre; its old setting "
+                                   f"was put back. Please report this.")
+            finally:
+                self.bus.w1(sid, ADDR_LOCK, 1)
+            st.fb = self.bus.feedback(sid) or st.fb
+            st.goal_deg = 0.0
+            if was_holding:
+                self.hold(st, True)
+            return True, (f"{st.label}: this position is now the centre (0 deg). "
+                          f"Moved the zero by {steps_to_deg(d):+.1f} deg ({found[1]}).")
+
+    # ---- IDs ----
+    def change_id(self, old: int, new: int) -> tuple[bool, str]:
+        with self.lock:
+            if not 1 <= new <= MAX_ID:
+                return False, f"ID must be between 1 and {MAX_ID}."
+            if new == old:
+                return False, f"The servo already has ID {new}."
+            if self.bus.ping(new):
+                return False, f"Another servo already uses ID {new}. Give that one a different ID first."
+            if not self.bus.ping(old):
+                return False, f"No servo answers on ID {old}."
+            self.bus.w1(old, ADDR_TORQUE, 0)
+            self.bus.w1(old, ADDR_LOCK, 0)
+            self.bus.w1(old, ADDR_ID, new)
+            time.sleep(0.05)
+            self.bus.w1(new, ADDR_LOCK, 1)
+            ok = self.bus.ping(new) and not self.bus.ping(old)
+            for st in self.states:     # a joint servo may have moved to or from this ID
+                if st.id in (old, new) or st.joint.id in (old, new):
+                    st.id = st.joint.id
+                    st.orig_mode = None
+                    self._attach(st)
+            if ok:
+                return True, f"Done: the servo that was ID {old} is now ID {new} (saved in the servo)."
+            return False, f"ID change {old} -> {new} could not be confirmed. Scan the bus again."
+
+    # ---- settings ----
+    def read_settings(self, sid: int) -> dict[str, float] | None:
+        with self.lock:
+            d = self.bus.read(sid, 0, 40)
+        if d is None:
+            return None
+        out = {}
+        for s in SETTINGS:
+            raw = d[s.addr] if s.size == 1 else u16(d, s.addr)
+            out[s.key] = s.to_user(raw)
+        return out
+
+    def write_settings(self, sid: int, values: dict[str, float]) -> tuple[bool, str]:
+        writes, live = [], []
+        for key, value in values.items():
+            s = SETTINGS_BY_KEY[key]
+            if not s.lo <= value <= s.hi:
+                return False, f"{s.label}: {value} is outside {s.lo:g}..{s.hi:g} {s.unit}."
+            raw = s.to_raw(value)
+            data = bytes([raw]) if s.size == 1 else le16(raw)
+            writes.append((s.addr, data))
+            if s.also is not None:
+                writes.append((s.also, data))
+            if s.live is not None:
+                live.append((s.live, data))
+        if "min_angle" in values or "max_angle" in values:
+            cur = self.read_settings(sid) or {}
+            lo, hi = values.get("min_angle", cur.get("min_angle")), values.get("max_angle", cur.get("max_angle"))
+            if lo is not None and hi is not None and lo >= hi:
+                return False, "The lowest angle must be below the highest angle."
+        with self.lock:
+            ok = self.bus.write_eeprom(sid, writes)
+            for addr, data in live:
+                ok = self.bus.write(sid, addr, data) and ok
+            for st in self.states:
+                if st.id == sid and "prot_current" in values:
+                    st.prot_ma = values["prot_current"]
+                    st.strength_ma = min(st.strength_ma, st.prot_ma)
+        names = ", ".join(SETTINGS_BY_KEY[k].label for k in values)
+        return ok, (f"Saved to servo ID {sid}: {names}." if ok else f"Some writes to ID {sid} failed.")
+
+    # ---- recording ----
+    def start_recording(self, folder: str = ".") -> str:
+        with self.lock:
+            self.stop_recording()
+            self.rec_path = os.path.join(folder, time.strftime("roboarm_log_%Y%m%d_%H%M%S.csv"))
+            self.rec_file = open(self.rec_path, "w", newline="")
+            self.rec_writer = csv.writer(self.rec_file)
+            self.rec_writer.writerow(["time_s", "joint", "id", "mode", "motor_on", "angle_deg", "speed_dps",
+                                      "current_mA", "load_pct", "voltage_V", "temperature_C", "status"])
+            return self.rec_path
+
+    def stop_recording(self) -> str | None:
+        with self.lock:
+            path = self.rec_path
+            if self.rec_file:
+                self.rec_file.close()
+            self.rec_file = self.rec_writer = self.rec_path = None
+            return path
+
+    def _record(self) -> None:
+        t = f"{time.monotonic() - self.t0:.3f}"
+        for st in self.states:
+            f = st.fb
+            if st.online and f:
+                self.rec_writer.writerow([t, st.joint.key, st.id, st.mode, int(st.torque), f"{st.angle:.2f}",
+                                          f"{st.speed_dps_now:.1f}", f"{f.current:.0f}", f"{f.load:.1f}",
+                                          f"{f.volt:.1f}", f.temp, f.status])
+
+    # ---- shutdown ----
+    def shutdown(self, relax: bool) -> None:
+        with self.lock:
+            self.stop_recording()
+            if not relax:
+                return
+            for st in self.states:
+                if st.online:
+                    self.bus.w1(st.id, ADDR_TORQUE, 0)
+                    if st.orig_mode is not None and st.orig_mode != st.mode:
+                        self.bus.w1(st.id, ADDR_MODE, st.orig_mode)

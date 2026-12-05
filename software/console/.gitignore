@@ -1,0 +1,3 @@
+__pycache__/
+.pytest_cache/
+roboarm_log_*.csv

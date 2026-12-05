@@ -1,0 +1,201 @@
+import os
+import sys
+import time
+
+import pytest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+from arm import JOINTS, Arm, deg_from_pos, pos_from_deg  # noqa: E402
+from hd1910 import (  # noqa: E402
+    ADDR_KP_LIVE, ADDR_LOCK, ADDR_OFFSET, CENTER, MODE_CURRENT, MODE_POSITION, MODE_SPEED, Bus, Feedback,
+    SimServo, SimTransport, dec_sm, enc_sm, le16,
+)
+
+
+def make_arm(servos=None):
+    t = SimTransport(servos)
+    arm = Arm(Bus(t))
+    arm.connect()
+    return arm, t
+
+
+def settle(arm, secs):
+    end = time.monotonic() + secs
+    while time.monotonic() < end:
+        arm.poll()
+        time.sleep(0.01)
+
+
+def test_sign_magnitude():
+    assert enc_sm(-1) == 0x8001 and dec_sm(0x8001) == -1
+    assert enc_sm(-5, 10) == 0x405 and dec_sm(0x405, 10) == -5
+    assert dec_sm(enc_sm(1234)) == 1234
+
+
+def test_feedback_parse():
+    d = bytearray(15)
+    d[0:2] = le16(enc_sm(-10))
+    d[4:6] = le16(enc_sm(-250, 10))
+    d[6], d[7], d[9], d[10] = 61, 33, 0b100, 1
+    d[13:15] = le16(enc_sm(20))
+    f = Feedback.parse(bytes(d))
+    assert (f.pos, f.load, f.volt, f.temp, f.current) == (-10, -25.0, 6.1, 33, 130.0)
+
+
+def test_angles():
+    assert deg_from_pos(CENTER) == 0
+    assert deg_from_pos(0) == -180
+    assert round(deg_from_pos(CENTER + 1024)) == 90
+    assert pos_from_deg(-500) == 0 and pos_from_deg(500) == 4095
+
+
+def test_connect_finds_all_joints():
+    arm, _ = make_arm()
+    assert all(s.online for s in arm.states)
+    assert arm.state("J1").orig_mode == 4
+
+
+@pytest.mark.parametrize("bit,sense", [(15, 1), (15, -1), (11, 1), (11, -1)])
+@pytest.mark.parametrize("start", [2400, 1700, CENTER + 1, 100])
+def test_center_here_any_offset_convention(bit, sense, start):
+    arm, t = make_arm([SimServo(1, start_pos=start, ofs_bit=bit, ofs_sense=sense)])
+    st = arm.state("J1")
+    ok, msg = arm.center_here(st)
+    assert ok, msg
+    assert abs(arm.bus.feedback(1).pos - CENTER) <= 1
+    assert t.servos[0].mem[ADDR_LOCK] == 1          # EEPROM locked again
+
+
+def test_center_here_twice_is_stable():
+    arm, _ = make_arm([SimServo(1, start_pos=2500)])
+    st = arm.state("J1")
+    assert arm.center_here(st)[0]
+    assert arm.center_here(st)[0]
+    assert abs(arm.bus.feedback(1).pos - CENTER) <= 1
+
+
+def test_center_restores_offset_when_servo_ignores_it():
+    s = SimServo(1, start_pos=2500)
+    s.offset = lambda: 0                              # firmware that ignores the offset register
+    s.mem[ADDR_OFFSET:ADDR_OFFSET + 2] = le16(77)
+    arm, _ = make_arm([s])
+    ok, msg = arm.center_here(arm.state("J1"))
+    assert not ok and "put back" in msg
+    assert s.r2(ADDR_OFFSET) == 77
+
+
+def test_move_to_center_and_go_to():
+    arm, _ = make_arm([SimServo(2, start_pos=2300)])
+    st = arm.state("J2")
+    arm.move_to_center(st, dps=90)
+    settle(arm, 0.8)
+    assert abs(st.angle) < 0.5 and st.torque and st.mode == MODE_POSITION
+    arm.go_to(st, 10)
+    settle(arm, 0.6)
+    assert abs(st.angle - 10) < 0.5
+
+
+def test_go_to_is_clamped_to_safe_range():
+    arm, _ = make_arm([SimServo(2)])
+    st = arm.state("J2")
+    arm.hold(st, True)
+    msg = arm.go_to(st, 170)
+    assert st.goal_deg == JOINTS[1].max_deg and "safe range" in msg
+
+
+def test_hold_does_not_jump():
+    arm, _ = make_arm([SimServo(3, start_pos=2600)])
+    st = arm.state("J3")
+    before = st.angle
+    arm.hold(st, True)
+    settle(arm, 0.3)
+    assert abs(st.angle - before) < 0.5
+
+
+def test_speed_mode_stops_at_limit():
+    arm, _ = make_arm([SimServo(2, start_pos=pos_from_deg(100))])
+    st = arm.state("J2")
+    arm.set_mode(st, MODE_SPEED)
+    arm.hold(st, True)
+    arm.set_speed(st, 60)
+    events = []
+    end = time.monotonic() + 1.5
+    while time.monotonic() < end:
+        events += arm.poll()
+        time.sleep(0.01)
+    assert any("safe limit" in e for e in events)
+    assert st.speed_dps == 0
+    assert st.angle <= JOINTS[1].max_deg + 1
+
+
+def test_force_mode_capped():
+    arm, _ = make_arm([SimServo(4)])
+    st = arm.state("J4")
+    arm.set_mode(st, MODE_CURRENT)
+    arm.hold(st, True)
+    arm.set_force(st, 99999)
+    assert st.force_ma <= min(1500, st.prot_ma)
+
+
+def test_change_id():
+    arm, t = make_arm([SimServo(1)])
+    ok, msg = arm.change_id(1, 3)
+    assert ok, msg
+    assert t.servos[0].sid == 3 and t.servos[0].mem[ADDR_LOCK] == 1
+    assert arm.state("J3").online and not arm.state("J1").online
+
+
+def test_change_id_refuses_taken_id():
+    arm, _ = make_arm([SimServo(1), SimServo(2)])
+    ok, msg = arm.change_id(1, 2)
+    assert not ok and "already uses" in msg
+
+
+def test_duplicate_ids_are_invisible():
+    arm, _ = make_arm([SimServo(1), SimServo(1)])
+    assert arm.scan(5) == []
+
+
+def test_settings_roundtrip():
+    arm, t = make_arm([SimServo(2)])
+    s = arm.read_settings(2)
+    assert s["kp"] == 32 and s["min_angle"] == -180 and s["max_angle"] >= 179.9
+    ok, _ = arm.write_settings(2, {"kp": 40, "max_angle": 90, "prot_current": 1300})
+    assert ok
+    s = arm.read_settings(2)
+    assert s["kp"] == 40 and s["max_angle"] == 90 and s["prot_current"] == 1300
+    assert t.servos[0].mem[ADDR_KP_LIVE] == 40           # applied at once, not only after power-off
+
+
+def test_settings_validation():
+    arm, _ = make_arm([SimServo(2)])
+    assert not arm.write_settings(2, {"kp": 999})[0]
+    assert not arm.write_settings(2, {"min_angle": 50, "max_angle": 10})[0]
+
+
+def test_stop_all():
+    arm, _ = make_arm()
+    for st in arm.states:
+        arm.hold(st, True)
+    arm.stop_all()
+    arm.poll()
+    assert not any(st.torque for st in arm.states)
+
+
+def test_shutdown_restores_factory_mode():
+    arm, t = make_arm([SimServo(1)])
+    st = arm.state("J1")
+    arm.set_mode(st, MODE_SPEED)
+    arm.shutdown(relax=True)
+    assert t.servos[0].mem[33] == 4
+
+
+def test_recording(tmp_path):
+    arm, _ = make_arm()
+    path = arm.start_recording(str(tmp_path))
+    arm.poll()
+    arm.poll()
+    arm.stop_recording()
+    lines = open(path).read().splitlines()
+    assert lines[0].startswith("time_s") and len(lines) == 1 + 2 * 4

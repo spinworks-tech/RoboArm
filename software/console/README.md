@@ -1,0 +1,69 @@
+# RoboArm console
+
+A program that runs in the terminal to set up and drive the arm's four Feetech HD1910M servos over USB, through the Feetech URT-2 board. Use it with the mouse or the keyboard.
+
+| Tab | What it does |
+|---|---|
+| **1 · Servo IDs** | Finds the servos on the cable and gives each one its ID (Base 1, Shoulder 2, Elbow 3, Gripper 4) |
+| **2 · Centre** | Moves a servo to its centre so you can fit the arm upright, or saves the present position as the centre |
+| **3 · Move** | Drives one joint to an angle, at a steady speed, or with a set force, and shows the whole arm |
+| **4 · Readings** | Live angle, speed, current, effort, voltage, temperature and health of every servo; records them to a CSV file |
+| **5 · Settings** | Stiffness and damping (P, D, I), angle limits, current and power limits, temperature and voltage limits |
+
+**Space stops every motor at any time.** The red button at the top does the same.
+
+## Install and run
+
+Python 3.9 or newer.
+
+```
+pip install -r requirements.txt
+python roboarm_console.py            # finds the URT-2 board by itself
+python roboarm_console.py --demo     # simulated arm: try everything without hardware
+python roboarm_console.py --check    # print what is on the cable and exit (changes nothing)
+python roboarm_console.py --port COM5
+```
+
+- **Linux:** the board appears as `/dev/ttyACM0` (CH343 chip, USB ID `1a86:55d3`). Your user must be in the `dialout` group. Some USB cables only carry power: if `lsusb` does not list `1a86:55d3`, try another cable.
+- **Windows:** pass the COM port with `--port`.
+- The servos must have their own power supply (6 V) to move. Powered only through the USB board they answer at about 4 V: enough to read them and set their IDs, but not to drive the arm.
+
+## First time with a new arm
+
+1. **IDs.** All new servos come with the same ID. Connect them **one at a time**, open *Servo IDs*, press *Scan*, pick the joint and press *Give it this ID*. Label each servo, then chain them: Base → Shoulder → Elbow → Gripper.
+2. **Centre.** Before fitting the printed parts, press *Move to centre* on each servo and attach the part so that the arm points straight up. If the arm is already assembled, nudge each joint until it points straight up and press *Save as centre*.
+3. **Move.** Pick a joint, keep *Go to an angle*, press *Hold* and type an angle. 0° is upright.
+
+## How it works
+
+| File | Contents |
+|---|---|
+| `hd1910.py` | HD1910M register map (Feetech HLS layout), the serial link, and the simulated servo used by `--demo` and the tests |
+| `arm.py` | The arm: joint names and safe ranges, moving, centring, IDs, settings, recording. No screen code |
+| `roboarm_console.py` | The screens ([Textual](https://textual.textualize.io/)) and the command line |
+| `tests/` | `pytest tests`: the arm logic and the screens, run against the simulated arm |
+
+**Safety built in:**
+- Switching a motor on holds the joint where it is, so nothing jumps.
+- Changing mode switches the motor off first.
+- Target angles are kept inside each joint's safe range, the same range as the MuJoCo model.
+- In speed and force modes the console stops the joint before it reaches the end of its range.
+- On quit you choose between relaxing the motors and keeping them holding. Relaxing also restores the servo's original mode.
+
+**Units:** angles are degrees from upright (servo step 2048 = 0°, 4096 steps per turn). One speed unit is about 50 steps/s (4.4°/s). Current is in mA (6.5 mA per unit).
+
+### Centring and the position offset
+
+The STS servos (e.g. STS3215) have a "set this as the middle" command. The HLS table used by the HD1910M doesn't document one. So *Save as centre* writes the **position offset** (address 31) instead. It isn't yet confirmed on the HD1910M which bit holds the offset's sign (bit 15 per the HLS table, bit 11 on STS servos), or which direction the servo applies it in. The console therefore tries each possibility, checks the servo's own position reading after each one, and puts the old offset back if none gives 0°. The message after saving says which encoding worked; please note it in the hardware findings below.
+
+### Factory values (read from a new HD1910M, firmware 3.46)
+
+P 32, D 40, I 0 · angle limits 0-4095 (no limit) · current limit 500 × 6.5 mA = 3250 mA · maximum power 100 % · shut-off 80 °C · voltage 4.0-10.0 V · over-current delay 2 s · dead zone 1 step · mode 4 (undocumented factory mode).
+
+The *Settings* tab shows these next to each value and can fill them back in.
+
+## References
+
+- FeetechURT2 test bench (separate project): earlier HD1910M findings: HLS layout, speed unit, EEPROM lock, mode 4
+- [HLS memory table](https://aifitlab-wiki.super.site/feetech-servo-motor-docs/feetech-hls-servo-memory-table-analysis)
+- [ElRobotSysId](https://github.com/robomotic/ElRobotSysId): STS3215 register notes and servo model
