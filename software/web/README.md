@@ -58,7 +58,8 @@ The GitHub Action [`deploy-space.yml`](../../.github/workflows/deploy-space.yml)
 build and upload on every push to `main` that touches `software/web/` or
 `software/simulation/mujoco/`. You can also start it by hand from the repository's Actions
 tab. It needs the repository secret `HF_TOKEN`, a Hugging Face token with write access to
-the Space.
+the Space. Each deploy also removes files from the Space that the build no longer makes,
+such as meshes dropped from the model.
 
 ## Files
 

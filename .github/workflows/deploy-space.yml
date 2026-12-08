@@ -46,8 +46,11 @@ jobs:
       - name: Build the Space
         run: python software/web/build_space.py
 
+      # --delete "*" removes files from the Space that the build no longer
+      # produces (e.g. old meshes); .gitattributes is never deleted.
       - name: Upload to the Space
         run: >
           hf upload "$SPACE_ID" software/web/dist .
           --repo-type space
+          --delete "*"
           --commit-message "Deploy ${GITHUB_SHA::7} from ${GITHUB_REPOSITORY}"
