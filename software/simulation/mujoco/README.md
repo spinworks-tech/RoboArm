@@ -1,6 +1,6 @@
 # MuJoCo simulation
 
-MuJoCo model of the RoboArm (`braccio_hd1910_light`): 3 joints plus a rack-and-pinion gripper, driven by 4 Feetech HD1910 servos. Full notes in Italian are in [`LEGGIMI.txt`](LEGGIMI.txt).
+MuJoCo model of the RoboArm (`braccio_hd1910_light`): 3 joints plus a rack-and-pinion gripper, driven by 4 Feetech HD1910 servos.
 
 ## Files
 
@@ -23,15 +23,48 @@ python loop_forze.py                                      # looping motion, appl
 python braccio_hd1910_light.py                            # static torques + simulation, plot in risultati/
 ```
 
+Viewing the model on its own has no motors: the arm falls under gravity, and the "Control" sliders apply torques by hand.
+
+More options:
+
+```
+python loop_forze.py --morbido 0.3 --lento 2 --carico 0.02   # softer servos, slower motion, 20 g payload
+python braccio_hd1910_light.py --viewer                     # play the trajectory in the viewer
+python braccio_hd1910_light.py --compensa                   # gravity compensation: the arm stays where you leave it
+```
+
+In the viewer, double-click a part to select it, then:
+
+- **Ctrl + right-drag** pushes it (force)
+- **Ctrl + left-drag** twists it (torque)
+- **Space** pauses, **Backspace** resets
+
 ## Model
 
-- **J1** base, yaw around z (±180°)
-- **J2** shoulder (±120°)
-- **J3** elbow (±149°)
-- **J4** gripper pinion (module 0.5, 20 teeth, 5 mm pitch radius); the two fingers slide 5 mm per radian of J4
-- Upper arm and forearm are 104 mm long; default payload 10 g at the fingers
+At zero on every joint the arm points straight up and the gripper is in its CAD pose.
 
-The HD1910 parameters in the scripts are starting values, not measurements.
+- **J1** base, yaw around z (±180°)
+- **J2** shoulder, axis -y (±120°); -90° lays the arm horizontal towards +x
+- **J3** elbow, axis +y (±149°)
+- **J4** gripper pinion (module 0.5, 20 teeth, 5 mm pitch radius); the two fingers are linked slides that move 5 mm per radian of J4
+- Upper arm and forearm are 104 mm long; default payload 10 g at the fingers (change it with `--carico`)
+
+Masses come from the CAD, assuming solid PLA (1240 kg/m³), steel screws and 21 g servos. Collisions are off, so the arm can pass through itself and the floor.
+
+### Servo parameters
+
+The Feetech HD1910 values are starting values from the datasheet, not measurements. Change them in the `HD1910` class in `braccio_hd1910_light.py`.
+
+| Parameter | Value |
+|---|---|
+| Supply | 6 V |
+| Torque constant | 0.65 N·m/A |
+| Winding resistance | 3.3 Ω |
+| Stall torque / no-load speed | 1.18 N·m / 9.2 rad/s |
+| Current limit | 2 A |
+| Reflected inertia | 0.002 kg·m² |
+| Friction: dry / viscous | 0.02 N·m / 0.005 N·m·s/rad |
+| Position control: Kp / Kd | 30 V/rad / 0.5 V·s/rad |
 
 ## Changelog
 
