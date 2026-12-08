@@ -94,13 +94,18 @@ def mjcf(cad: dict, mot: HD1910, carico: float) -> str:
         righe = []
         for nome, b in B.items():
             for p in b["parti"]:
-                righe.append(f'    <mesh name="{p["file"][:-4]}" file="{p["file"]}"/>')
+                if p["file"]:  # i pezzi senza mesh (viti) contano solo nella massa
+                    righe.append(f'    <mesh name="{p["file"][:-4]}" file="{p["file"]}"/>')
         return "\n".join(righe)
 
     def geoms(n):
-        return "\n".join(
-            f'{"  " * 0}<geom type="mesh" mesh="{p["file"][:-4]}" rgba="{COLORI[p["tipo"]]}"/>'
-            for p in B[n]["parti"])
+        righe = [f'<geom type="mesh" mesh="{p["file"][:-4]}" rgba="{COLORI[p["tipo"]]}"/>'
+                 for p in B[n]["parti"] if p["file"]]
+        # forme di collisione disegnate in Blender (oggetti *_collision), vedi esporta_da_blender.py
+        righe += [f'<geom name="{c["nome"]}" class="collisione" type="{c["tipo"]}" pos="{f(c["pos"])}" '
+                  f'quat="{f(c["quat"])}" size="{f(c["size"])}"/>'
+                  for c in cad.get("collisioni", []) if c["corpo"] == n]
+        return "\n".join(righe)
 
     def inertial(n):
         b = B[n]
@@ -118,6 +123,12 @@ def mjcf(cad: dict, mot: HD1910, carico: float) -> str:
   <statistic center="0 0 0.15" extent="0.35"/>
   <default>
     <geom contype="0" conaffinity="0" group="1"/>
+    <!-- collisioni: piano contype 1 / conaffinity 0, forme contype 2 / conaffinity 3:
+         le forme toccano il piano e si toccano tra loro. MuJoCo esclude gia' le coppie padre-figlio,
+         le altre esclusioni sono in <contact> -->
+    <default class="collisione">
+      <geom contype="2" conaffinity="3" condim="3" group="3" rgba="0.15 0.55 0.85 0.35"/>
+    </default>
   </default>
   <asset>
     <texture name="griglia" type="2d" builtin="checker" rgb1="0.92 0.92 0.92" rgb2="0.85 0.85 0.85" width="300" height="300"/>
@@ -126,7 +137,7 @@ def mjcf(cad: dict, mot: HD1910, carico: float) -> str:
   </asset>
   <worldbody>
     <light pos="0.3 -0.6 1.0" dir="-0.3 0.6 -1"/>
-    <geom name="piano" type="plane" size="0.4 0.4 0.01" material="piano" group="0"/>
+    <geom name="piano" type="plane" size="0.4 0.4 0.01" material="piano" group="0" contype="1" conaffinity="0"/>
     {geoms("base")}
     <body name="spalla" pos="{f(rel("spalla"))}">
       {inertial("spalla")}
@@ -164,6 +175,12 @@ def mjcf(cad: dict, mot: HD1910, carico: float) -> str:
       </body>
     </body>
   </worldbody>
+  <contact>
+    <!-- la spalla gira sopra il servo J1, fissato alla base (il mondo) -->
+    <exclude body1="world" body2="spalla"/>
+    <!-- le dita si toccano a pinza chiusa: lo gestisce il fine corsa di J4 -->
+    <exclude body1="dito_dx" body2="dito_sx"/>
+  </contact>
   <equality>
     <!-- cremagliere: la corsa di ogni dito e' raggio primitivo x angolo del pignone -->
     <joint joint1="dito_dx" joint2="J4" polycoef="0 {r} 0 0 0" solref="0.002 1" solimp="0.99 0.999 0.0001"/>

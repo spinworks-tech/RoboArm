@@ -19,6 +19,7 @@ const TCP_SITE = 'tcp';
 const PAYLOAD_BODY = 'carico';
 const DEG = Math.PI / 180;
 const TICKS_PER_RAD = 4096 / (2 * Math.PI); // HD1910: 4096 steps per turn
+const COLLISION_GROUP = 3; // collision shapes drawn in Blender (*_collision), see esporta_da_blender.py
 
 // Feetech HD1910 motor model: the same starting values as HD1910 in
 // software/simulation/mujoco/braccio_hd1910_light.py (not measured yet).
@@ -42,6 +43,8 @@ let tcpSite = -1;
 let payloadBody = -1;
 let geo = null; // arm geometry for the closed-form solver
 let jacp, jacr;
+let collisionGeoms = []; // geom ids of the moving links' collision shapes (floor check)
+const BODY_LABELS = { world: 'base', spalla: 'shoulder', braccio: 'upper arm', avambraccio: 'forearm', pignone: 'gripper', dito_dx: 'gripper', dito_sx: 'gripper' };
 let timestep = 0.001;
 
 async function loadModel() {
@@ -87,6 +90,9 @@ async function loadModel() {
   payloadBody = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY.value, PAYLOAD_BODY);
 
   geo = armGeometry();
+  for (let g = 0; g < model.ngeom; g++) {
+    if (model.geom_group[g] === COLLISION_GROUP && model.geom_bodyid[g] !== 0) collisionGeoms.push(g);
+  }
   jacp = new mujoco.DoubleBuffer(3 * model.nv);
   jacr = new mujoco.DoubleBuffer(3 * model.nv);
 }
@@ -144,6 +150,55 @@ function readPose(d) {
 function tcpPos(d) {
   const p = d.site_xpos;
   return [p[3 * tcpSite], p[3 * tcpSite + 1], p[3 * tcpSite + 2]];
+}
+
+// ---------------------------------------------------------------- table check
+// Height (m) of the lowest point of the arm's collision shapes, from the geom
+// poses of the last mj_forward / mj_kinematics on d. Below 0 the arm is in the table.
+function lowestPoint(d) {
+  const xp = d.geom_xpos, xm = d.geom_xmat, size = model.geom_size, type = model.geom_type;
+  const SPHERE = 2, CAPSULE = 3, CYLINDER = 5, BOX = 6;
+  let low = Infinity;
+  for (const g of collisionGeoms) {
+    const z = xp[3 * g + 2];
+    const r0 = Math.abs(xm[9 * g + 6]), r1 = Math.abs(xm[9 * g + 7]), r2 = Math.abs(xm[9 * g + 8]);
+    const s0 = size[3 * g], s1 = size[3 * g + 1], s2 = size[3 * g + 2];
+    let h;
+    if (type[g] === BOX) h = r0 * s0 + r1 * s1 + r2 * s2;
+    else if (type[g] === SPHERE) h = s0;
+    else if (type[g] === CAPSULE) h = r2 * s1 + s0;
+    else if (type[g] === CYLINDER) h = r2 * s1 + s0 * Math.sqrt(Math.max(0, 1 - r2 * r2));
+    else continue;
+    low = Math.min(low, z - h);
+  }
+  return low;
+}
+
+// Pairs of parts whose collision shapes overlap, from the contacts of the last
+// mj_forward on d. Contacts with the floor are left out: lowestPoint covers them.
+// MuJoCo already skips each link against its parent, and the model excludes the
+// shoulder against the base and the two fingers against each other.
+const PLANE = 0;
+function selfContacts(d) {
+  const pairs = new Set();
+  const contacts = d.contact;
+  for (let i = 0; i < d.ncon; i++) {
+    const c = contacts.get(i);
+    const g1 = c.geom1, g2 = c.geom2;
+    c.delete?.();
+    if (model.geom_type[g1] === PLANE || model.geom_type[g2] === PLANE) continue;
+    const name = (g) => BODY_LABELS[mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_BODY.value, model.geom_bodyid[g])] || 'arm';
+    pairs.add([name(g1), name(g2)].sort().join(' and '));
+  }
+  return [...pairs];
+}
+
+// Why pose q is not allowed ('' if it is): into the table, or parts hitting each other.
+function poseProblem(q) {
+  setPose(dataK, q);
+  if (lowestPoint(dataK) < 0) return 'the arm would hit the table';
+  const hit = selfContacts(dataK);
+  return hit.length ? `the ${hit[0]} would collide` : '';
 }
 
 function tipOf(q) {
@@ -396,6 +451,7 @@ function solve3(A, b) {
 
 let renderer, scene, camera, orbit, gizmo, target, tcpMarker, workspace;
 const geomObjects = [];
+const collisionMeshes = [];
 
 function initScene() {
   const host = $('viewport');
@@ -489,15 +545,21 @@ function buildGeoms() {
     } else {
       continue; // the floor plane is drawn by three.js
     }
+    const isCollision = model.geom_group[g] === COLLISION_GROUP;
     const [r, gr, b, a] = [rgba[4 * g], rgba[4 * g + 1], rgba[4 * g + 2], rgba[4 * g + 3]];
     const material = new THREE.MeshStandardMaterial({
       color: new THREE.Color(r, gr, b), roughness: 0.55, metalness: r < 0.3 ? 0.2 : 0.0,
       transparent: a < 1, opacity: a,
     });
     const mesh = new THREE.Mesh(geometry, material);
-    mesh.castShadow = a >= 1;
-    mesh.receiveShadow = true;
+    mesh.castShadow = a >= 1 && !isCollision;
+    mesh.receiveShadow = !isCollision;
     mesh.matrixAutoUpdate = false;
+    if (isCollision) {
+      material.depthWrite = false;
+      mesh.visible = false;
+      collisionMeshes.push(mesh);
+    }
     scene.add(mesh);
     geomObjects.push([g, mesh]);
   }
@@ -518,24 +580,50 @@ function syncGeoms() {
   tcpMarker.position.set(t[0], t[1], t[2]);
 }
 
-// Reachable area of the tip in the arm's current plane, above the table.
+// Reachable area of the tip in the arm's current plane, keeping only the poses
+// where no collision shape touches the table or another part. The base is square,
+// so the allowed (J2, J3) pairs depend on J1: they are worked out once J1 has
+// stopped moving for a moment, and cached per degree of J1.
 let workspaceJ1 = null;
+const workspaceCache = new Map(); // J1 in whole degrees -> [rho, z] of the tip for every allowed (J2, J3)
+let workspaceTimer = null;
+function workspacePlane(q1) {
+  const key = Math.round(q1 / DEG);
+  if (workspaceCache.has(key)) return workspaceCache.get(key);
+  const { h, L2, L3 } = geo;
+  const j2 = joint.J2, j3 = joint.J3;
+  const pts = [];
+  for (let q2 = j2.lo; q2 <= j2.hi; q2 += 2.5 * DEG) {
+    for (let q3 = j3.lo; q3 <= j3.hi; q3 += 2.5 * DEG) {
+      if (poseProblem([key * DEG, q2, q3, command[3]])) continue;
+      const a = -q2;
+      pts.push(L2 * Math.sin(a) + L3 * Math.sin(a + q3), h + L2 * Math.cos(a) + L3 * Math.cos(a + q3));
+    }
+  }
+  if (workspaceCache.size > 64) workspaceCache.clear();
+  workspaceCache.set(key, pts);
+  return pts;
+}
+
 function updateWorkspace(force = false) {
   const q1 = readPose(data)[0];
   if (!force && workspaceJ1 !== null && Math.abs(q1 - workspaceJ1) < 1e-3) return;
   workspaceJ1 = q1;
-  const { h, L2, L3, off } = geo;
-  const j2 = joint.J2, j3 = joint.J3;
+  if (!force && !workspaceCache.has(Math.round(q1 / DEG))) {
+    // J1 is moving: draw the cloud again once it stops
+    clearTimeout(workspaceTimer);
+    workspaceTimer = setTimeout(() => updateWorkspace(true), 150);
+    workspace.visible = false;
+    return;
+  }
+  workspace.visible = $('show-workspace').checked;
+  const plane = workspacePlane(q1);
+  const { off } = geo;
   const pts = [];
   const c = Math.cos(q1), s = Math.sin(q1);
-  for (let q2 = j2.lo; q2 <= j2.hi; q2 += 2.5 * DEG) {
-    for (let q3 = j3.lo; q3 <= j3.hi; q3 += 2.5 * DEG) {
-      const a = -q2;
-      const rho = L2 * Math.sin(a) + L3 * Math.sin(a + q3);
-      const z = h + L2 * Math.cos(a) + L3 * Math.cos(a + q3);
-      if (z < 0) continue;
-      pts.push(rho * c - off * s, rho * s + off * c, z);
-    }
+  for (let k = 0; k < plane.length; k += 2) {
+    const rho = plane[k], z = plane[k + 1];
+    pts.push(rho * c - off * s, rho * s + off * c, z);
   }
   workspace.geometry.dispose();
   workspace.geometry = new THREE.BufferGeometry();
@@ -636,6 +724,7 @@ function buildUI() {
     commandPose(q, 0.5);
   });
   $('show-workspace').addEventListener('change', (e) => { workspace.visible = e.target.checked; });
+  $('show-collision').addEventListener('change', (e) => { for (const m of collisionMeshes) m.visible = e.target.checked; });
 
   // Power controls
   $('phys').addEventListener('change', (e) => setPhysics(e.target.checked));
@@ -743,6 +832,11 @@ function onTargetMoved() {
   const elbowUp = $('elbow').value === 'up';
   const gripper = command[3];
   const res = $('solver').value === 'dls' ? solveDLS(t, elbowUp, gripper) : solveAnalytic(t, elbowUp);
+  const problem = res.q ? poseProblem([res.q[0], res.q[1], res.q[2], gripper]) : '';
+  if (problem) {
+    setIkStatus(`Rejected: ${problem} in that pose`, false);
+    return;
+  }
   if (res.q) commandPose([res.q[0], res.q[1], res.q[2], gripper], 0.4);
   if (res.ok) {
     const e = Math.hypot(...tipOf(command).map((v, i) => v - t[i])) * 1000;
@@ -769,6 +863,13 @@ function updateReadouts() {
   $('px').textContent = `${(p[0] * 1000).toFixed(1)} mm`;
   $('py').textContent = `${(p[1] * 1000).toFixed(1)} mm`;
   $('pz').textContent = `${(p[2] * 1000).toFixed(1)} mm`;
+  const low = lowestPoint(data);
+  const hit = selfContacts(data);
+  const warn = [];
+  if (low < 0) warn.push(`The arm is ${(-low * 1000).toFixed(1)} mm into the table`);
+  if (hit.length) warn.push(`The ${hit.join(', the ')} collide`);
+  $('table-warn').hidden = warn.length === 0;
+  $('table-warn').textContent = warn.join('. ');
 
   const stall = stallTorque();
   ALL_JOINTS.forEach((n, k) => {

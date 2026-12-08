@@ -14,8 +14,15 @@ three.js. Everything runs in the browser; it's published as a static Hugging Fac
     Link lengths and offsets are read from the model.
   - *Numerical:* damped least squares on the tip Jacobian from `mj_jacSite`.
   - Elbow up / down choice, and a message when the target is out of reach or outside the
-    joint limits.
-- **Reachable area** of the tip in the arm's current plane, above the table.
+    joint limits. Solutions that would put the arm into the table, or make two parts collide,
+    are rejected.
+- **Collision check:** the arm's collision shapes (boxes drawn in Blender, see
+  [`software/simulation/mujoco`](../simulation/mujoco)) are tested after every pose. A warning
+  shows how far a pose goes into the table and which parts hit each other (for example the
+  forearm and the base). *Show collision shapes* draws them.
+- **Reachable area** of the tip in the arm's current plane, keeping only the poses without a
+  collision. It is worked out again for each J1 angle, once J1 stops moving, because the
+  square base isn't the same in every direction.
 - **Servo positions:** each joint angle converted to an HD1910 position (0–4095),
   assuming 2048 is the model's zero. Calibrate offsets and directions on the real arm before
   sending these to the servos.

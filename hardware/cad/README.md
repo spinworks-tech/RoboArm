@@ -1,0 +1,28 @@
+# CAD source
+
+`HD1910_light.blend` is the source CAD of the arm, made in Blender (5.2). Every part of the arm and the gripper is in it, in millimetres, with the arm upright (every joint at zero).
+
+| Collection | What it holds |
+|---|---|
+| `Base_fissa` | Base plate (`J1_base`) and J1 servo |
+| `Giunto_J1` | Shoulder: J2 servo and cable hole |
+| `Giunto_J2` | Shoulder bracket (`J2_base`), upper arm link and J3 servo |
+| `Giunto_J3` | Forearm link, plate under the J4 servo, J4 servo and flange |
+| `frame` | Gripper main frame |
+| `Gripper parallela` | Pinion (`Main gear`) |
+| `rail Left`, `rail Right` | Slides, racks and fingers of the two jaws |
+| `fori_pesi_light` | Lightening holes and cross-bars of the links |
+| `HD1910`, `HD1910_scarichi` | The HD1910 servo model and the cut-outs for its horns |
+| `Viteria` | M2 screws and washer |
+| `Collisioni` | Collision shapes for the MuJoCo model (`*_collision` objects) |
+
+Objects named "da scalare in stampa" or "scalato" are boolean cutters; they are not printed.
+
+The empties `rot_J1` to `rot_J4`, `slitta_dx` and `slitta_sx` are the joint frames. The MuJoCo bodies are placed on them.
+
+## Exporting
+
+- **MuJoCo model:** open this file in Blender and run [`software/simulation/mujoco/esporta_da_blender.py`](../../software/simulation/mujoco/esporta_da_blender.py) from the Scripting tab. It writes `modello_light.json` and the meshes next to the script and doesn't change the `.blend` file. See the [MuJoCo README](../../software/simulation/mujoco/README.md#updating-the-model-from-the-cad).
+- **Printable parts:** the STL and 3MF files in [`hardware/print`](../print) are exported from this file and oriented for printing.
+
+Blender has no STEP export, so there is no STEP file yet.

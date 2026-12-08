@@ -7,9 +7,10 @@ MuJoCo model of the RoboArm (`braccio_hd1910_light`): 3 joints plus a rack-and-p
 | File | What it is |
 |---|---|
 | `braccio_hd1910_light.xml` | MJCF model, ready to open |
-| `meshes/` | 21 STL meshes (in metres) used by the XML; keep the folder next to the XML |
-| `modello_light.json` | Masses, centres of mass, inertias, axes and gripper travel exported from the Blender CAD |
+| `meshes/` | 18 STL meshes (in metres) used by the XML; keep the folder next to the XML. The M2 screws have no mesh: they count in the masses and inertias but aren't drawn |
+| `modello_light.json` | Masses, centres of mass, inertias, axes, gripper travel and collision shapes exported from the Blender CAD |
 | `braccio_hd1910_light.py` | Servo model and simulation; also regenerates the XML from the JSON |
+| `esporta_da_blender.py` | Run inside Blender with `HD1910_light.blend` open: exports `modello_light.json` and `meshes/` |
 | `loop_forze.py` | Repeats a motion sequence; push the arm with the mouse |
 
 ## Quick start
@@ -49,7 +50,38 @@ At zero on every joint the arm points straight up and the gripper is in its CAD 
 - **J4** gripper pinion (module 0.5, 20 teeth, 5 mm pitch radius); the two fingers are linked slides that move 5 mm per radian of J4
 - Upper arm and forearm are 104 mm long; default payload 10 g at the fingers (change it with `--carico`)
 
-Masses come from the CAD, assuming solid PLA (1240 kg/m³), steel screws and 21 g servos. Collisions are off, so the arm can pass through itself and the floor.
+Masses come from the CAD, assuming solid PLA (1240 kg/m³), steel screws and 21 g servos.
+
+### Collisions
+
+The arm collides with the floor and with itself. The meshes are only for display: each part has one or two boxes that cover it, drawn in Blender and exported with the rest of the CAD.
+
+| Body | Collision shapes |
+|---|---|
+| base (`world`) | plate, J1 servo |
+| shoulder (`spalla`) | bracket with the J2 servo |
+| upper arm (`braccio`) | link, J3 servo |
+| forearm (`avambraccio`) | link, head (plate, J4 servo and gripper frame) |
+| each finger (`dito_dx`, `dito_sx`) | slide, finger with pad |
+
+The screws, the washer and the pinion sit inside the other shapes, so they have none.
+
+Which pairs are checked:
+
+- The floor has `contype="1" conaffinity="0"`, the shapes `contype="2" conaffinity="3"` (class `collisione`, geom group 3). So every shape touches the floor and every other shape.
+- MuJoCo skips each link against its parent (the J3 servo always touches the forearm link at the horn, for example).
+- `<contact>` also excludes the shoulder against the base, since it turns on top of the J1 servo, and the two fingers against each other, since the J4 end stop already limits them.
+- What is left: the base against the upper arm, forearm and fingers; the shoulder against the forearm and fingers; the upper arm against the fingers. Within the joint limits, the forearm and gripper hit the base and the shoulder when the arm is folded down (J2 near -120° with J3 past about 120°).
+
+The boxes always contain the real parts. For the floor, over every pose in the joint limits (2.5° steps, gripper open, centred and closed), no pose puts a part into the floor while its boxes stay above it, and the boxes reach at most 7.4 mm lower than the real parts. To see them in the MuJoCo viewer, turn on geom group 3 (key `3`).
+
+### Updating the model from the CAD
+
+1. Open [`hardware/cad/HD1910_light.blend`](../../../hardware/cad/HD1910_light.blend) in Blender with the arm upright (every joint at zero).
+2. In the Scripting tab, open `esporta_da_blender.py` from this folder and run it. It rewrites `modello_light.json` and `meshes/` here and doesn't change the `.blend` file.
+3. Run `python braccio_hd1910_light.py` to rebuild `braccio_hd1910_light.xml`.
+
+To add or change a collision shape, add a mesh in Blender whose name ends in `_collision` (for example `avambraccio_testa_collision`) and parent it to the body's reference empty: `rot_J1` for the shoulder, `rot_J2` for the upper arm, `rot_J3` for the forearm, `slitta_dx` / `slitta_sx` for the fingers. The base has no empty: parent its shapes to `J1_base`. The custom property `mj_tipo` sets the shape (`box`, `cylinder`, `capsule` or `sphere`; default `box`), and the size comes from the object's dimensions, with cylinders and capsules along their local z axis. The existing shapes are in the `Collisioni` collection. The `_collision` suffix is the same convention LinkForge uses, so the shapes would carry over if the arm is later exported as URDF.
 
 ### Servo parameters
 
@@ -67,6 +99,8 @@ The Feetech HD1910 values are starting values from the datasheet, not measuremen
 | Position control: Kp / Kd | 30 V/rad / 0.5 V·s/rad |
 
 ## Changelog
+
+**8 December 2026**: collisions with the floor and between parts (issue #6). Eleven boxes drawn in `HD1910_light.blend` as `*_collision` objects are exported to `modello_light.json` and added to the XML; see [Collisions](#collisions). The Blender export script is now in the repo (`esporta_da_blender.py`). The three M2 screws still count in the masses and inertias, but their meshes (`spalla__vite_M2x6`, `avambraccio__vite_M2x6_output_J4_001` and `pignone__vite_M2x6_output_J4`, 1.8 MB each) are no longer exported or drawn. The script triangulates with Blender's own triangulation, which changes the left finger slide (`Trapezio.002`, a non-manifold boolean result) from 1.43 to 1.45 g; every other exported part is unchanged.
 
 **5 December 2026**: re-exported from the current CAD (`HD1910_light.blend`) to match the arm as it is printed and assembled now.
 
