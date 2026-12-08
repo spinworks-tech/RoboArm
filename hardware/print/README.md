@@ -14,6 +14,6 @@ Each STL is still placed where it was on the original print plate, so import the
 ## Printing
 
 - `RoboArm_A1_TexturedPEI.3mf`: Bambu Studio project with all four parts on one plate, for the Bambu Lab A1 (0.4 mm nozzle) and the Textured PEI plate. About 2 h 40 min and 58 g of PLA.
-- [`profiles/`](profiles/): Bambu Studio process and filament presets. Import them with File > Import > Import Configs (details in `profiles/LEGGIMI.txt`).
+- [`profiles/`](profiles/): Bambu Studio process and filament presets. Import them with File > Import > Import Configs (details in the [profiles README](profiles/README.md)).
 
 Main settings: 0.20 mm layers, 3 walls, 15% rectilinear infill, tree supports at 30°, 5 mm outer brim.
