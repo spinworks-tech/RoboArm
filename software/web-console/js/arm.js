@@ -1,0 +1,586 @@
+// RoboArm logic on top of the HD1910M bus: joints, safety limits, centring, IDs and settings.
+// Port of software/console/arm.py: keep the two in step.
+//
+// Nothing here draws on screen, so it can be tested against the simulated bus (tests/arm.test.mjs).
+// Angles are joint angles in degrees from upright: 0 deg = the servo's middle position (step 2048).
+
+import {
+  ADDR_ACC, ADDR_DEADZONE_NEG, ADDR_DEADZONE_POS, ADDR_FEEDBACK, ADDR_GOAL_CURRENT, ADDR_ID, ADDR_KD, ADDR_KD_LIVE, ADDR_KI,
+  ADDR_KI_LIVE, ADDR_KP, ADDR_KP_LIVE, ADDR_LOCK, ADDR_MAX_ANGLE, ADDR_MAX_TEMP, ADDR_MAX_TORQUE,
+  ADDR_MAX_VOLT, ADDR_MIN_ANGLE, ADDR_MIN_VOLT, ADDR_MODE, ADDR_OFFSET, ADDR_OVERCURRENT_TIME,
+  ADDR_PROT_CURRENT, ADDR_TORQUE, ADDR_TORQUE_LIMIT, BROADCAST_ID, CENTER, DEG_PER_STEP, MA_PER_UNIT,
+  MAX_ID, MODE_CURRENT, MODE_POSITION, MODE_SPEED, STEPS_PER_REV, decSm, degToSteps, dpsToSpeedUnits, encSm,
+  le16, now, roundHalfEven, sleep, speedUnitsToDps, statusProblems, stepsToDeg, u16,
+} from './hd1910.js';
+
+export const JOINTS = [
+  { key: 'J1', name: 'Base', role: 'turns the whole arm left and right', id: 1, minDeg: -180, maxDeg: 180 },
+  { key: 'J2', name: 'Shoulder', role: 'tilts the upper arm forward and back', id: 2, minDeg: -120, maxDeg: 120 },
+  { key: 'J3', name: 'Elbow', role: 'bends the forearm', id: 3, minDeg: -149, maxDeg: 149 },
+  { key: 'J4', name: 'Gripper', role: 'opens and closes the fingers', id: 4, minDeg: -79.8, maxDeg: 71.4 },
+];
+
+export const MODE_LABELS = {
+  [MODE_POSITION]: 'Go to an angle',
+  [MODE_SPEED]: 'Spin at a steady speed',
+  [MODE_CURRENT]: 'Push with a set force',
+};
+
+export const ACC = 20;                     // ~174 deg/s^2: smooth starts and stops
+export const MAX_SPEED_DPS = 90;           // speed-mode cap for beginners
+export const MAX_FORCE_MA = 1500;          // force-mode cap (the servo's own current limit may be lower)
+export const DEFAULT_STRENGTH_MA = 800;    // current limit while moving; below ~500 mA the gears may not turn
+export const DEFAULT_MOVE_DPS = 30;
+export const LOOKAHEAD_S = 0.15;           // speed/force watchdog: stop this far before a limit
+
+const r1dp = (x) => Math.round(x * 10) / 10;
+const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
+const sgn = (x, d = 1) => `${x >= 0 ? '+' : '−'}${Math.abs(x).toFixed(d)}`;
+const mod = (a, n) => ((a % n) + n) % n;
+
+/** Present position (0..4095) -> degrees from upright (-180..+180). */
+export function degFromPos(pos) {
+  let d = mod(pos - CENTER, STEPS_PER_REV);
+  if (d >= STEPS_PER_REV / 2) d -= STEPS_PER_REV;
+  return stepsToDeg(d);
+}
+
+export const posFromDeg = (deg) => clamp(CENTER + degToSteps(deg), 0, STEPS_PER_REV - 1);
+
+export class JointState {
+  constructor(joint) {
+    this.joint = joint;
+    this.id = joint.id;
+    this.online = false;
+    this.fb = null;
+    this.torque = false;
+    this.mode = null;
+    this.origMode = null;
+    this.protMa = 3250;
+    this.goalDeg = 0;
+    this.speedDps = 0;
+    this.forceMa = 0;
+    this.moveDps = DEFAULT_MOVE_DPS;
+    this.strengthMa = DEFAULT_STRENGTH_MA;
+    this.misses = 0;
+    this.lastTry = 0;
+    this.peakMa = 0;
+  }
+
+  get angle() { return this.fb ? degFromPos(this.fb.pos) : null; }
+  get speedDpsNow() { return this.fb ? speedUnitsToDps(this.fb.speed) : null; }
+  get label() { return `${this.joint.key} ${this.joint.name}`; }
+}
+
+// ---- settings (EEPROM) --------------------------------------------------------------------
+function setting(s) {
+  const st = { scale: 1, angle: false, live: null, also: null, advanced: false, decimals: 0, factory: 0, ...s };
+  st.toUser = (raw) => {
+    if (st.angle) return r1dp(stepsToDeg(raw - CENTER));
+    const f = 10 ** st.decimals;
+    return Math.round(raw * st.scale * f) / f;
+  };
+  st.toRaw = (value) => (st.angle ? posFromDeg(value) : roundHalfEven(value / st.scale));
+  return Object.freeze(st);
+}
+
+export const SETTINGS = [
+  setting({ key: 'kp', label: 'Stiffness (P)', unit: '', help: 'How hard the motor pushes back toward its target. Higher = snappier and holds better; too high and the joint shakes.', addr: ADDR_KP, size: 1, lo: 0, hi: 254, live: ADDR_KP_LIVE, factory: 32 }),
+  setting({ key: 'kd', label: 'Damping (D)', unit: '', help: 'Brakes the motor as it nears the target, to stop overshoot and wobble. Too high and it buzzes.', addr: ADDR_KD, size: 1, lo: 0, hi: 254, live: ADDR_KD_LIVE, factory: 40 }),
+  setting({ key: 'ki', label: 'Drift correction (I)', unit: '', help: 'Slowly adds push when the joint stays a little off target, e.g. under gravity. Leave at 0 unless needed.', addr: ADDR_KI, size: 1, lo: 0, hi: 254, live: ADDR_KI_LIVE, advanced: true, factory: 0 }),
+  setting({ key: 'min_angle', label: 'Lowest angle allowed', unit: '°', help: 'The servo will not go below this angle (0 = upright). −180 means no limit on this side.', addr: ADDR_MIN_ANGLE, size: 2, lo: -180, hi: 180, angle: true, decimals: 1, factory: -180 }),
+  setting({ key: 'max_angle', label: 'Highest angle allowed', unit: '°', help: 'The servo will not go above this angle. +180 means no limit on this side.', addr: ADDR_MAX_ANGLE, size: 2, lo: -180, hi: 180, angle: true, decimals: 1, factory: 179.9 }),
+  setting({ key: 'prot_current', label: 'Current limit', unit: 'mA', help: 'Most current the motor may draw. Lower = gentler and safer for fingers; too low and the arm cannot lift itself.', addr: ADDR_PROT_CURRENT, size: 2, lo: 0, hi: 13300, scale: MA_PER_UNIT, factory: 3250 }),
+  setting({ key: 'max_torque', label: 'Maximum power', unit: '%', help: 'Caps the motor drive. 100 = full strength.', addr: ADDR_MAX_TORQUE, size: 2, lo: 0, hi: 100, scale: 0.1, live: ADDR_TORQUE_LIMIT, decimals: 1, factory: 100 }),
+  setting({ key: 'max_temp', label: 'Shut-off temperature', unit: '°C', help: 'Above this the servo switches its motor off to protect itself.', addr: ADDR_MAX_TEMP, size: 1, lo: 30, hi: 100, factory: 80 }),
+  setting({ key: 'min_volt', label: 'Lowest supply voltage', unit: 'V', help: 'Below this the servo reports a voltage problem. The arm runs on 6 V.', addr: ADDR_MIN_VOLT, size: 1, lo: 3.5, hi: 25.4, scale: 0.1, decimals: 1, advanced: true, factory: 4.0 }),
+  setting({ key: 'max_volt', label: 'Highest supply voltage', unit: 'V', help: 'Above this the servo reports a voltage problem. The servo is rated up to 8.4 V.', addr: ADDR_MAX_VOLT, size: 1, lo: 3.5, hi: 25.4, scale: 0.1, decimals: 1, advanced: true, factory: 10.0 }),
+  setting({ key: 'overcurrent_time', label: 'Over-current delay', unit: 'ms', help: 'How long the current may stay above the limit before the servo cuts out.', addr: ADDR_OVERCURRENT_TIME, size: 1, lo: 0, hi: 2540, scale: 10, advanced: true, factory: 2000 }),
+  setting({ key: 'deadzone', label: 'Dead zone', unit: 'steps', help: 'Tiny position errors (1 step = 0.09°) the motor ignores, so it does not hunt back and forth.', addr: ADDR_DEADZONE_POS, size: 1, lo: 0, hi: 16, also: ADDR_DEADZONE_NEG, advanced: true, factory: 1 }),
+];
+export const SETTINGS_BY_KEY = Object.fromEntries(SETTINGS.map((s) => [s.key, s]));
+
+/** One task at a time (the Python version uses an RLock; here the public methods take the lock
+ *  and call the private _methods, which never take it again). */
+class Mutex {
+  constructor() { this.p = Promise.resolve(); }
+  run(fn) {
+    const r = this.p.then(fn);
+    this.p = r.catch(() => {});
+    return r;
+  }
+}
+
+export class Arm {
+  constructor(bus, joints = JOINTS) {
+    this.bus = bus;
+    this.joints = joints;
+    this.states = joints.map((j) => new JointState(j));
+    this.lock = new Mutex();
+    this.stops = 0;              // counts STOP presses: a task started before a STOP must not switch a motor on
+    this.rec = null;             // { name, rows } while recording
+    this.t0 = now();
+  }
+
+  // ---- connection ----
+  state(key) { return this.states.find((s) => s.joint.key === key); }
+
+  /** Look for every joint's servo. Resolves to the ones that answered. */
+  connect() {
+    return this.lock.run(async () => {
+      for (const st of this.states) {
+        st.id = st.joint.id;
+        await this._attach(st);
+      }
+      return this.states.filter((s) => s.online);
+    });
+  }
+
+  async _attach(st) {
+    st.lastTry = now();
+    if (!(await this.bus.ping(st.id))) {
+      st.online = false;
+      return false;
+    }
+    const mode = await this.bus.r1(st.id, ADDR_MODE);
+    if (st.origMode === null) st.origMode = mode;
+    st.mode = mode;
+    st.torque = Boolean(await this.bus.r1(st.id, ADDR_TORQUE));
+    const prot = await this.bus.r2(st.id, ADDR_PROT_CURRENT);
+    if (prot) {
+      st.protMa = prot * MA_PER_UNIT;
+      st.strengthMa = Math.min(DEFAULT_STRENGTH_MA, st.protMa);
+    }
+    st.fb = await this.bus.feedback(st.id);
+    st.online = st.fb !== null;
+    st.misses = 0;
+    return st.online;
+  }
+
+  scan(top = 20) {
+    return this.lock.run(async () => {
+      const ids = [];
+      for (let i = 0; i <= Math.min(top, MAX_ID); i++) if (await this.bus.ping(i)) ids.push(i);
+      return ids;
+    });
+  }
+
+  // ---- polling, called ~20 times a second ----
+  poll() {
+    return this.lock.run(async () => {
+      const events = [];
+      const t = now();
+      for (const st of this.states) {
+        if (!st.online) {
+          if (t - st.lastTry > 2 && (await this._attach(st))) events.push(`${st.label} (ID ${st.id}) is connected.`);
+          continue;
+        }
+        const fb = await this.bus.feedback(st.id);
+        if (fb === null) {
+          st.misses += 1;
+          if (st.misses >= 5) {
+            st.online = false;
+            st.lastTry = t;
+            events.push(`Lost contact with ${st.label} (ID ${st.id}). Check its cable.`);
+          }
+          continue;
+        }
+        st.misses = 0;
+        st.fb = fb;
+        st.peakMa = Math.max(st.peakMa, Math.abs(fb.current));
+        const tq = await this.bus.r1(st.id, ADDR_TORQUE);
+        if (tq !== null) {
+          if (st.torque && !tq) {
+            const why = statusProblems(fb.status).join(', ') || 'protection or power dip';
+            events.push(`${st.label} switched its motor off by itself (${why}).`);
+          }
+          st.torque = Boolean(tq);
+        }
+        events.push(...(await this._watchdog(st)));
+      }
+      if (this.rec) this._record();
+      return events;
+    });
+  }
+
+  /** Speed and force modes have no target angle, so stop them before a joint limit. */
+  async _watchdog(st) {
+    if (!st.torque || ![MODE_SPEED, MODE_CURRENT].includes(st.mode) || st.fb === null) return [];
+    const cmd = st.mode === MODE_SPEED ? st.speedDps : st.forceMa;
+    if (cmd === 0) return [];
+    const a = st.angle;
+    const ahead = a + (st.speedDpsNow ?? 0) * LOOKAHEAD_S;
+    const j = st.joint;
+    if ((cmd > 0 && Math.max(a, ahead) >= j.maxDeg - 1) || (cmd < 0 && Math.min(a, ahead) <= j.minDeg + 1)) {
+      await this._zeroCommand(st);
+      const edge = cmd > 0 ? j.maxDeg : j.minDeg;
+      return [`${st.label} stopped: it reached its safe limit (${sgn(edge, 0)}°).`];
+    }
+    return [];
+  }
+
+  // ---- commands ----
+  _units(ma) { return Math.max(1, Math.round(ma / MA_PER_UNIT)); }
+
+  async _zeroCommand(st) {
+    if (st.mode === MODE_SPEED) {
+      st.speedDps = 0;
+      await this.bus.moveBlock(st.id, ACC, 0, this._units(st.strengthMa), 0);
+    } else if (st.mode === MODE_CURRENT) {
+      st.forceMa = 0;
+      await this.bus.w2(st.id, ADDR_GOAL_CURRENT, 0);
+    }
+  }
+
+  /**
+   * Emergency stop: motor power off everywhere (broadcast, then each servo to be sure).
+   * Does not wait for the task that is running: the messages jump to the front of the queue.
+   */
+  async stopAll() {
+    this.stops += 1;
+    for (const st of this.states) {
+      st.speedDps = st.forceMa = 0;
+      st.torque = false;
+    }
+    const sends = [this.bus.w1(BROADCAST_ID, ADDR_TORQUE, 0, true)];
+    for (const st of this.states) if (st.online) sends.push(this.bus.w1(st.id, ADDR_TORQUE, 0, true));
+    await Promise.all(sends);
+    for (const st of this.states) st.torque = false;
+  }
+
+  setMode(st, mode) { return this.lock.run(() => this._setMode(st, mode)); }
+
+  /** Changing mode always switches the motor off first, so nothing jumps. */
+  async _setMode(st, mode) {
+    await this.bus.w1(st.id, ADDR_TORQUE, 0);
+    st.torque = false;
+    const ok = await this.bus.w1(st.id, ADDR_MODE, mode);
+    if (ok) st.mode = mode;
+    st.speedDps = st.forceMa = 0;
+    if (st.angle !== null) st.goalDeg = r1dp(st.angle);
+    return ok;
+  }
+
+  hold(st, on) {
+    const stops = this.stops;
+    return this.lock.run(() => this._hold(st, on, stops));
+  }
+
+  async _hold(st, on, stops = this.stops) {
+    if (!on) {
+      await this.bus.w1(st.id, ADDR_TORQUE, 0);
+      st.torque = false;
+      return `${st.label} is relaxed (motor off).`;
+    }
+    if (this.stops !== stops) return `${st.label}: not switched on, because STOP was pressed.`;
+    if (!(st.mode in MODE_LABELS)) await this._setMode(st, MODE_POSITION);
+    const fb = await this.bus.feedback(st.id);
+    if (fb === null) return `${st.label} does not answer.`;
+    st.fb = fb;
+    if (st.mode === MODE_POSITION) {
+      st.goalDeg = r1dp(st.angle);                // hold where it is: no jump
+      await this.bus.moveBlock(st.id, ACC, fb.pos, this._units(st.strengthMa), this._moveUnits(st));
+    } else if (st.mode === MODE_SPEED) {
+      st.speedDps = 0;
+      await this.bus.moveBlock(st.id, ACC, 0, this._units(st.strengthMa), 0);
+    } else {
+      st.forceMa = 0;
+      await this.bus.w2(st.id, ADDR_GOAL_CURRENT, 0);
+    }
+    if (this.stops !== stops) return `${st.label}: not switched on, because STOP was pressed.`;
+    const ok = await this.bus.w1(st.id, ADDR_TORQUE, 1);
+    st.torque = ok;
+    return ok ? `${st.label} is holding (motor on).` : `${st.label}: could not switch the motor on.`;
+  }
+
+  _moveUnits(st) { return Math.max(1, dpsToSpeedUnits(st.moveDps)); }
+
+  goTo(st, deg) { return this.lock.run(() => this._goTo(st, deg)); }
+
+  /** Position mode: move to an angle, clamped to the joint's safe range. */
+  async _goTo(st, deg) {
+    const j = st.joint;
+    const clamped = clamp(deg, j.minDeg, j.maxDeg);
+    st.goalDeg = r1dp(clamped);
+    const note = clamped === deg ? '' : ` (limited to the safe range ${sgn(j.minDeg, 0)}..${sgn(j.maxDeg, 0)}°)`;
+    if (st.mode !== MODE_POSITION || !st.torque) {
+      return `Target set to ${sgn(st.goalDeg)}°${note}. Press Hold to power the motor.`;
+    }
+    await this.bus.moveBlock(st.id, ACC, posFromDeg(clamped), this._units(st.strengthMa), this._moveUnits(st));
+    return `${st.label} moving to ${sgn(st.goalDeg)}°${note}.`;
+  }
+
+  setSpeed(st, dps) { return this.lock.run(() => this._setSpeed(st, dps)); }
+
+  async _setSpeed(st, dps) {
+    dps = clamp(dps, -MAX_SPEED_DPS, MAX_SPEED_DPS);
+    const units = dpsToSpeedUnits(dps);
+    st.speedDps = speedUnitsToDps(units);         // what the servo can really do
+    if (st.mode !== MODE_SPEED || !st.torque) {
+      return `Speed set to ${sgn(st.speedDps)}°/s. Press Hold to power the motor.`;
+    }
+    await this.bus.moveBlock(st.id, ACC, 0, this._units(st.strengthMa), units);
+    return `${st.label} spinning at ${sgn(st.speedDps)}°/s.`;
+  }
+
+  setForce(st, ma) {
+    return this.lock.run(async () => {
+      const cap = Math.min(MAX_FORCE_MA, st.protMa);
+      ma = clamp(ma, -cap, cap);
+      const units = Math.trunc(ma / MA_PER_UNIT);   // truncate: never above the cap
+      st.forceMa = units * MA_PER_UNIT;
+      if (st.mode !== MODE_CURRENT || !st.torque) {
+        return `Force set to ${sgn(st.forceMa, 0)} mA. Press Hold to power the motor.`;
+      }
+      await this.bus.w2(st.id, ADDR_GOAL_CURRENT, encSm(units));
+      return `${st.label} pushing with ${sgn(st.forceMa, 0)} mA.`;
+    });
+  }
+
+  setMoveSpeed(st, dps) {
+    return this.lock.run(async () => {
+      st.moveDps = clamp(dps, speedUnitsToDps(1), MAX_SPEED_DPS * 2);
+      if (st.torque && st.mode === MODE_POSITION) await this._goTo(st, st.goalDeg);
+      return `${st.label}: move speed ${st.moveDps.toFixed(0)}°/s.`;
+    });
+  }
+
+  setStrength(st, ma) {
+    return this.lock.run(async () => {
+      st.strengthMa = clamp(ma, MA_PER_UNIT * 10, st.protMa);
+      if (st.torque && st.mode === MODE_POSITION) await this._goTo(st, st.goalDeg);
+      else if (st.torque && st.mode === MODE_SPEED) await this._setSpeed(st, st.speedDps);
+      return `${st.label}: strength limit ${st.strengthMa.toFixed(0)} mA.`;
+    });
+  }
+
+  /** Centre tab nudge: switch the motor on in position mode if needed, then move by d degrees. */
+  nudge(st, d) {
+    const stops = this.stops;
+    return this.lock.run(async () => {
+      if (!st.online || st.angle === null) return `${st.label} is not connected.`;
+      if (st.mode !== MODE_POSITION || !st.torque) {
+        await this._setMode(st, MODE_POSITION);
+        const msg = await this._hold(st, true, stops);
+        if (!st.torque) return msg;
+      }
+      st.moveDps = Math.min(st.moveDps, 20);
+      return this._goTo(st, st.goalDeg + d);
+    });
+  }
+
+  // ---- centring ----
+  moveToCenter(st, dps = 20) {
+    const stops = this.stops;
+    return this.lock.run(() => this._moveToCenter(st, dps, stops));
+  }
+
+  /** Drive the servo slowly to its middle position (0 deg = upright). */
+  async _moveToCenter(st, dps, stops) {
+    if (this.stops !== stops) return `${st.label}: not moved, because STOP was pressed.`;
+    if (st.mode !== MODE_POSITION) await this._setMode(st, MODE_POSITION);
+    st.moveDps = dps;
+    st.goalDeg = 0;
+    await this.bus.moveBlock(st.id, ACC, CENTER, this._units(st.strengthMa), this._moveUnits(st));
+    if (this.stops !== stops) return `${st.label}: not moved, because STOP was pressed.`;
+    st.torque = await this.bus.w1(st.id, ADDR_TORQUE, 1);
+    return `${st.label} moving to its centre (0°) at ${dps.toFixed(0)}°/s.`;
+  }
+
+  centerAll(dps = 20) {
+    const stops = this.stops;
+    return this.lock.run(async () => {
+      const msgs = [];
+      for (const st of this.states) if (st.online) msgs.push(await this._moveToCenter(st, dps, stops));
+      return msgs.join(' ') || 'No joints connected.';
+    });
+  }
+
+  /**
+   * Make the present position the servo's new centre, saved in the servo. Resolves to [ok, message].
+   *
+   * The HLS map has no 'set middle' command, so this writes the position offset (address 31).
+   * Neither the sign bit (bit 15 per the HLS table, bit 11 on STS servos) nor which way the offset
+   * is applied has been confirmed on the HD1910M, so each candidate is written and checked against
+   * the servo's own reading; the original offset is put back if none works.
+   */
+  centerHere(st) {
+    const stops = this.stops;
+    return this.lock.run(() => this.bus.exclusive((t) => this._centerHere(st, t, stops)));
+  }
+
+  async _centerHere(st, t, stops) {
+    // runs with the cable to itself (bus.exclusive), so it talks to the transport t directly
+    const sid = st.id;
+    const r2 = async (a) => { const d = await t.read(sid, a, 2); return d ? u16(d) : null; };
+    const w1 = (a, v) => t.write(sid, a, [v & 0xff]);
+    const w2 = (a, v) => t.write(sid, a, le16(v));
+    const presentPos = async () => {
+      const d = await t.read(sid, ADDR_FEEDBACK, 2);
+      return d ? decSm(u16(d)) : null;
+    };
+
+    const wasHolding = st.torque;
+    await w1(ADDR_TORQUE, 0);
+    st.torque = false;
+    const orig = await r2(ADDR_OFFSET);
+    if (orig === null) return [false, `${st.label} does not answer.`];
+    let d, found = null;
+    await w1(ADDR_LOCK, 0);
+    try {
+      await w2(ADDR_OFFSET, 0);
+      await sleep(50);
+      const pos = await presentPos();
+      if (pos === null) {
+        await w2(ADDR_OFFSET, orig);
+        return [false, `${st.label} stopped answering; offset left unchanged.`];
+      }
+      d = mod(pos, STEPS_PER_REV) - CENTER;          // -2048..2047 steps
+      if (Math.abs(d) <= 1) {
+        found = [0, 'none needed'];
+      } else {
+        const cands = [];
+        for (const [v, bit] of [[d, 15], [-d, 15], [d, 11], [-d, 11]]) {
+          const raw = encSm(v, bit);
+          if (!cands.some((c) => c[0] === raw)) cands.push([raw, `sign bit ${bit}`]);
+        }
+        for (const [raw, how] of cands) {
+          await w2(ADDR_OFFSET, raw);
+          await sleep(50);
+          const p = await presentPos();
+          if (p !== null && Math.abs(degFromPos(p)) <= 3 * DEG_PER_STEP) {
+            found = [raw, how];
+            break;
+          }
+        }
+      }
+      if (found === null) {
+        await w2(ADDR_OFFSET, orig);
+        return [false, `${st.label}: the servo did not accept a new centre; its old setting was put back. Please report this.`];
+      }
+    } finally {
+      await w1(ADDR_LOCK, 1);
+    }
+    st.goalDeg = 0;
+    if (wasHolding && this.stops === stops) {
+      // the same as _hold(st, true), but on the transport we already have
+      const pos = await presentPos();
+      if (pos !== null) {
+        await t.write(sid, ADDR_ACC, [ACC, ...le16(encSm(pos)), ...le16(this._units(st.strengthMa)), ...le16(encSm(this._moveUnits(st)))]);
+        st.torque = await w1(ADDR_TORQUE, 1);
+      }
+    }
+    return [true, `${st.label}: this position is now the centre (0°). Moved the zero by ${sgn(stepsToDeg(d))}° (${found[1]}).`];
+  }
+
+  // ---- IDs ----
+  changeId(old, nw) {
+    return this.lock.run(async () => {
+      if (!(nw >= 1 && nw <= MAX_ID)) return [false, `ID must be between 1 and ${MAX_ID}.`];
+      if (nw === old) return [false, `The servo already has ID ${nw}.`];
+      if (await this.bus.ping(nw)) return [false, `Another servo already uses ID ${nw}. Give that one a different ID first.`];
+      if (!(await this.bus.ping(old))) return [false, `No servo answers on ID ${old}.`];
+      await this.bus.w1(old, ADDR_TORQUE, 0);
+      await this.bus.w1(old, ADDR_LOCK, 0);
+      await this.bus.w1(old, ADDR_ID, nw);
+      await sleep(50);
+      await this.bus.w1(nw, ADDR_LOCK, 1);
+      const ok = (await this.bus.ping(nw)) && !(await this.bus.ping(old));
+      for (const st of this.states) {   // a joint servo may have moved to or from this ID
+        if ([old, nw].includes(st.id) || [old, nw].includes(st.joint.id)) {
+          st.id = st.joint.id;
+          st.origMode = null;
+          await this._attach(st);
+        }
+      }
+      if (ok) return [true, `Done: the servo that was ID ${old} is now ID ${nw} (saved in the servo).`];
+      return [false, `ID change ${old} → ${nw} could not be confirmed. Scan the bus again.`];
+    });
+  }
+
+  // ---- settings ----
+  readSettings(sid) { return this.lock.run(() => this._readSettings(sid)); }
+
+  async _readSettings(sid) {
+    const d = await this.bus.read(sid, 0, 40);
+    if (d === null) return null;
+    const out = {};
+    for (const s of SETTINGS) out[s.key] = s.toUser(s.size === 1 ? d[s.addr] : u16(d, s.addr));
+    return out;
+  }
+
+  /** values: { key: user value }. Resolves to [ok, message]. */
+  writeSettings(sid, values) {
+    return this.lock.run(async () => {
+      const writes = [], live = [];
+      for (const [key, value] of Object.entries(values)) {
+        const s = SETTINGS_BY_KEY[key];
+        if (!(value >= s.lo && value <= s.hi)) return [false, `${s.label}: ${value} is outside ${s.lo}..${s.hi} ${s.unit}.`];
+        const raw = s.toRaw(value);
+        const data = s.size === 1 ? [raw & 0xff] : le16(raw);
+        writes.push([s.addr, data]);
+        if (s.also !== null) writes.push([s.also, data]);
+        if (s.live !== null) live.push([s.live, data]);
+      }
+      if ('min_angle' in values || 'max_angle' in values) {
+        const cur = (await this._readSettings(sid)) ?? {};
+        const lo = values.min_angle ?? cur.min_angle, hi = values.max_angle ?? cur.max_angle;
+        if (lo !== undefined && hi !== undefined && lo >= hi) return [false, 'The lowest angle must be below the highest angle.'];
+      }
+      let ok = await this.bus.writeEeprom(sid, writes);
+      for (const [addr, data] of live) ok = (await this.bus.write(sid, addr, data)) && ok;
+      for (const st of this.states) {
+        if (st.id === sid && 'prot_current' in values) {
+          st.protMa = values.prot_current;
+          st.strengthMa = Math.min(st.strengthMa, st.protMa);
+        }
+      }
+      const names = Object.keys(values).map((k) => SETTINGS_BY_KEY[k].label).join(', ');
+      return [ok, ok ? `Saved to servo ID ${sid}: ${names}.` : `Some writes to ID ${sid} failed.`];
+    });
+  }
+
+  // ---- recording (kept in memory; the page downloads it as a CSV file) ----
+  startRecording() {
+    const ts = new Date().toISOString().replace(/[-:]/g, '').replace('T', '_').slice(0, 15);
+    this.rec = {
+      name: `roboarm_log_${ts}.csv`,
+      rows: [['time_s', 'joint', 'id', 'mode', 'motor_on', 'angle_deg', 'speed_dps', 'current_mA', 'load_pct',
+        'voltage_V', 'temperature_C', 'status']],
+    };
+    return this.rec.name;
+  }
+
+  /** Resolves to { name, csv, samples } or null if nothing was being recorded. */
+  stopRecording() {
+    const r = this.rec;
+    this.rec = null;
+    if (!r) return null;
+    return { name: r.name, csv: r.rows.map((row) => row.join(',')).join('\n') + '\n', samples: r.rows.length - 1 };
+  }
+
+  _record() {
+    const t = (now() - this.t0).toFixed(3);
+    for (const st of this.states) {
+      const f = st.fb;
+      if (st.online && f) {
+        this.rec.rows.push([t, st.joint.key, st.id, st.mode, Number(st.torque), st.angle.toFixed(2),
+          st.speedDpsNow.toFixed(1), f.current.toFixed(0), f.load.toFixed(1), f.volt.toFixed(1), f.temp, f.status]);
+      }
+    }
+  }
+
+  // ---- shutdown ----
+  shutdown(relax) {
+    return this.lock.run(async () => {
+      if (!relax) return;
+      for (const st of this.states) {
+        if (st.online) {
+          await this.bus.w1(st.id, ADDR_TORQUE, 0);
+          st.torque = false;
+          if (st.origMode !== null && st.origMode !== st.mode) await this.bus.w1(st.id, ADDR_MODE, st.origMode);
+        }
+      }
+    });
+  }
+}

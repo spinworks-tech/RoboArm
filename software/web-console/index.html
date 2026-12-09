@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RoboArm console</title>
+  <meta name="description" content="Set up, centre, move and monitor the RoboArm's servos from Chrome, over USB.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%A6%BE%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="css/pico.min.css">
+  <link rel="stylesheet" href="css/app.css">
+  <script type="module" src="js/app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <strong>RoboArm console</strong>
+      <small id="bus-name">not connected</small>
+    </div>
+    <div class="connect-buttons">
+      <button id="connect" title="Pick the USB board in the list Chrome shows">Connect to the arm (USB)</button>
+      <button id="demo" class="secondary outline" title="A simulated arm: try everything without hardware">Try the demo</button>
+      <button id="disconnect" class="secondary outline" hidden>Disconnect</button>
+      <button id="theme" class="secondary outline icon" title="Light or dark page" aria-label="Light or dark page">◐</button>
+    </div>
+    <button id="stop" class="stop" title="Switches every motor off. The Space key does the same.">
+      STOP ALL MOTORS <kbd>Space</kbd>
+    </button>
+  </header>
+
+  <main class="container-fluid">
+    <article id="unsupported" class="notice warn" hidden></article>
+
+    <!-- shown until a bus is connected -->
+    <section id="welcome">
+      <h2>Set up and drive the arm's servos from this page</h2>
+      <div class="grid">
+        <article>
+          <header><strong>With the real arm</strong></header>
+          <ol>
+            <li>Plug the servo USB board into this laptop.</li>
+            <li>Switch on the servos' 6 V power supply. Without it the servos still answer, but cannot move.</li>
+            <li>Press <strong>Connect to the arm (USB)</strong> and pick the board in the list
+              (it may be called <em>USB Single Serial</em> or <em>CH343</em>).</li>
+          </ol>
+          <p><small>Next time, Chrome remembers the board: one click is enough.</small></p>
+        </article>
+        <article>
+          <header><strong>Without hardware</strong></header>
+          <p>Press <strong>Try the demo</strong> to drive a simulated arm. Every button works the same way,
+            so it is a good place to learn the page before using the real arm.</p>
+          <p><small>Works in any browser.</small></p>
+        </article>
+      </div>
+    </section>
+
+    <!-- shown once connected -->
+    <section id="console" hidden>
+      <p id="summary" class="summary">Connecting…</p>
+
+      <nav class="tabs" role="tablist">
+        <button role="tab" data-tab="ids">1 · Servo IDs</button>
+        <button role="tab" data-tab="center">2 · Centre</button>
+        <button role="tab" data-tab="move" aria-selected="true">3 · Move</button>
+        <button role="tab" data-tab="readings">4 · Readings</button>
+        <button role="tab" data-tab="settings">5 · Settings</button>
+      </nav>
+
+      <!-- 1 · Servo IDs -->
+      <section id="tab-ids" role="tabpanel" hidden>
+        <p class="intro">Every servo on the cable needs its own ID number: <strong>Base = 1, Shoulder = 2,
+          Elbow = 3, Gripper = 4</strong>. New servos all come with ID 1, and two servos with the same ID block
+          each other (neither shows up), so set them up <strong>one at a time</strong>:</p>
+        <ol class="intro">
+          <li>Connect ONE servo to the USB board, with the 6 V power on.</li>
+          <li>Press <strong>Scan</strong>. It appears in the list below.</li>
+          <li>Pick its joint and press <strong>Give it this ID</strong>. The number is saved inside the servo.</li>
+          <li>Unplug it, put a label on it, and repeat with the next servo.</li>
+        </ol>
+        <p class="intro">Then chain them from the base up: Base → Shoulder → Elbow → Gripper.</p>
+        <div class="row">
+          <button id="scan">Scan</button>
+          <label><input type="checkbox" role="switch" id="scan-all"> Search every ID 0–253 (takes a while)</label>
+        </div>
+        <div class="overflow-auto">
+          <table class="striped" id="scan-table">
+            <thead><tr><th></th><th>ID</th><th>Belongs to</th><th>Angle</th><th>Supply</th><th>Temperature</th><th>Mode</th></tr></thead>
+            <tbody><tr><td colspan="7" class="muted">Press Scan to see which servos are on the cable.</td></tr></tbody>
+          </table>
+        </div>
+        <div class="row">
+          <span>Give the selected servo the ID for:</span>
+          <select id="id-target"></select>
+          <input id="id-custom" type="number" min="1" max="253" placeholder="or type an ID">
+          <button id="id-apply" class="warning">Give it this ID</button>
+        </div>
+      </section>
+
+      <!-- 2 · Centre -->
+      <section id="tab-center" role="tabpanel" hidden>
+        <p class="intro">The <strong>centre (0°)</strong> is where a joint points <strong>straight up</strong>.
+          With every joint at 0° the arm stands upright, as in the simulator.</p>
+        <ul class="intro">
+          <li><strong>Before fitting the printed parts:</strong> press <strong>Move to centre</strong>, then attach
+            the part so that the arm points straight up.</li>
+          <li><strong>Already assembled?</strong> Nudge the joint until it points straight up, then press
+            <strong>Save as centre</strong>. The servo remembers it after power-off.</li>
+        </ul>
+        <p class="intro">The nudge buttons switch the motor on. Press <strong>Relax</strong> (or Space) to switch it off.</p>
+        <div id="center-rows"></div>
+        <button id="cgo-all">Move ALL joints to centre</button>
+      </section>
+
+      <!-- 3 · Move -->
+      <section id="tab-move" role="tabpanel">
+        <div class="move-grid">
+          <div>
+            <fieldset id="move-joint">
+              <legend><strong>Joint</strong></legend>
+            </fieldset>
+            <fieldset id="move-mode">
+              <legend><strong>How to move it</strong></legend>
+            </fieldset>
+            <div class="row">
+              <button id="hold" class="ok">Hold (motor on)</button>
+              <button id="relax" class="secondary">Relax</button>
+            </div>
+          </div>
+          <div>
+            <article id="move-status" class="status-card"></article>
+            <div class="row" id="move-controls">
+              <div role="group" class="nudges">
+                <button class="secondary" data-adj="-big">−10</button>
+                <button class="secondary" data-adj="-small">−1</button>
+                <button class="secondary" data-adj="+small">+1</button>
+                <button class="secondary" data-adj="+big">+10</button>
+              </div>
+              <form id="move-form" role="group" class="value-form">
+                <input id="move-value" type="number" step="any" placeholder="type a value" aria-label="value">
+                <button type="submit">Go</button>
+              </form>
+              <button id="move-zero" class="secondary outline">Stop here</button>
+            </div>
+            <div class="row" id="pos-extras">
+              <span id="movespeed-label"></span>
+              <div role="group" class="small-group">
+                <button class="secondary outline" id="ms-down">slower</button>
+                <button class="secondary outline" id="ms-up">faster</button>
+              </div>
+              <span id="strength-label"></span>
+              <div role="group" class="small-group">
+                <button class="secondary outline" id="st-down">weaker</button>
+                <button class="secondary outline" id="st-up">stronger</button>
+              </div>
+            </div>
+            <p id="move-hint" class="intro"></p>
+            <h6>Whole arm <small class="muted">(● now, ◆ target, | upright)</small></h6>
+            <div id="overview"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4 · Readings -->
+      <section id="tab-readings" role="tabpanel" hidden>
+        <div class="overflow-auto">
+          <table class="striped" id="readings">
+            <thead><tr><th>Joint</th><th>ID</th><th>Motor</th><th>Mode</th><th>Angle</th><th>Speed</th><th>Current</th>
+              <th>Effort</th><th>Supply</th><th>Temp</th><th>Health</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <p id="totals"></p>
+        <p class="muted"><small>Effort = how hard the motor is driven (0–100 %). Current = what the motor draws from the supply.</small></p>
+        <h6>Total current drawn by the arm (last 6 s)</h6>
+        <canvas id="chart" height="120"></canvas>
+        <div class="row">
+          <button id="rec" class="secondary">Start recording</button>
+          <button id="peaks" class="secondary outline">Reset peaks</button>
+        </div>
+        <p class="muted"><small>Recording keeps every reading; when you stop, the page downloads a CSV file for a spreadsheet.</small></p>
+      </section>
+
+      <!-- 5 · Settings -->
+      <section id="tab-settings" role="tabpanel" hidden>
+        <p class="intro">These settings are stored inside each servo and stay after power-off. Read them first,
+          change a value, then press <strong>Save to servo</strong>. Stiffness and damping take effect at once.</p>
+        <div class="row">
+          <select id="set-joint" aria-label="servo"></select>
+          <button id="set-read">Read from servo</button>
+          <label><input type="checkbox" role="switch" id="set-adv"> Show advanced settings</label>
+        </div>
+        <div id="settings-rows" class="settings"></div>
+        <div class="row">
+          <button id="set-save" class="warning" disabled>Save to servo</button>
+          <button id="set-revert" class="secondary outline" disabled>Undo my changes</button>
+          <button id="set-factory" class="secondary outline" disabled>Fill in factory values</button>
+        </div>
+      </section>
+    </section>
+
+    <article class="messages">
+      <header><strong>Messages</strong></header>
+      <ol id="messages"></ol>
+    </article>
+  </main>
+
+  <!-- yes / no question -->
+  <dialog id="confirm">
+    <article>
+      <header><strong id="confirm-title"></strong></header>
+      <div id="confirm-body"></div>
+      <footer>
+        <button id="confirm-no" class="secondary">Cancel</button>
+        <button id="confirm-yes">Yes, do it</button>
+      </footer>
+    </article>
+  </dialog>
+
+  <!-- disconnect -->
+  <dialog id="quit">
+    <article>
+      <header><strong>Disconnect from the arm?</strong></header>
+      <p><strong>Relax motors</strong>: every motor switches off. The arm may sag slowly.<br>
+        <strong>Keep holding</strong>: motors stay on and hold their present position.</p>
+      <footer>
+        <button class="secondary" data-choice="cancel">Cancel</button>
+        <button class="secondary outline" data-choice="hold">Keep holding and disconnect</button>
+        <button data-choice="relax">Relax motors and disconnect</button>
+      </footer>
+    </article>
+  </dialog>
+</body>
+</html>
