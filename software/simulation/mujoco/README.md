@@ -12,6 +12,8 @@ MuJoCo model of the RoboArm (`braccio_hd1910_light`): 3 joints plus a rack-and-p
 | `braccio_hd1910_light.py` | Servo model and simulation; also regenerates the XML from the JSON |
 | `esporta_da_blender.py` | Run inside Blender with `HD1910_light.blend` open: exports `modello_light.json` and `meshes/` |
 | `loop_forze.py` | Repeats a motion sequence; push the arm with the mouse |
+| `free_move.py` | Free-move test bench (issue #15): a pretend hand drags the gripper tip around and lets go, with gravity compensation in force mode |
+| `tests/` | Tests for `free_move.py` (`pytest tests`) |
 | `confronta_collisioni.py` | Compares the collision shape sets and draws the images in `docs/images/collisions/` |
 
 ## Quick start
@@ -147,6 +149,43 @@ The real volumes come from the meshes; the space taken by the shapes is counted 
 
 To add or change a collision shape, add a mesh in Blender whose name ends in `_collision` (for example `avambraccio_testa_collision`) and parent it to the body's reference empty: `rot_J1` for the shoulder, `rot_J2` for the upper arm, `rot_J3` for the forearm, `slitta_dx` / `slitta_sx` for the fingers. The base has no empty: parent its shapes to `J1_base`. The custom property `mj_tipo` sets the shape (`box`, `cylinder`, `capsule` or `sphere`; default `box`), and the size comes from the object's dimensions, with cylinders and capsules along their local z axis. The existing shapes are in the `Collisioni` collection. The `_collision` suffix is the same convention LinkForge uses, so the shapes would carry over if the arm is later exported as URDF.
 
+### Free move: gravity compensation with a pretend hand
+
+`free_move.py` tests the *Free move* idea from issue #15 before it goes into the consoles. A pretend hand (a spring of 300 N/m, at most 10 N) takes the gripper tip, drags it to six points around the arm, waits until the arm is still, and lets go. Then it measures how far the tip moves in the next 2 s: **stays** (< 5 mm), **creeps** (5 to 30 mm) or **drops** (> 30 mm).
+
+The motors run the controller the consoles would run: 20 readings a second, 10 ms bus delay, angles in 4096 steps per turn, currents in 6.5 mA steps capped at 600 mA. The shoulder and elbow get the current that cancels gravity in the pose just read (from the model, `qfrc_bias` at zero speed). The base gets none, and the gripper holds its angle. Within 5° of the end of its safe range a joint switches to holding its angle. It goes free again when the hand pulls it 3° back. The arm starts with the elbow bent. Straight up is a dead point, because pulling the tip cannot bend a straight elbow.
+
+The real arm can be made to differ from the model the controller believes:
+
+```
+python free_move.py                                 # model's own numbers
+python free_move.py --mass 1.3 --friction 0.06      # links 30 % heavier, stiffer gearbox
+python free_move.py --kt 0.8                        # motor 20 % weaker than believed
+python free_move.py --strength 0                    # no compensation (Relax), for comparison
+python free_move.py --friction-ma 30                # add friction compensation
+python free_move.py --scenario limit                # the hand pushes the elbow past its range
+python free_move.py --sweep                         # table below (about 20 s)
+python free_move.py --viewer                        # watch it: the green ball is the hand
+python free_move.py --plot                          # angles, currents, hand force in risultati/
+pytest tests                                        # needs pytest
+```
+
+What it shows (worst drift over the six points, mm):
+
+| real mass / model | no friction | 0.02 N·m (model) | 0.05 N·m | 0.10 N·m |
+|---|---|---|---|---|
+| 80 % | 229 drops | 3.6 stays | 3.8 stays | 3.3 stays |
+| 100 % | 32 drops | 0.2 stays | 0.4 stays | 0.2 stays |
+| 120 % | 276 drops | 3.0 stays | 2.7 stays | 3.0 stays |
+| 150 % | 310 drops | 194 drops | 22 creeps | 7.1 creeps |
+
+- With the model's numbers the arm stays everywhere. Holding it takes 0.2 to 1.2 N at the hand and at most ~190 mA (shoulder, arm straight out).
+- Gearbox friction is what holds the arm still. With none, even an exact model drifts, because the arm is perfectly balanced. Friction then covers mass errors of about ±20 %. The real friction is the first thing to measure.
+- When the arm does fall, it stops at the shoulder's range edge (-115°) and holds there instead of hitting the table.
+- A motor 20 % weaker than believed (`--kt 0.8`) drops the arm straight out (the heaviest pose), but not the others.
+- Friction compensation must stay below the real friction. 30 mA cancels the model's 0.02 N·m, so the arm floats away after letting go.
+- Don't ramp the current up from zero when switching on. With the arm straight out, a 1 s ramp lets it sag 36 mm (11° at the shoulder) before the current catches up. Switching straight from holding to full compensation moves it about 1 mm. From the bent starting pose the ramp costs only 0.5 mm (`--ramp 1`).
+
 ### Servo parameters
 
 The Feetech HD1910 values are starting values from the datasheet, not measurements. Change them in the `HD1910` class in `braccio_hd1910_light.py`.
@@ -163,6 +202,8 @@ The Feetech HD1910 values are starting values from the datasheet, not measuremen
 | Position control: Kp / Kd | 30 V/rad / 0.5 V·s/rad |
 
 ## Changelog
+
+**9 December 2026**: `free_move.py`, a test bench for gravity compensation (free move, issue #15) with a pretend hand, and its tests. See [Free move](#free-move-gravity-compensation-with-a-pretend-hand).
 
 **8 December 2026 (2)**: a second set of collision shapes, the part outlines, and options to choose the set and to switch off the table or collisions between parts, with orange / red colours for contacts in the viewer (issue #8). See [Collisions](#collisions).
 
