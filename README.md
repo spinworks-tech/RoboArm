@@ -15,6 +15,8 @@
 
 **▶ Try it in your browser:** the [RoboArm playground](https://huggingface.co/spaces/robomotic/roboarm-playground) on Hugging Face lets you move the joints and drag a target for inverse kinematics, using the real MuJoCo model running in WebAssembly.
 
+**▶ Drive the real arm from your browser:** the [RoboArm console](https://huggingface.co/spaces/robomotic/roboarm-console) sets up, centres and moves the servos from Chrome, with the USB board plugged into your laptop. Nothing to install; there's a demo mode too.
+
 ## At a glance
 
 | | |
