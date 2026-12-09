@@ -79,5 +79,5 @@ test('no reply gives up after the time limit', async () => {
   const t0 = performance.now();
   assert.equal(await t.read(5, 0, 4), null);
   const ms = performance.now() - t0;
-  assert.ok(ms >= 40 && ms < 200, `${ms} ms`);   // two tries of ~20 ms
+  assert.ok(ms >= 35 && ms < 200, `${ms} ms`);   // two tries of ~20 ms; timers may fire a little early
 });
