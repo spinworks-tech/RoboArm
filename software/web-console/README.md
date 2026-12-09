@@ -33,6 +33,7 @@ Then:
 - **Works:** Chrome and Edge (version 89 or newer) on Windows, macOS and Linux.
 - **Not supported:** Firefox and Safari (no Web Serial), and phones and tablets. The page says so and offers only the demo.
 - **Linux:** your user must be in the `dialout` group, as for the terminal console: `sudo usermod -aG dialout $USER`, then log out and back in.
+- **Ubuntu's Chromium (a snap):** if Chrome's list says *no compatible devices found* although the board is plugged in, the snap is not allowed to use USB devices. Run `sudo snap connect chromium:raw-usb`, then quit Chromium completely and start it again. Google Chrome installed from its `.deb` does not need this.
 - Only one program can use the board at a time. Close the terminal console, or another tab with this page, first.
 
 ## Safety
