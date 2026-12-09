@@ -3,6 +3,7 @@ import {
   Arm, JOINTS, MODE_LABELS, SETTINGS, SETTINGS_BY_KEY, degFromPos,
 } from './arm.js';
 import { WebSerialTransport, choosePort, webSerialSupported } from './feetech.js';
+import { createCameraPanel } from './camera-panel.js';
 import { createMovePanel } from './move-panel.js';
 import {
   ADDR_MODE, Bus, SimTransport, sleep, statusProblems,
@@ -207,6 +208,8 @@ function resetPage() {
   $('#connect').hidden = $('#demo').hidden = false;
   $('#disconnect').hidden = true;
   if (ui.recording) stopRecording();
+  cameraPanel.show(false);
+  cameraPanel.stopCamera();
 }
 
 async function disconnect() {
@@ -253,6 +256,7 @@ function refresh(events) {
   if (ui.tab === 'move') movePanel.refresh();
   else if (ui.tab === 'center') refreshCenter();
   else if (ui.tab === 'readings') refreshReadings(on, total);
+  else if (ui.tab === 'camera') cameraPanel.refresh();
 }
 
 // ---- tabs ----------------------------------------------------------------------------------
@@ -260,6 +264,7 @@ function showTab(name) {
   ui.tab = name;
   for (const b of $$('.tabs [role="tab"]')) b.setAttribute('aria-selected', String(b.dataset.tab === name));
   for (const p of $$('[role="tabpanel"]')) p.hidden = p.id !== `tab-${name}`;
+  cameraPanel.show(name === 'camera');
   if (ui.arm) refresh([]);
 }
 
@@ -366,8 +371,9 @@ async function onCenterClick(e) {
   }
 }
 
-// ---- 3 · Move: see move-panel.js ---------------------------------------------------------------
+// ---- 3 · Move: see move-panel.js; 6 · Camera: see camera-panel.js -----------------------------
 let movePanel;
+let cameraPanel;
 
 function showKeys() {
   const dlg = $('#keys');
@@ -544,7 +550,7 @@ function typingInField(e) {
   return t instanceof HTMLElement && (t.matches('input:not([type="radio"]):not([type="checkbox"]), select, textarea') || t.isContentEditable);
 }
 
-const TAB_ORDER = ['ids', 'center', 'move', 'readings', 'settings'];
+const TAB_ORDER = ['ids', 'center', 'move', 'readings', 'settings', 'camera'];
 
 function onKey(e) {
   if (e.code === 'Space') {
@@ -559,7 +565,7 @@ function onKey(e) {
     showKeys();
     return;
   }
-  const tab = /^Digit([1-5])$/.exec(e.code);
+  const tab = /^Digit([1-6])$/.exec(e.code);
   if (tab && e.shiftKey && ui.arm) {
     e.preventDefault();
     showTab(TAB_ORDER[Number(tab[1]) - 1]);
@@ -653,6 +659,7 @@ function init() {
   buildCenter();
   movePanel = createMovePanel({ root: $('#tab-move'), getArm: () => ui.arm, run, say, ask, showKeys });
   buildSettings();
+  cameraPanel = createCameraPanel({ root: $('#tab-camera'), getArm: () => ui.arm, say });
   wireEvents();
   checkBrowser();
   if (new URLSearchParams(location.search).has('demo')) start(new SimTransport());

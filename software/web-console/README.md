@@ -9,6 +9,7 @@ The [terminal console](../console) as a web page. Set up, centre, move and monit
 | **3 · Move** | All four joints at once, each with a motor switch, *Angle / Speed / Force* buttons and a slider |
 | **4 · Readings** | Live angle, speed, current, effort, voltage, temperature and health of every servo, a chart of the total current, and recording to a CSV file |
 | **5 · Settings** | Stiffness and damping (P, D, I), angle limits, current and power limits, temperature and voltage limits |
+| **6 · Camera** | A webcam picture next to (or under) the MuJoCo model of the arm, which copies the real arm's angles: see at a glance whether the real arm is where the model thinks it is |
 
 **The Space key stops every motor at any time.** The red button at the top does the same.
 
@@ -22,6 +23,20 @@ Every joint has its own row, so there is nothing to switch between:
 - **Force**: the slider sets how hard the joint pushes. It keeps pushing until you press **Stop**.
 - **− / +**, the number field, **Stop** and **Centre** next to each slider; *Move speed & strength* below it.
 
+### The Camera tab
+
+Real arm and simulated arm, side by side or one on top of the other (sim-to-real).
+
+1. Press **Start the camera** and allow it. With several cameras, pick one in the list (for an Intel RealSense, the one called *RGB*).
+2. Line the 3D view up with the camera, once:
+   - **Automatic:** press **Print the marker sheet** and print it on A4 at 100 % (check the 100 mm line). Lay it flat under the arm, with the base on the dashed square and the arm's front towards the arrow. The front is where the arm leans when the Base is at 0° and the Shoulder goes below 0°. Then press **Find the sheet**. The page finds the six markers, works out where the camera is and how wide its lens is, and switches to *On top of the picture*.
+   - **By hand:** drag the 3D view to turn it, right-drag or <kbd>Shift</kbd>+drag to slide it, and use the wheel to come closer. **Lens** and **Tilt** do the rest.
+3. Move the arm. The simulated arm follows the real one. Where they don't overlap, a joint is off: its centre, its direction, or the model.
+
+The view, the camera and the look are kept in the browser, so the next time only *Start the camera* is needed, as long as the camera hasn't moved. If the arm stands on the lower plate, enter its height under *The base stands … mm above the sheet*.
+
+The tab only reads the angles the page already reads: it never moves a motor. The first time it is opened it loads three.js, MuJoCo (WebAssembly) and the arm model, about 10 MB. The marker finder is [js-aruco2](https://github.com/damianofalcioni/js-aruco2) (ArUco *MIP_36h12* markers); the camera maths is in `js/camera-pose.js`.
+
 ### Shortcuts
 
 Press <kbd>?</kbd> on the page for this list.
@@ -29,7 +44,7 @@ Press <kbd>?</kbd> on the page for this list.
 | Keys | What they do |
 |---|---|
 | <kbd>Space</kbd> | Stop every motor |
-| <kbd>Shift</kbd>+<kbd>1</kbd>…<kbd>5</kbd> | Go to tab 1…5 |
+| <kbd>Shift</kbd>+<kbd>1</kbd>…<kbd>6</kbd> | Go to tab 1…6 |
 | <kbd>1</kbd>…<kbd>4</kbd>, <kbd>↑</kbd> <kbd>↓</kbd> | Move tab: select Base, Shoulder, Elbow, Gripper |
 | <kbd>←</kbd> <kbd>→</kbd> | Move the selected joint a little; with <kbd>Shift</kbd> (or <kbd>PgDn</kbd> <kbd>PgUp</kbd>) a lot |
 | <kbd>A</kbd> <kbd>S</kbd> <kbd>F</kbd> | Angle, Speed or Force |
@@ -41,11 +56,13 @@ With the mouse: click a row to select it, turn the **wheel over a slider** to nu
 
 ## Open it
 
-Chrome only lets a page use USB boards when the page comes from `https://` or `http://localhost`. Opening `index.html` as a file does not work. From this folder:
+Chrome only lets a page use USB boards (and cameras) when the page comes from `https://` or `http://localhost`. Opening `index.html` as a file does not work. From this folder:
 
 ```
 python3 -m http.server 8000      # then open http://localhost:8000
 ```
+
+The Camera tab also needs the arm model from `software/simulation/mujoco/`. Either serve the `software/` folder and open `http://localhost:8000/web-console/`, or build the Space (`python build_space.py`) and serve `dist/`.
 
 Then:
 

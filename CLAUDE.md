@@ -8,7 +8,7 @@ Open-source desktop arm: 3 joints + gripper, four Feetech HD1910M bus servos, 3D
 |---|---|
 | `hardware/` | BOM (`BOM.csv`), CAD, printable parts (`print/`), PCB |
 | `software/console/` | Terminal console (Python, Textual): `hd1910.py` registers + bus, `arm.py` logic, `roboarm_console.py` screens |
-| `software/web-console/` | The same console as a web page (plain JS modules, Web Serial, Pico CSS, no build step) |
+| `software/web-console/` | The same console as a web page (plain JS modules, Web Serial, Pico CSS, no build step). Tab 6 · Camera (`camera-panel.js`, `sim-view.js`, `camera-pose.js`) overlays the MuJoCo arm on a webcam picture; it loads three.js, MuJoCo and js-aruco2 lazily (`js/vendor.js`) |
 | `software/web/` | MuJoCo playground in the browser (three.js + MuJoCo WASM) |
 | `software/simulation/mujoco/` | The MuJoCo model; file and variable names are partly in Italian (`braccio`, `confronta_collisioni`) |
 
@@ -26,6 +26,8 @@ cd software/console && pytest tests                 # Python console (needs Pyth
 cd software/web-console && npm test                 # web console logic + packets (Node 18+, no deps)
 ```
 
+The web console's Camera tab is browser-only (no Python twin); its maths, `js/camera-pose.js`, is tested in Node on synthetic cameras. For an end-to-end check, render the marker sheet from a known camera, turn the picture into a `.y4m` with ffmpeg and give it to Chromium as a fake webcam (`--use-fake-device-for-media-stream --use-file-for-fake-video-capture=…`). World frame of the sheet: x = the arm's front (Shoulder below 0° leans to +x), y = left, z = up; page top = +x.
+
 The web console tests run every arm case twice: on the simulated servos and through the packet code over a simulated cable. For the page itself, drive `?demo` in a browser (headless Chromium works); `window.roboarm` exposes the page state for that.
 
 ## Hugging Face Spaces
@@ -37,7 +39,7 @@ Both are static Spaces under the **`robomotic`** account and deploy from GitHub 
 | [`robomotic/roboarm-playground`](https://huggingface.co/spaces/robomotic/roboarm-playground) | `software/web/build_space.py` | `deploy-space.yml` |
 | [`robomotic/roboarm-console`](https://huggingface.co/spaces/robomotic/roboarm-console) | `software/web-console/build_space.py` | `deploy-console-space.yml` |
 
-Each build writes `dist/` (git-ignored). To upload by hand: `hf upload robomotic/<space> dist . --repo-type space`.
+Each build writes `dist/` (git-ignored). The console's build also downloads three.js, MuJoCo and js-aruco2 into `dist/vendor/` and copies the MuJoCo model into `dist/model/`. To upload by hand: `hf upload robomotic/<space> dist . --repo-type space`.
 
 ## Hardware gotchas
 

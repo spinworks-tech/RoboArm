@@ -8,6 +8,15 @@
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%A6%BE%3C/text%3E%3C/svg%3E">
   <link rel="stylesheet" href="css/pico.min.css">
   <link rel="stylesheet" href="css/app.css">
+  <!-- three.js for the Camera tab, loaded only when the tab is opened (build_space.py serves its own copy) -->
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
   <script type="module" src="js/app.js"></script>
 </head>
 <body>
@@ -63,6 +72,7 @@
         <button role="tab" title="Shift+3" data-tab="move" aria-selected="true">3 · Move</button>
         <button role="tab" title="Shift+4" data-tab="readings">4 · Readings</button>
         <button role="tab" title="Shift+5" data-tab="settings">5 · Settings</button>
+        <button role="tab" title="Shift+6" data-tab="camera">6 · Camera</button>
       </nav>
 
       <!-- 1 · Servo IDs -->
@@ -149,6 +159,9 @@
           <button id="set-factory" class="secondary outline" disabled>Fill in factory values</button>
         </div>
       </section>
+
+      <!-- 6 · Camera: filled in by js/camera-panel.js -->
+      <section id="tab-camera" role="tabpanel" hidden></section>
     </section>
 
     <article class="messages">
@@ -177,7 +190,7 @@
         <tbody>
           <tr><th colspan="2">Everywhere</th></tr>
           <tr><td><kbd>Space</kbd></td><td><strong>Stop every motor</strong></td></tr>
-          <tr><td><kbd>Shift</kbd> + <kbd>1</kbd>…<kbd>5</kbd></td><td>Go to tab 1…5</td></tr>
+          <tr><td><kbd>Shift</kbd> + <kbd>1</kbd>…<kbd>6</kbd></td><td>Go to tab 1…6</td></tr>
           <tr><td><kbd>?</kbd></td><td>This list</td></tr>
           <tr><th colspan="2">Move tab (on the selected joint)</th></tr>
           <tr><td><kbd>1</kbd>…<kbd>4</kbd> or <kbd>↑</kbd> <kbd>↓</kbd></td><td>Select Base, Shoulder, Elbow, Gripper</td></tr>

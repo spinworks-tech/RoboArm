@@ -12,6 +12,7 @@ on:
     branches: [main]
     paths:
       - "software/web-console/**"
+      - "software/simulation/mujoco/**"   # the Camera tab's 3D arm
       - ".github/workflows/deploy-console-space.yml"
   workflow_dispatch:
 
