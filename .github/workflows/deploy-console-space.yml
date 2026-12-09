@@ -1,0 +1,65 @@
+# Build the RoboArm web console and upload it to its Hugging Face Space
+# whenever the page changes on main. Creates the Space on the first run.
+#
+# Uses the same repository secret HF_TOKEN as deploy-space.yml: a Hugging Face
+# access token of the robomotic account with write access (and, for the first
+# run, permission to create a Space).
+
+name: Deploy web console Space
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "software/web-console/**"
+      - ".github/workflows/deploy-console-space.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-console-space
+  cancel-in-progress: true
+
+env:
+  SPACE_ID: robomotic/roboarm-console
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+    steps:
+      - name: Check the token is set
+        if: ${{ env.HF_TOKEN == '' }}
+        run: |
+          echo "::error::The HF_TOKEN secret is not set. Add it under Settings > Secrets and variables > Actions."
+          exit 1
+
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install the Hugging Face CLI
+        run: pip install --quiet huggingface_hub
+
+      - name: Run the tests
+        working-directory: software/web-console
+        run: node --test tests/*.test.mjs
+
+      - name: Build the Space
+        run: python software/web-console/build_space.py
+
+      - name: Create the Space if it does not exist yet
+        run: >
+          python -c "from huggingface_hub import create_repo;
+          create_repo('$SPACE_ID', repo_type='space', space_sdk='static', exist_ok=True)"
+
+      # --delete "*" removes files from the Space that the build no longer
+      # produces; .gitattributes is never deleted.
+      - name: Upload to the Space
+        run: >
+          hf upload "$SPACE_ID" software/web-console/dist .
+          --repo-type space
+          --delete "*"
+          --commit-message "Deploy ${GITHUB_SHA::7} from ${GITHUB_REPOSITORY}"

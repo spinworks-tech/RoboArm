@@ -28,6 +28,8 @@ Then:
 
 **Try the demo** drives a simulated arm, and works in any browser. You can also open `http://localhost:8000/?demo`.
 
+It is also online, at the [RoboArm console Space](https://huggingface.co/spaces/robomotic/roboarm-console) on Hugging Face. The page still talks to the board straight from your browser: nothing goes through a server.
+
 ### Browsers and computers
 
 - **Works:** Chrome and Edge (version 89 or newer) on Windows, macOS and Linux.
@@ -67,6 +69,15 @@ Plain JavaScript modules. There is no build step and no npm dependencies. [Pico 
 Why Web Serial and not WebUSB: the USB boards (CH343 chip on the URT-2) show up as serial ports, and the computer's own driver holds them, so WebUSB cannot open them.
 
 When you change `hd1910.py` or `arm.py`, make the same change here, and the other way round.
+
+### Hugging Face Space
+
+`python build_space.py` copies the page into `dist/` with the Space's `README.md` (its settings). The GitHub Action [`deploy-console-space.yml`](../../.github/workflows/deploy-console-space.yml) runs the tests, builds and uploads on every push to `main` that touches this folder. It uses the same `HF_TOKEN` secret as the playground, and creates the Space on its first run. To upload by hand:
+
+```
+python build_space.py
+hf upload robomotic/roboarm-console dist . --repo-type space
+```
 
 ### Tests
 
