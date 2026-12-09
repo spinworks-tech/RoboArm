@@ -1,18 +1,16 @@
 // RoboArm console in the browser: the page. Port of the screens in software/console/roboarm_console.py.
 import {
-  Arm, JOINTS, MAX_SPEED_DPS, MODE_LABELS, SETTINGS, SETTINGS_BY_KEY, degFromPos,
+  Arm, JOINTS, MODE_LABELS, SETTINGS, SETTINGS_BY_KEY, degFromPos,
 } from './arm.js';
 import { WebSerialTransport, choosePort, webSerialSupported } from './feetech.js';
+import { createMovePanel } from './move-panel.js';
 import {
-  ADDR_MODE, Bus, MODE_CURRENT, MODE_POSITION, MODE_SPEED, SimTransport, sleep, statusProblems,
+  ADDR_MODE, Bus, SimTransport, sleep, statusProblems,
 } from './hd1910.js';
 
 const POLL_MS = 50;
 const HIST_LEN = 120;                                   // 6 s of total current at 20 readings a second
 const JOINT_BY_ID = Object.fromEntries(JOINTS.map((j) => [j.id, j]));
-const MODE_ORDER = [MODE_POSITION, MODE_SPEED, MODE_CURRENT];
-// per mode: [unit, small step, big step]
-const STEPS = { [MODE_POSITION]: ['°', 1, 10], [MODE_SPEED]: ['°/s', 1, 10], [MODE_CURRENT]: ['mA', 10, 50] };
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -24,13 +22,13 @@ const ui = {
   transport: null,
   running: false,
   pollDone: null,
-  sel: 'J1',                       // joint selected on the Move tab
   tab: 'move',
   loaded: {},                      // settings as read from the servo
   hist: new Array(HIST_LEN).fill(0),
   scan: [],                        // [{ id, fb, mode }]
   scanSel: 0,
 };
+window.roboarm = ui;   // for the browser's console and the page tests: roboarm.arm.states
 
 function modeName(mode) {
   if (mode in MODE_LABELS) return MODE_LABELS[mode];
@@ -158,10 +156,9 @@ async function start(transport) {
   ui.transport = transport;
   ui.arm = new Arm(new Bus(transport));
   ui.hist.fill(0);
-  ui.sel = 'J1';
   ui.loaded = {};
   ui.scan = [];
-  $('input[name="joint"][value="J1"]').checked = true;
+  movePanel.reset();
   showSettings({});
   setSettingsEnabled(false);
   renderScan();
@@ -173,7 +170,6 @@ async function start(transport) {
   $('#disconnect').hidden = false;
   say('Welcome! Press Space at any time to switch every motor off.');
   const found = await ui.arm.connect();
-  syncModeRadios();
   if (found.length === JOINTS.length) say('All four servos answered. Start with tab 2 · Centre if the arm is new.', 'ok');
   else if (found.length) say(`Found ${found.map((s) => s.label).join(', ')}. Missing joints are tried again every 2 s.`, 'warn');
   else say('No servo answered on IDs 1–4. Check that the 6 V power is on. New servos come with ID 1; if none answers, open tab 1 · Servo IDs and press Scan.', 'warn');
@@ -254,7 +250,7 @@ function refresh(events) {
   } else {
     sum.innerHTML = `<span class="h-warn">No servos connected</span> · ${esc(ui.arm.bus.name)}`;
   }
-  if (ui.tab === 'move') refreshMove();
+  if (ui.tab === 'move') movePanel.refresh();
   else if (ui.tab === 'center') refreshCenter();
   else if (ui.tab === 'readings') refreshReadings(on, total);
 }
@@ -370,109 +366,12 @@ async function onCenterClick(e) {
   }
 }
 
-// ---- 3 · Move ------------------------------------------------------------------------------
-function buildMove() {
-  $('#move-joint').insertAdjacentHTML('beforeend', JOINTS.map((j, i) => `
-    <label><input type="radio" name="joint" value="${j.key}" ${i === 0 ? 'checked' : ''}> ${j.key} ${j.name}</label>`).join(''));
-  $('#move-mode').insertAdjacentHTML('beforeend', MODE_ORDER.map((m) => `
-    <label><input type="radio" name="mode" value="${m}"> ${MODE_LABELS[m]}</label>`).join(''));
-}
+// ---- 3 · Move: see move-panel.js ---------------------------------------------------------------
+let movePanel;
 
-const selState = () => ui.arm.state(ui.sel);
-
-function syncModeRadios() {
-  const st = selState();
-  for (const r of $$('input[name="mode"]')) r.checked = Number(r.value) === st.mode;
-}
-
-function refreshMove() {
-  const st = selState();
-  const j = st.joint;
-  const card = $('#move-status');
-  if (!st.online || !st.fb) {
-    card.innerHTML = `<h4>${j.key} ${j.name}</h4><p class="muted">${j.role}</p>
-      <p class="h-bad">Not connected (looking for servo ID ${st.id}).</p>`;
-  } else {
-    const f = st.fb;
-    let target;
-    if (st.mode === MODE_POSITION) target = `target <strong>${sgn(st.goalDeg)}°</strong>`;
-    else if (st.mode === MODE_SPEED) target = `set speed <strong>${sgn(st.speedDps)}°/s</strong>`;
-    else if (st.mode === MODE_CURRENT) target = `set force <strong>${sgn(st.forceMa, 0)} mA</strong>`;
-    else target = 'choose how to move it on the left';
-    const [htext, hcls] = health(st);
-    card.innerHTML = `
-      <h4>${j.key} ${j.name} <span class="badge ${st.torque ? 'on' : 'off'}">${st.torque ? 'motor ON (holding)' : 'motor off (relaxed)'}</span></h4>
-      <p class="muted">${j.role} · <em>${esc(modeName(st.mode))}</em></p>
-      <p><span class="big">${sgn(st.angle)}°</span> &nbsp; ${target}</p>
-      <div class="facts">
-        <span>speed ${sgn(st.speedDpsNow)}°/s</span><span>current ${f.current.toFixed(0)} mA</span>
-        <span>effort ${sgn(f.load)} %</span><span>${f.temp} °C</span>
-        <span>safe range ${sgn(j.minDeg, 0)}° to ${sgn(j.maxDeg, 0)}°</span>
-        <span>health: <span class="${hcls}">${esc(htext)}</span></span>
-      </div>`;
-  }
-  $('#movespeed-label').innerHTML = `Move speed <strong>${st.moveDps.toFixed(0)}°/s</strong>`;
-  $('#strength-label').innerHTML = `Strength limit <strong>${st.strengthMa.toFixed(0)} mA</strong>`;
-  $('#pos-extras').hidden = ![MODE_POSITION, MODE_SPEED].includes(st.mode);
-  const [unit, small, big] = STEPS[st.mode] ?? ['', 1, 10];
-  for (const b of $$('[data-adj]')) {
-    const a = b.dataset.adj;
-    b.textContent = `${a[0] === '-' ? '−' : '+'}${a.endsWith('big') ? big : small}`;
-  }
-  $('#move-value').placeholder = unit ? `value in ${unit}` : 'pick a mode first';
-  const hints = {
-    [MODE_POSITION]: 'Type an angle in degrees (0 = upright), or use the buttons, ← → or PgUp PgDn.',
-    [MODE_SPEED]: `Type a speed in °/s (minus = other way, up to ±${MAX_SPEED_DPS}). The joint stops by itself at the end of its safe range.`,
-    [MODE_CURRENT]: 'Type a force as motor current in mA (minus = other way). The joint pushes until something stops it. It stops by itself at the end of its safe range.',
-  };
-  $('#move-hint').textContent = hints[st.mode] ?? 'Choose how to move the joint, then press Hold.';
-  $('#overview').innerHTML = ui.arm.states.map((s) => {
-    const jj = s.joint;
-    const pct = (a) => ((Math.max(jj.minDeg, Math.min(jj.maxDeg, a)) - jj.minDeg) / (jj.maxDeg - jj.minDeg)) * 100;
-    const a = s.online ? s.angle : null;
-    const goal = s.torque && s.mode === MODE_POSITION ? s.goalDeg : null;
-    return `<div class="joint-bar ${jj.key === ui.sel ? 'sel' : ''}">
-      <span>${jj.key === ui.sel ? '▶' : ''}</span><span>${jj.key} ${jj.name}</span>
-      <span class="val">${a === null ? '—' : `${sgn(a)}°`}</span>
-      <div class="track"><div class="line"></div><div class="zero" style="left:${pct(0)}%"></div>
-        ${goal === null ? '' : `<div class="goal" style="left:${pct(goal)}%"></div>`}
-        ${a === null ? '' : `<div class="now" style="left:${pct(a)}%"></div>`}
-        <span class="lim">${sgn(jj.minDeg, 0)}°</span><span class="lim hi">${sgn(jj.maxDeg, 0)}°</span></div></div>`;
-  }).join('');
-}
-
-function adjust(sign, big) {
-  const st = selState();
-  if (!(st.mode in STEPS)) {
-    say('Choose how to move the joint first (left panel).', 'warn');
-    return;
-  }
-  const [, small, large] = STEPS[st.mode];
-  const step = sign * (big ? large : small);
-  if (st.mode === MODE_POSITION) run(ui.arm.goTo(st, st.goalDeg + step));
-  else if (st.mode === MODE_SPEED) run(ui.arm.setSpeed(st, st.speedDps + step));
-  else run(ui.arm.setForce(st, st.forceMa + step));
-}
-
-function applyValue() {
-  const inp = $('#move-value');
-  const v = parseFloat(inp.value);
-  if (Number.isNaN(v)) {
-    say('Type a number first.', 'warn');
-    return;
-  }
-  const st = selState();
-  const fn = { [MODE_POSITION]: 'goTo', [MODE_SPEED]: 'setSpeed', [MODE_CURRENT]: 'setForce' }[st.mode];
-  if (fn) run(ui.arm[fn](st, v));
-  else say('Choose how to move the joint first (left panel).', 'warn');
-  inp.value = '';
-}
-
-function stopHere() {
-  const st = selState();
-  if (st.mode === MODE_POSITION && st.angle !== null) run(ui.arm.goTo(st, Math.round(st.angle * 10) / 10));
-  else if (st.mode === MODE_SPEED) run(ui.arm.setSpeed(st, 0));
-  else if (st.mode === MODE_CURRENT) run(ui.arm.setForce(st, 0));
+function showKeys() {
+  const dlg = $('#keys');
+  if (!dlg.open) dlg.showModal();
 }
 
 // ---- 4 · Readings --------------------------------------------------------------------------
@@ -645,20 +544,28 @@ function typingInField(e) {
   return t instanceof HTMLElement && (t.matches('input:not([type="radio"]):not([type="checkbox"]), select, textarea') || t.isContentEditable);
 }
 
+const TAB_ORDER = ['ids', 'center', 'move', 'readings', 'settings'];
+
 function onKey(e) {
-  if (e.code === 'Space' && !e.repeat) {
+  if (e.code === 'Space') {
     // Space stops everything, even when a button or field has the focus
     e.preventDefault();
-    stopAll();
+    if (!e.repeat) stopAll();
     return;
   }
-  if (e.code === 'Space') { e.preventDefault(); return; }
-  if (!ui.arm || ui.tab !== 'move' || typingInField(e) || $('dialog[open]')) return;
-  const keys = { ArrowLeft: [-1, false], ArrowRight: [1, false], PageDown: [-1, true], PageUp: [1, true] };
-  if (keys[e.key]) {
+  if ($('dialog[open]') || typingInField(e) || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.key === '?') {
     e.preventDefault();
-    adjust(...keys[e.key]);
+    showKeys();
+    return;
   }
+  const tab = /^Digit([1-5])$/.exec(e.code);
+  if (tab && e.shiftKey && ui.arm) {
+    e.preventDefault();
+    showTab(TAB_ORDER[Number(tab[1]) - 1]);
+    return;
+  }
+  if (ui.arm && ui.tab === 'move' && movePanel.handleKey(e)) e.preventDefault();
 }
 
 function anyMotorOn() { return ui.arm?.states.some((s) => s.torque); }
@@ -699,37 +606,8 @@ function wireEvents() {
     }
   });
 
-  // move
-  $('#move-joint').addEventListener('change', (e) => {
-    ui.sel = e.target.value;
-    syncModeRadios();
-    refreshMove();
-  });
-  $('#move-mode').addEventListener('change', async (e) => {
-    const st = selState();
-    const mode = Number(e.target.value);
-    if (st.mode === mode) return;
-    if (!st.online) {
-      say(`${st.label} is not connected.`, 'warn');
-      syncModeRadios();
-      return;
-    }
-    await run(ui.arm.setMode(st, mode), () => {
-      say(`${st.label}: ${MODE_LABELS[mode]}. The motor is off; press Hold to start.`);
-      syncModeRadios();
-    });
-  });
-  $('#hold').addEventListener('click', () => run(ui.arm.hold(selState(), true), syncModeRadios));
-  $('#relax').addEventListener('click', () => run(ui.arm.hold(selState(), false)));
-  for (const b of $$('[data-adj]')) {
-    b.addEventListener('click', () => adjust(b.dataset.adj[0] === '-' ? -1 : 1, b.dataset.adj.endsWith('big')));
-  }
-  $('#move-form').addEventListener('submit', (e) => { e.preventDefault(); applyValue(); });
-  $('#move-zero').addEventListener('click', stopHere);
-  $('#ms-up').addEventListener('click', () => run(ui.arm.setMoveSpeed(selState(), Math.round(selState().moveDps * 1.5))));
-  $('#ms-down').addEventListener('click', () => run(ui.arm.setMoveSpeed(selState(), Math.round(selState().moveDps / 1.5))));
-  $('#st-up').addEventListener('click', () => run(ui.arm.setStrength(selState(), selState().strengthMa + 100)));
-  $('#st-down').addEventListener('click', () => run(ui.arm.setStrength(selState(), selState().strengthMa - 100)));
+  // shortcuts dialog
+  $('#keys [data-close]').addEventListener('click', () => $('#keys').close());
 
   // readings
   $('#rec').addEventListener('click', toggleRecording);
@@ -773,7 +651,7 @@ function init() {
   else if (matchMedia('(prefers-color-scheme: dark)').matches) document.documentElement.dataset.theme = 'dark';
   buildIds();
   buildCenter();
-  buildMove();
+  movePanel = createMovePanel({ root: $('#tab-move'), getArm: () => ui.arm, run, say, ask, showKeys });
   buildSettings();
   wireEvents();
   checkBrowser();

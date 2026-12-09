@@ -6,11 +6,38 @@ The [terminal console](../console) as a web page. Set up, centre, move and monit
 |---|---|
 | **1 · Servo IDs** | Finds the servos on the cable and gives each one its ID (Base 1, Shoulder 2, Elbow 3, Gripper 4) |
 | **2 · Centre** | Moves a servo to its centre so you can fit the arm upright, or saves the present position as the centre |
-| **3 · Move** | Drives one joint to an angle, at a steady speed, or with a set force, and shows the whole arm |
+| **3 · Move** | All four joints at once, each with a motor switch, *Angle / Speed / Force* buttons and a slider |
 | **4 · Readings** | Live angle, speed, current, effort, voltage, temperature and health of every servo, a chart of the total current, and recording to a CSV file |
 | **5 · Settings** | Stiffness and damping (P, D, I), angle limits, current and power limits, temperature and voltage limits |
 
 **The Space key stops every motor at any time.** The red button at the top does the same.
+
+### The Move tab
+
+Every joint has its own row, so there is nothing to switch between:
+
+- **Motor** switch: on = the joint holds and can be moved; off = relaxed.
+- **Angle**: drag the slider to where the joint should go. The green mark under the slider is where the joint is now. With the motor off the slider follows the joint (handy when you move it by hand), and can't be dragged.
+- **Speed**: the slider is a joystick. Hold it to spin, further = faster; let go and the joint stops.
+- **Force**: the slider sets how hard the joint pushes. It keeps pushing until you press **Stop**.
+- **− / +**, the number field, **Stop** and **Centre** next to each slider; *Move speed & strength* below it.
+
+### Shortcuts
+
+Press <kbd>?</kbd> on the page for this list.
+
+| Keys | What they do |
+|---|---|
+| <kbd>Space</kbd> | Stop every motor |
+| <kbd>Shift</kbd>+<kbd>1</kbd>…<kbd>5</kbd> | Go to tab 1…5 |
+| <kbd>1</kbd>…<kbd>4</kbd>, <kbd>↑</kbd> <kbd>↓</kbd> | Move tab: select Base, Shoulder, Elbow, Gripper |
+| <kbd>←</kbd> <kbd>→</kbd> | Move the selected joint a little; with <kbd>Shift</kbd> (or <kbd>PgDn</kbd> <kbd>PgUp</kbd>) a lot |
+| <kbd>A</kbd> <kbd>S</kbd> <kbd>F</kbd> | Angle, Speed or Force |
+| <kbd>H</kbd> / <kbd>R</kbd> | Hold (motor on) / Relax; with <kbd>Shift</kbd>: all joints |
+| <kbd>0</kbd> | Stop the selected joint where it is |
+| <kbd>C</kbd> | Move the selected joint to its centre; <kbd>Shift</kbd>+<kbd>C</kbd>: all (asks first) |
+
+With the mouse: click a row to select it, turn the **wheel over a slider** to nudge it (<kbd>Shift</kbd> for big steps), and **double-click a slider** to go back to 0.
 
 ## Open it
 
@@ -64,7 +91,8 @@ Plain JavaScript modules. There is no build step and no npm dependencies. [Pico 
 | `js/feetech.js` | Feetech packets (`FF FF`, ID, length, instruction, checksum), waiting for replies with a time limit and one retry, Web Serial (`navigator.serial`, 1,000,000 baud, boards with USB vendor `1a86`), and a byte-level simulated cable for the tests | `scservo_sdk` |
 | `js/hd1910.js` | HD1910M register map (Feetech HLS layout), sign-magnitude numbers, the simulated servo, and the `Bus` message queue | `hd1910.py` |
 | `js/arm.js` | Joints and safe ranges, moving, centring, IDs, settings, recording. No page code | `arm.py` |
-| `js/app.js` | The page | `roboarm_console.py` |
+| `js/app.js` | The page: connecting, tabs, dialogs, keys | `roboarm_console.py` |
+| `js/move-panel.js` | The Move tab: one row per joint, sliders, the Move tab's keys and mouse wheel | `roboarm_console.py` (Move tab) |
 
 Why Web Serial and not WebUSB: the USB boards (CH343 chip on the URT-2) show up as serial ports, and the computer's own driver holds them, so WebUSB cannot open them.
 
