@@ -12,6 +12,7 @@ MuJoCo model of the RoboArm (`braccio_hd1910_light`): 3 joints plus a rack-and-p
 | `braccio_hd1910_light.py` | Servo model and simulation; also regenerates the XML from the JSON |
 | `esporta_da_blender.py` | Run inside Blender with `HD1910_light.blend` open: exports `modello_light.json` and `meshes/` |
 | `loop_forze.py` | Repeats a motion sequence; push the arm with the mouse |
+| `confronta_collisioni.py` | Compares the collision shape sets and draws the images in `docs/images/collisions/` |
 
 ## Quick start
 
@@ -98,16 +99,45 @@ Switching never reloads the model: `Collisioni` in `braccio_hd1910_light.py` onl
 
 #### How the two sets compare
 
-Over 23,280 poses (J1 at 0° and 45°, J2 and J3 in 2.5° steps over their limits, gripper centred):
+`confronta_collisioni.py` runs every set over the same 23,280 poses (J1 at 0° and 45°, the two extremes for the square base; J2 and J3 in 2.5° steps over their limits; gripper centred), measures how much space the shapes take compared with the real parts, and writes the images below to [`docs/images/collisions/`](../../../docs/images/collisions). Run it again after changing the CAD or adding a set:
+
+```
+python confronta_collisioni.py                 # needs a screen for the last image; on a server: xvfb-run python confronta_collisioni.py
+python confronta_collisioni.py --senza-render  # skip the rendered picture
+```
 
 | | Hand-made boxes | Part outlines |
 |---|---|---|
 | Shapes | 11 | 16 |
 | Poses into the table | 5,892 | 5,766 |
 | Poses with parts hitting each other | 1,332 | 1,270 |
-| Time per pose (`mj_kinematics` + `mj_collision`) | ≈ 70 µs | ≈ 70 µs |
+| Poses refused (either reason) | 5,919 | 5,793 |
+| Time per pose (`mj_kinematics` + `mj_collision`) | ≈ 80 µs | ≈ 90 µs |
 
-The outlines refuse 126 poses fewer, all near the edge, and never refuse a pose the boxes allow: the boxes are slightly bigger than the outlines.
+**Where they disagree.** Every pose drawn by its result. The outlines refuse 126 poses fewer, all on the edge of the refused areas, and never refuse a pose the boxes allow.
+
+![Poses refused by each set](../../../docs/images/collisions/disagreement.png)
+
+**What that means for the gripper tip.** The red dots are tip positions only the outlines allow: a few millimetres lower over the table.
+
+![Reachable gripper tip positions](../../../docs/images/collisions/reach.png)
+
+**Why.** How much more space each set takes than the real parts. The boxes are bigger everywhere, most of all on the shoulder and the small fingers. Neither set leaves part of a real part uncovered (no bar below 0).
+
+![Extra space taken by the collision shapes](../../../docs/images/collisions/extra_volume.png)
+
+| Part (real volume) | Hand-made boxes | Part outlines |
+|---|---|---|
+| base (65.4 cm³) | +8% | +6% |
+| shoulder (26.5 cm³) | +79% | +29% |
+| upper arm (24.8 cm³) | +47% | +33% |
+| forearm (26.8 cm³) | +90% | +71% |
+| right finger (2.1 cm³) | +202% | +105% |
+| left finger (2.1 cm³) | +195% | +103% |
+
+The real volumes come from the meshes; the space taken by the shapes is counted on a 0.5 mm grid of points, so overlapping shapes count once.
+
+![Folded pose with each set](../../../docs/images/collisions/folded_pose.png)
 
 ### Updating the model from the CAD
 
