@@ -12,6 +12,8 @@ A program that runs in the terminal to set up and drive the arm's four Feetech H
 
 **Space stops every motor at any time.** The red button at the top does the same.
 
+The same console also runs as a web page in Chrome, with nothing to install: see [`../web-console`](../web-console).
+
 ## Install and run
 
 Python 3.9 or newer.

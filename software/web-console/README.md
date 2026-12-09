@@ -1,0 +1,85 @@
+# RoboArm web console
+
+The [terminal console](../console) as a web page. Set up, centre, move and monitor the arm's four HD1910M servos from **Chrome or Edge on a laptop**, with the servo USB board plugged into the laptop. Nothing to install.
+
+| Tab | What it does |
+|---|---|
+| **1 · Servo IDs** | Finds the servos on the cable and gives each one its ID (Base 1, Shoulder 2, Elbow 3, Gripper 4) |
+| **2 · Centre** | Moves a servo to its centre so you can fit the arm upright, or saves the present position as the centre |
+| **3 · Move** | Drives one joint to an angle, at a steady speed, or with a set force, and shows the whole arm |
+| **4 · Readings** | Live angle, speed, current, effort, voltage, temperature and health of every servo, a chart of the total current, and recording to a CSV file |
+| **5 · Settings** | Stiffness and damping (P, D, I), angle limits, current and power limits, temperature and voltage limits |
+
+**The Space key stops every motor at any time.** The red button at the top does the same.
+
+## Open it
+
+Chrome only lets a page use USB boards when the page comes from `https://` or `http://localhost`. Opening `index.html` as a file does not work. From this folder:
+
+```
+python3 -m http.server 8000      # then open http://localhost:8000
+```
+
+Then:
+
+1. Plug the USB board into the laptop and switch on the servos' 6 V supply.
+2. Press **Connect to the arm (USB)** and pick the board in Chrome's list. It may be called *USB Single Serial* or *CH343*. Chrome remembers it for next time.
+3. If the arm is new, start with tab **2 · Centre**.
+
+**Try the demo** drives a simulated arm, and works in any browser. You can also open `http://localhost:8000/?demo`.
+
+### Browsers and computers
+
+- **Works:** Chrome and Edge (version 89 or newer) on Windows, macOS and Linux.
+- **Not supported:** Firefox and Safari (no Web Serial), and phones and tablets. The page says so and offers only the demo.
+- **Linux:** your user must be in the `dialout` group, as for the terminal console: `sudo usermod -aG dialout $USER`, then log out and back in.
+- Only one program can use the board at a time. Close the terminal console, or another tab with this page, first.
+
+## Safety
+
+The same rules as the terminal console:
+
+- Switching a motor on holds the joint where it is, so nothing jumps.
+- Changing mode switches the motor off first.
+- Target angles are kept inside each joint's safe range, the same range as the MuJoCo model.
+- In speed and force modes the page stops the joint before it reaches the end of its range.
+- Saving to a servo's memory (IDs, centre, settings) always asks first.
+
+Specific to the browser:
+
+- **STOP jumps the queue.** Only one message can be on the cable at a time, so the page queues them. STOP goes to the front of the queue. A task that was already running, such as *Move ALL joints to centre*, does not switch any motor back on afterwards.
+- **Disconnect** asks whether to relax the motors or keep them holding, like quitting the terminal console. Relaxing also restores each servo's original mode.
+- **Closing the tab:** if a motor is on, Chrome asks first. When the page closes it sends *every motor off*. The browser does not wait for anything when a tab closes, so this is a best effort: press STOP or Disconnect before closing.
+- **Unplugging the board** is noticed straight away. The motors may still be holding: switch off the 6 V supply if needed.
+
+## How it works
+
+Plain JavaScript modules. There is no build step and no npm dependencies. [Pico CSS](https://picocss.com) v2.1.1 (MIT) is copied into `css/`, so the page works without internet.
+
+| File | Contents | Port of |
+|---|---|---|
+| `js/feetech.js` | Feetech packets (`FF FF`, ID, length, instruction, checksum), waiting for replies with a time limit and one retry, Web Serial (`navigator.serial`, 1,000,000 baud, boards with USB vendor `1a86`), and a byte-level simulated cable for the tests | `scservo_sdk` |
+| `js/hd1910.js` | HD1910M register map (Feetech HLS layout), sign-magnitude numbers, the simulated servo, and the `Bus` message queue | `hd1910.py` |
+| `js/arm.js` | Joints and safe ranges, moving, centring, IDs, settings, recording. No page code | `arm.py` |
+| `js/app.js` | The page | `roboarm_console.py` |
+
+Why Web Serial and not WebUSB: the USB boards (CH343 chip on the URT-2) show up as serial ports, and the computer's own driver holds them, so WebUSB cannot open them.
+
+When you change `hd1910.py` or `arm.py`, make the same change here, and the other way round.
+
+### Tests
+
+Node.js 18 or newer:
+
+```
+npm test          # or: node --test tests/*.test.mjs
+```
+
+- `tests/arm.test.mjs`: the cases from `../console/tests/test_arm.py`. Each one runs twice, straight on the simulated servos and through the packet code over the simulated cable.
+- `tests/feetech.test.mjs`: the bytes match what `scservo_sdk` sends, replies split across chunks, junk bytes, echoes from half-duplex adapters, bad checksums, timeouts and broadcast messages.
+
+### Still to check on real hardware
+
+- The whole page with the URT-2 and the 6 V supply, in Chrome on Linux and on Windows (issue #10).
+- Whether 50 ms is the right time limit for a reply over USB in Chrome. It is in `PacketLink` (`js/feetech.js`).
+- Which offset encoding *Save as centre* reports on the HD1910M. See [the console README](../console/README.md#centring-and-the-position-offset).
