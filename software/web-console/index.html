@@ -58,11 +58,11 @@
       <p id="summary" class="summary">Connecting…</p>
 
       <nav class="tabs" role="tablist">
-        <button role="tab" data-tab="ids">1 · Servo IDs</button>
-        <button role="tab" data-tab="center">2 · Centre</button>
-        <button role="tab" data-tab="move" aria-selected="true">3 · Move</button>
-        <button role="tab" data-tab="readings">4 · Readings</button>
-        <button role="tab" data-tab="settings">5 · Settings</button>
+        <button role="tab" title="Shift+1" data-tab="ids">1 · Servo IDs</button>
+        <button role="tab" title="Shift+2" data-tab="center">2 · Centre</button>
+        <button role="tab" title="Shift+3" data-tab="move" aria-selected="true">3 · Move</button>
+        <button role="tab" title="Shift+4" data-tab="readings">4 · Readings</button>
+        <button role="tab" title="Shift+5" data-tab="settings">5 · Settings</button>
       </nav>
 
       <!-- 1 · Servo IDs -->
@@ -110,54 +110,8 @@
         <button id="cgo-all">Move ALL joints to centre</button>
       </section>
 
-      <!-- 3 · Move -->
-      <section id="tab-move" role="tabpanel">
-        <div class="move-grid">
-          <div>
-            <fieldset id="move-joint">
-              <legend><strong>Joint</strong></legend>
-            </fieldset>
-            <fieldset id="move-mode">
-              <legend><strong>How to move it</strong></legend>
-            </fieldset>
-            <div class="row">
-              <button id="hold" class="ok">Hold (motor on)</button>
-              <button id="relax" class="secondary">Relax</button>
-            </div>
-          </div>
-          <div>
-            <article id="move-status" class="status-card"></article>
-            <div class="row" id="move-controls">
-              <div role="group" class="nudges">
-                <button class="secondary" data-adj="-big">−10</button>
-                <button class="secondary" data-adj="-small">−1</button>
-                <button class="secondary" data-adj="+small">+1</button>
-                <button class="secondary" data-adj="+big">+10</button>
-              </div>
-              <form id="move-form" role="group" class="value-form">
-                <input id="move-value" type="number" step="any" placeholder="type a value" aria-label="value">
-                <button type="submit">Go</button>
-              </form>
-              <button id="move-zero" class="secondary outline">Stop here</button>
-            </div>
-            <div class="row" id="pos-extras">
-              <span id="movespeed-label"></span>
-              <div role="group" class="small-group">
-                <button class="secondary outline" id="ms-down">slower</button>
-                <button class="secondary outline" id="ms-up">faster</button>
-              </div>
-              <span id="strength-label"></span>
-              <div role="group" class="small-group">
-                <button class="secondary outline" id="st-down">weaker</button>
-                <button class="secondary outline" id="st-up">stronger</button>
-              </div>
-            </div>
-            <p id="move-hint" class="intro"></p>
-            <h6>Whole arm <small class="muted">(● now, ◆ target, | upright)</small></h6>
-            <div id="overview"></div>
-          </div>
-        </div>
-      </section>
+      <!-- 3 · Move: filled in by js/move-panel.js -->
+      <section id="tab-move" role="tabpanel"></section>
 
       <!-- 4 · Readings -->
       <section id="tab-readings" role="tabpanel" hidden>
@@ -212,6 +166,34 @@
         <button id="confirm-no" class="secondary">Cancel</button>
         <button id="confirm-yes">Yes, do it</button>
       </footer>
+    </article>
+  </dialog>
+
+  <!-- keyboard shortcuts -->
+  <dialog id="keys">
+    <article>
+      <header><strong>Keyboard shortcuts</strong></header>
+      <table class="keys">
+        <tbody>
+          <tr><th colspan="2">Everywhere</th></tr>
+          <tr><td><kbd>Space</kbd></td><td><strong>Stop every motor</strong></td></tr>
+          <tr><td><kbd>Shift</kbd> + <kbd>1</kbd>…<kbd>5</kbd></td><td>Go to tab 1…5</td></tr>
+          <tr><td><kbd>?</kbd></td><td>This list</td></tr>
+          <tr><th colspan="2">Move tab (on the selected joint)</th></tr>
+          <tr><td><kbd>1</kbd>…<kbd>4</kbd> or <kbd>↑</kbd> <kbd>↓</kbd></td><td>Select Base, Shoulder, Elbow, Gripper</td></tr>
+          <tr><td><kbd>←</kbd> <kbd>→</kbd></td><td>Move a little (with <kbd>Shift</kbd>, or <kbd>PgDn</kbd> <kbd>PgUp</kbd>: a lot)</td></tr>
+          <tr><td><kbd>A</kbd> <kbd>S</kbd> <kbd>F</kbd></td><td>Angle, Speed or Force</td></tr>
+          <tr><td><kbd>H</kbd> / <kbd>R</kbd></td><td>Hold (motor on) / Relax (motor off)</td></tr>
+          <tr><td><kbd>0</kbd></td><td>Stop this joint where it is</td></tr>
+          <tr><td><kbd>C</kbd></td><td>Move this joint to its centre</td></tr>
+          <tr><td><kbd>Shift</kbd> + <kbd>H</kbd> / <kbd>R</kbd> / <kbd>C</kbd></td><td>Hold all / Relax all / All to centre</td></tr>
+          <tr><th colspan="2">Mouse</th></tr>
+          <tr><td>Click a joint</td><td>Select it</td></tr>
+          <tr><td>Wheel over a slider</td><td>Move a little (with <kbd>Shift</kbd>: a lot)</td></tr>
+          <tr><td>Double-click a slider</td><td>Back to 0 (upright, or stop)</td></tr>
+        </tbody>
+      </table>
+      <footer><button data-close>Close</button></footer>
     </article>
   </dialog>
 
