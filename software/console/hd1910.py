@@ -208,6 +208,7 @@ class SimServo:
         self.current = 0.0               # mA
         self.temp = 27.0
         self.gravity_ma = gravity_ma
+        self.load_ma = None              # () -> mA gravity puts on the joint in force mode (arm.add_sim_gravity)
         self.t = time.monotonic()
 
     # helpers
@@ -246,7 +247,7 @@ class SimServo:
             if limit_ma > friction_ma:
                 v = dec_sm(self.r2(ADDR_GOAL_SPEED)) * STEPS_PER_SPEED_UNIT
         elif on and mode == MODE_CURRENT:
-            i = dec_sm(self.r2(ADDR_GOAL_CURRENT)) * MA_PER_UNIT
+            i = dec_sm(self.r2(ADDR_GOAL_CURRENT)) * MA_PER_UNIT - (self.load_ma() if self.load_ma else 0.0)
             v = math.copysign(max(0.0, abs(i) - friction_ma) * 3.0, i)
         elif on and mode == MODE_PWM:
             v = dec_sm(self.r2(ADDR_GOAL_CURRENT), 10) / 1000.0 * 3000.0

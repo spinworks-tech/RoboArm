@@ -10,8 +10,10 @@ Base (J1) gets no gravity current (its axis is vertical); the gripper (J4) holds
 The arm starts holding a pose with the elbow bent (straight up is a dead point: pulling the tip
 cannot bend a straight elbow), then switches straight to the full compensation. A ramp from
 zero (--ramp 1) lets a loaded arm sag while the current builds up (36 mm straight out).
-Near the end of a joint's safe range that joint switches to holding its angle; when the hand
-pulls it back out of the range edge it is free again.
+In the last 10 degrees before the end of its safe range a joint gets a soft wall: an extra current
+pushing back, 50 mA per degree. It stays in force mode (holding the angle instead would need a
+mode change, which switches the motor off for an instant), and lets go as soon as the hand pulls
+the joint back.
 
 The "real" arm can differ from what the controller believes: heavier links, a different kt,
 more gearbox friction. The controller also sees the arm the way the consoles do: 20 readings a
@@ -70,8 +72,10 @@ class Controller:
     ramp_s: float = 0.0         # compensation ramps up from 0 over this time when switched on
     friction_ma: float = 0.0    # extra current in the direction of motion (0 = off)
     friction_dps: float = 3.0   # ... only above this speed
-    margin_deg: float = 5.0     # hold the joint this close to the end of its safe range
-    release_deg: float = 3.0    # free it again when pulled this far back from that edge
+    wall_deg: float = 10.0      # soft wall: starts this far inside each end of the safe range
+    wall_ma_per_deg: float = 50.0   # ... and pushes back this much harder per degree past its start
+    wall_ma_per_dps: float = 5.0    # ... plus this much against each deg/s of speed
+    wall_max_ma: float = 300.0      # ... at most
     kt: float = 0.65            # what the controller believes [N*m/A]
 
 
@@ -163,7 +167,7 @@ class Bench:
         self.cmd = Command(self.hold.copy(), q.copy(), np.zeros(4))
         self.pending = []                     # (time to apply, Command)
         self.free_since = 0.0
-        self.latched = np.zeros(4, bool)      # held because it reached its range edge
+        self.in_wall = np.zeros(4, bool)      # inside the soft wall at the end of the range
         self.q_prev = self._read()
         self.next_read = 0.0
         self.hand_at = None                   # where the hand is (None = not holding)
@@ -197,22 +201,22 @@ class Bench:
         if ctl.friction_ma:
             moving = np.abs(np.degrees(v)) > ctl.friction_dps
             i += np.where(moving, np.sign(v) * ctl.friction_ma / 1000, 0.0)
+
+        # soft wall at each end of the safe range: an extra push back, still in force mode
+        qd = np.degrees(q)
+        lo, hi = SAFE_DEG[:, 0] + ctl.wall_deg, SAFE_DEG[:, 1] - ctl.wall_deg
+        for j in (1, 2):
+            past = min(qd[j] - lo[j], 0.0) + max(qd[j] - hi[j], 0.0)   # < 0 below, > 0 above
+            if past:   # spring plus damping (against the joint's speed), so letting go doesn't throw it
+                push = past * ctl.wall_ma_per_deg + np.degrees(v[j]) * ctl.wall_ma_per_dps
+                i[j] -= np.clip(push, -ctl.wall_max_ma, ctl.wall_max_ma) / 1000
+            if bool(past) != self.in_wall[j]:
+                self.in_wall[j] = bool(past)
+                self.events.append((t, f"{GIUNTI[j]} at the end of its range ({qd[j]:+.0f} deg): pushing back"
+                                    if past else f"{GIUNTI[j]} back inside its range"))
         cap = ctl.cap_ma / 1000
         i = np.round(np.clip(i, -cap, cap) * 1000 / MA_PER_UNIT) * MA_PER_UNIT / 1000
-
         hold, hold_q = self.hold, self.hold_q
-        lo = np.radians(SAFE_DEG[:, 0] + ctl.margin_deg)
-        hi = np.radians(SAFE_DEG[:, 1] - ctl.margin_deg)
-        back = np.radians(ctl.release_deg)
-        for j in range(3):
-            if self.latched[j] and lo[j] + back <= q[j] <= hi[j] - back:
-                hold[j] = self.latched[j] = False          # pulled back out of the range edge
-                self.events.append((t, f"{GIUNTI[j]} free again"))
-            elif not hold[j] and not lo[j] < q[j] < hi[j]:
-                hold[j] = self.latched[j] = True           # at the range edge: hold the angle
-                hold_q[j] = np.clip(q[j], lo[j], hi[j])
-                self.events.append((t, f"{GIUNTI[j]} reached its range edge "
-                                       f"({np.degrees(hold_q[j]):+.0f} deg): holding"))
         self.pending.append((t + ctl.latency_s, Command(hold.copy(), hold_q.copy(), i)))
 
     def switch_on(self):
@@ -288,7 +292,7 @@ class Result:
     drift_mm: float = 0.0      # tip movement after letting go
     drift_deg: np.ndarray = field(default_factory=lambda: np.zeros(4))
     current_ma: np.ndarray = field(default_factory=lambda: np.zeros(4))
-    held: str = ""             # joints holding at a range edge after letting go
+    held: str = ""             # joints in the soft wall after letting go
     moving: bool = False       # the arm was still moving when the hand let go
 
     @property
@@ -350,7 +354,7 @@ def run(targets_deg, real=RealArm(), ctl=Controller(), hand=Hand(), move_s=2.0, 
         res.drift_mm = 1000 * np.linalg.norm(bench.tip() - p0)
         res.drift_deg = np.degrees(bench.q - q0)
         res.current_ma = 1000 * np.mean(bench.log["i"][-int(0.2 / dt):], axis=0)
-        res.held = " ".join(GIUNTI[j] for j in range(3) if bench.cmd.hold[j])
+        res.held = " ".join(GIUNTI[j] for j in range(3) if bench.in_wall[j])
         results.append(res)
     return bench, results
 
@@ -360,7 +364,7 @@ def print_results(results, bench=None):
           f"{'after letting go':>17}  {'currents J1 J2 J3 [mA]':>24}")
     for n, r in enumerate(results, 1):
         x, y, z = 1000 * r.target
-        held = f"  (holding {r.held})" if r.held else ""
+        held = f"  (wall: {r.held})" if r.held else ""
         print(f"{n:>2}  x {x:+5.0f} y {y:+5.0f} z {z:+5.0f} mm  {r.reach_mm:5.1f} mm  {r.hand_n:6.2f} N    "
               f"{r.verdict:>6} {r.drift_mm:6.1f} mm  "
               + " ".join(f"{i:+7.0f}" for i in r.current_ma[:3]) + held)

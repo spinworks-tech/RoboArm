@@ -10,6 +10,7 @@ The [terminal console](../console) as a web page. Set up, centre, move and monit
 | **4 · Readings** | Live angle, speed, current, effort, voltage, temperature and health of every servo, a chart of the total current, and recording to a CSV file |
 | **5 · Settings** | Stiffness and damping (P, D, I), angle limits, current and power limits, temperature and voltage limits |
 | **6 · Camera** | A webcam picture next to (or under) the MuJoCo model of the arm, which copies the real arm's angles: see at a glance whether the real arm is where the model thinks it is |
+| **7 · Free move** | The motors carry the arm's weight: push it by hand to any position, and it stays there when you let go |
 
 **The Space key stops every motor at any time.** The red button at the top does the same.
 
@@ -37,6 +38,23 @@ The view, the camera and the look are kept in the browser, so the next time only
 
 The tab only reads the angles the page already reads: it never moves a motor. The first time it is opened it loads three.js, MuJoCo (WebAssembly) and the arm model, about 10 MB. The marker finder is [js-aruco2](https://github.com/damianofalcioni/js-aruco2) (ArUco *MIP_36h12* markers); the camera maths is in `js/camera-pose.js`.
 
+### The Free move tab
+
+The motors carry the arm's weight, so you can move it by hand and it stays where you leave it (issue #15).
+
+1. Hold the arm with one hand and switch **Free move** on (or press <kbd>F</kbd>). The page asks first.
+2. The shoulder and elbow switch to force mode. About 20 times a second they get the current that carries their weight in the pose just read. The base relaxes, so it turns by hand. The gripper stays as it was.
+3. **How much of the arm's weight the motors carry** starts at 25 %. Raise it (<kbd>↑</kbd>) until the arm stays where you leave it. Too low and it sinks; too high and it drifts up.
+4. Switch it off: the shoulder and elbow hold where they are.
+
+The first time, check each motor's direction: at a low setting the arm should feel *lighter*. If a joint feels heavier, tick **Push the other way** for it. The setting and the ticks are kept in the browser.
+
+- **STOP lets the arm drop**, because it switches every motor off. Hold the arm first.
+- Near the end of its range a joint meets a **soft wall**: in the last 10° it gets an extra push back (50 mA per degree, plus some against its speed, at most 300 mA). It stays in force mode, so it lets go as soon as you pull the joint back.
+- The current is capped at 600 mA.
+- Free move ends, and the joints hold where they are, when you switch to another browser tab (the browser then slows the readings to about one a second), when a joint loses contact or switches its motor off, or when you change the shoulder or elbow on tab 3.
+- The gravity formula is `gravityTorques()` in `js/arm.js`. Its numbers (`js/gravity-model.js`) are generated from the MuJoCo model by [`gravity_table.py`](../simulation/mujoco/gravity_table.py), and the tests check it against MuJoCo. It was tried first on a simulated arm with a pretend hand: [`free_move.py`](../simulation/mujoco/README.md#free-move-gravity-compensation-with-a-pretend-hand).
+
 ### Shortcuts
 
 Press <kbd>?</kbd> on the page for this list.
@@ -44,13 +62,14 @@ Press <kbd>?</kbd> on the page for this list.
 | Keys | What they do |
 |---|---|
 | <kbd>Space</kbd> | Stop every motor |
-| <kbd>Shift</kbd>+<kbd>1</kbd>…<kbd>6</kbd> | Go to tab 1…6 |
+| <kbd>Shift</kbd>+<kbd>1</kbd>…<kbd>7</kbd> | Go to tab 1…7 |
 | <kbd>1</kbd>…<kbd>4</kbd>, <kbd>↑</kbd> <kbd>↓</kbd> | Move tab: select Base, Shoulder, Elbow, Gripper |
 | <kbd>←</kbd> <kbd>→</kbd> | Move the selected joint a little; with <kbd>Shift</kbd> (or <kbd>PgDn</kbd> <kbd>PgUp</kbd>) a lot |
 | <kbd>A</kbd> <kbd>S</kbd> <kbd>F</kbd> | Angle, Speed or Force |
 | <kbd>H</kbd> / <kbd>R</kbd> | Hold (motor on) / Relax; with <kbd>Shift</kbd>: all joints |
 | <kbd>0</kbd> | Stop the selected joint where it is |
 | <kbd>C</kbd> | Move the selected joint to its centre; <kbd>Shift</kbd>+<kbd>C</kbd>: all (asks first) |
+| <kbd>F</kbd>, <kbd>↑</kbd> <kbd>↓</kbd> | Free move tab: on / off, carry more / less of the weight |
 
 With the mouse: click a row to select it, turn the **wheel over a slider** to nudge it (<kbd>Shift</kbd> for big steps), and **double-click a slider** to go back to 0.
 
@@ -110,6 +129,8 @@ Plain JavaScript modules. There is no build step and no npm dependencies. [Pico 
 | `js/arm.js` | Joints and safe ranges, moving, centring, IDs, settings, recording. No page code | `arm.py` |
 | `js/app.js` | The page: connecting, tabs, dialogs, keys | `roboarm_console.py` |
 | `js/move-panel.js` | The Move tab: one row per joint, sliders, the Move tab's keys and mouse wheel | `roboarm_console.py` (Move tab) |
+| `js/free-panel.js` | The Free move tab. The logic (`startFreeMove`, `freeMoveCurrents`, `gravityTorques`) is in `arm.js` | `arm.py` has the logic; the terminal console has no Free move screen yet |
+| `js/gravity-model.js` | Masses and centres of mass for the gravity formula, generated from the MuJoCo model | `gravity_model.py` |
 
 Why Web Serial and not WebUSB: the USB boards (CH343 chip on the URT-2) show up as serial ports, and the computer's own driver holds them, so WebUSB cannot open them.
 
@@ -139,4 +160,5 @@ npm test          # or: node --test tests/*.test.mjs
 
 - The whole page with the URT-2 and the 6 V supply, in Chrome on Linux and on Windows (issue #10).
 - Whether 50 ms is the right time limit for a reply over USB in Chrome. It is in `PacketLink` (`js/feetech.js`).
+- Free move (issue #15): whether a positive current pushes each joint towards positive angles, how stiff the gearbox is with the motor at 0 mA, kt, and the real link masses. Start at 25 %.
 - Which offset encoding *Save as centre* reports on the HD1910M. See [the console README](../console/README.md#centring-and-the-position-offset).

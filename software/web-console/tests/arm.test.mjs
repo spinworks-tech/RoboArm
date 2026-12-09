@@ -1,9 +1,12 @@
 // The cases of software/console/tests/test_arm.py, against the simulated arm.
 // Each case runs twice: straight on SimTransport, and through the packet code over a simulated cable.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { describe, test } from 'node:test';
 
-import { Arm, JOINTS, degFromPos, posFromDeg } from '../js/arm.js';
+import {
+  Arm, FREE_MOVE, JOINTS, addSimGravity, degFromPos, freeMoveCurrents, gravityTorques, posFromDeg,
+} from '../js/arm.js';
 import { PacketLink, PacketTransport, SimWire } from '../js/feetech.js';
 import {
   ADDR_KP_LIVE, ADDR_LOCK, ADDR_OFFSET, Bus, CENTER, Feedback, MODE_CURRENT, MODE_POSITION, MODE_SPEED,
@@ -57,6 +60,35 @@ test('angles', () => {
   assert.equal(Math.round(degFromPos(CENTER + 1024)), 90);
   assert.equal(posFromDeg(-500), 0);
   assert.equal(posFromDeg(500), 4095);
+});
+
+// poses and torques from MuJoCo (software/simulation/mujoco/gravity_table.py); pytest checks the same file
+const GRAVITY_CASES = JSON.parse(readFileSync(new URL('../../simulation/mujoco/gravity_cases.json', import.meta.url))).cases;
+
+test('gravity torques match MuJoCo', () => {
+  assert.ok(GRAVITY_CASES.length > 100);
+  for (const { deg, torque_Nm: ref } of GRAVITY_CASES) {
+    const mine = gravityTorques(deg);
+    for (const j of [0, 1, 2, 3]) {
+      assert.ok(Math.abs(mine[j] - ref[j]) <= Math.max(1e-4, 0.01 * Math.abs(ref[j])), `${deg}: ${mine} vs ${ref}`);
+    }
+  }
+});
+
+test('free-move currents: gravity share, soft wall, flip, cap', () => {
+  const still = [0, 0, 0, 0];
+  const out = freeMoveCurrents([0, -90, 0, 0], still);
+  assert.ok(Math.abs(out.J2.ma - 190) < 5 && !out.J2.wall);             // issue #15: ~190 mA straight out
+  assert.equal(freeMoveCurrents([0, -90, 0, 0], still, { strength: 0.5 }).J2.ma, Math.trunc(out.J2.ma / 2 / 6.5) * 6.5);
+  assert.equal(freeMoveCurrents([0, -90, 0, 0], still, { flip: { J2: true } }).J2.ma, -out.J2.ma);
+  // past the wall's start the joint is pushed back into its range, harder when moving outwards
+  const low = freeMoveCurrents([0, -115, 0, 0], still, { strength: 0 });
+  assert.ok(low.J2.wall && low.J2.ma > 200);
+  const high = freeMoveCurrents([0, 0, 145, 0], still, { strength: 0 });
+  assert.ok(high.J3.wall && high.J3.ma < 0);
+  const moving = freeMoveCurrents([0, -112, 0, 0], [0, -40, 0, 0], { strength: 0 });
+  assert.ok(moving.J2.ma > freeMoveCurrents([0, -112, 0, 0], still, { strength: 0 }).J2.ma);
+  assert.ok(freeMoveCurrents([0, -119, 0, 0], [0, -200, 0, 0], { strength: 3 }).J2.ma <= FREE_MOVE.capMa);
 });
 
 for (const [stackName, makeTransport] of Object.entries(STACKS)) {
@@ -224,6 +256,93 @@ for (const [stackName, makeTransport] of Object.entries(STACKS)) {
       await arm.setMode(arm.state('J1'), MODE_SPEED);
       await arm.shutdown(true);
       assert.equal(t.servos[0].mem[33], 4);
+    });
+
+    // free move: J2 straight out in front, J3 straight
+    async function freeArm({ scale = 1 } = {}) {
+      const servos = [new SimServo(1, { startPos: posFromDeg(20) }), new SimServo(2, { startPos: posFromDeg(-90) }),
+        new SimServo(3, { startPos: posFromDeg(0) }), new SimServo(4)];
+      const x = await makeArm(servos);
+      addSimGravity(x.t.servos, { scale });
+      return x;
+    }
+
+    test('free move carries the arm: it stays where it is', async () => {
+      const { arm } = await freeArm();
+      const base = arm.state('J1');
+      await arm.hold(base, true);
+      const msg = await arm.startFreeMove({ strength: 1 });
+      assert.ok(arm.freeMoveOn, msg);
+      const j2 = arm.state('J2'), j3 = arm.state('J3');
+      assert.ok(j2.mode === MODE_CURRENT && j2.torque && j3.mode === MODE_CURRENT && j3.torque);
+      assert.ok(!base.torque);                            // the base turns freely
+      assert.ok(Math.abs(j2.forceMa - 190) < 10, `J2 ${j2.forceMa} mA`);
+      await settle(arm, 0.5);
+      assert.ok(Math.abs(j2.angle + 90) < 1 && Math.abs(j3.angle) < 1, `${j2.angle} ${j3.angle}`);
+    });
+
+    test('free move: moved by hand, it stays at the new pose', async () => {
+      const { arm, t } = await freeArm();
+      await arm.startFreeMove();
+      t.servos[1].raw = posFromDeg(-40);                  // the hand moves the shoulder
+      t.servos[2].raw = posFromDeg(-70);                  // and the elbow
+      await settle(arm, 0.5);
+      assert.ok(Math.abs(arm.state('J2').angle + 40) < 1 && Math.abs(arm.state('J3').angle + 70) < 1);
+      assert.ok(arm.freeMoveOn);
+    });
+
+    test('free move: an arm heavier than the model is caught by the soft wall', async () => {
+      const { arm } = await freeArm({ scale: 3 });
+      await arm.startFreeMove();
+      const events = await settle(arm, 1.5);
+      const a = arm.state('J2').angle;
+      assert.ok(a < -100 && a > JOINTS[1].minDeg, `J2 ${a}`);
+      assert.ok(events.some((e) => e.includes('end of its safe range')), events.join('; '));
+    });
+
+    test('free move off: the joints hold where they are', async () => {
+      const { arm } = await freeArm();
+      await arm.startFreeMove();
+      await settle(arm, 0.2);
+      await arm.stopFreeMove();
+      const j2 = arm.state('J2');
+      assert.ok(!arm.freeMoveOn && j2.mode === MODE_POSITION && j2.torque);
+      await settle(arm, 0.3);
+      assert.ok(Math.abs(j2.angle + 90) < 1);
+    });
+
+    test('STOP ends free move and nothing switches back on', async () => {
+      const { arm, t } = await freeArm();
+      await arm.startFreeMove();
+      await arm.stopAll();
+      await settle(arm, 0.2);
+      assert.ok(!arm.freeMoveOn);
+      assert.ok(t.servos.every((s) => s.mem[40] === 0));
+    });
+
+    test('STOP while free move is starting: no motor switches on', async () => {
+      const { arm, t } = await freeArm();
+      const pending = arm.startFreeMove();
+      await arm.stopAll();
+      await pending;
+      await arm.poll();
+      assert.ok(!arm.freeMoveOn && t.servos.every((s) => s.mem[40] === 0));
+    });
+
+    test('changing a joint in the Move tab ends free move; the other joint holds', async () => {
+      const { arm } = await freeArm();
+      await arm.startFreeMove();
+      await arm.setMode(arm.state('J2'), MODE_SPEED);
+      const events = await settle(arm, 0.1);
+      assert.ok(!arm.freeMoveOn && events.some((e) => e.startsWith('Free move ended')), events.join('; '));
+      const j3 = arm.state('J3');
+      assert.ok(j3.mode === MODE_POSITION && j3.torque);
+    });
+
+    test('free move needs the shoulder and elbow', async () => {
+      const { arm } = await makeArm([new SimServo(2)]);
+      const msg = await arm.startFreeMove();
+      assert.ok(!arm.freeMoveOn && msg.includes('J3 Elbow'), msg);
     });
 
     test('recording', async () => {

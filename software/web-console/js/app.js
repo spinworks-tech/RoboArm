@@ -1,9 +1,10 @@
 // RoboArm console in the browser: the page. Port of the screens in software/console/roboarm_console.py.
 import {
-  Arm, JOINTS, MODE_LABELS, SETTINGS, SETTINGS_BY_KEY, degFromPos,
+  Arm, JOINTS, MODE_LABELS, SETTINGS, SETTINGS_BY_KEY, addSimGravity, degFromPos,
 } from './arm.js';
 import { WebSerialTransport, choosePort, webSerialSupported } from './feetech.js';
 import { createCameraPanel } from './camera-panel.js';
+import { createFreePanel } from './free-panel.js';
 import { createMovePanel } from './move-panel.js';
 import {
   ADDR_MODE, Bus, SimTransport, sleep, statusProblems,
@@ -237,7 +238,7 @@ async function boardLost() {
 
 // ---- refresh (after every reading) ---------------------------------------------------------
 function refresh(events) {
-  for (const e of events) say(e, /stopped|Lost|switched its motor off|error/i.test(e) ? 'warn' : '');
+  for (const e of events) say(e, /stopped|Lost|switched its motor off|error|Free move ended|end of its safe range/i.test(e) ? 'warn' : '');
   const states = ui.arm.states;
   const on = states.filter((s) => s.online && s.fb);
   const total = on.reduce((a, s) => a + Math.abs(s.fb.current), 0);
@@ -257,6 +258,7 @@ function refresh(events) {
   else if (ui.tab === 'center') refreshCenter();
   else if (ui.tab === 'readings') refreshReadings(on, total);
   else if (ui.tab === 'camera') cameraPanel.refresh();
+  else if (ui.tab === 'free') freePanel.refresh();
 }
 
 // ---- tabs ----------------------------------------------------------------------------------
@@ -374,6 +376,7 @@ async function onCenterClick(e) {
 // ---- 3 · Move: see move-panel.js; 6 · Camera: see camera-panel.js -----------------------------
 let movePanel;
 let cameraPanel;
+let freePanel;
 
 function showKeys() {
   const dlg = $('#keys');
@@ -550,7 +553,7 @@ function typingInField(e) {
   return t instanceof HTMLElement && (t.matches('input:not([type="radio"]):not([type="checkbox"]), select, textarea') || t.isContentEditable);
 }
 
-const TAB_ORDER = ['ids', 'center', 'move', 'readings', 'settings', 'camera'];
+const TAB_ORDER = ['ids', 'center', 'move', 'readings', 'settings', 'camera', 'free'];
 
 function onKey(e) {
   if (e.code === 'Space') {
@@ -565,20 +568,21 @@ function onKey(e) {
     showKeys();
     return;
   }
-  const tab = /^Digit([1-6])$/.exec(e.code);
+  const tab = /^Digit([1-7])$/.exec(e.code);
   if (tab && e.shiftKey && ui.arm) {
     e.preventDefault();
     showTab(TAB_ORDER[Number(tab[1]) - 1]);
     return;
   }
   if (ui.arm && ui.tab === 'move' && movePanel.handleKey(e)) e.preventDefault();
+  else if (ui.arm && ui.tab === 'free' && freePanel.handleKey(e)) e.preventDefault();
 }
 
 function anyMotorOn() { return ui.arm?.states.some((s) => s.torque); }
 
 function wireEvents() {
   $('#connect').addEventListener('click', connectUsb);
-  $('#demo').addEventListener('click', () => start(new SimTransport()));
+  $('#demo').addEventListener('click', () => start(demoTransport()));
   $('#disconnect').addEventListener('click', disconnect);
   $('#stop').addEventListener('click', stopAll);
   $('#theme').addEventListener('click', () => {
@@ -645,10 +649,23 @@ function wireEvents() {
   window.addEventListener('beforeunload', (e) => {
     if (anyMotorOn()) e.preventDefault();
   });
+  // in a background tab the browser slows the readings to about one a second: too slow for free move
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && ui.arm?.freeMoveOn) {
+      run(ui.arm.stopFreeMove(), () => say('Free move ended because the page went to the background.', 'warn'));
+    }
+  });
   window.addEventListener('pagehide', () => {
     if (ui.arm) ui.arm.stopAll();
   });
   window.addEventListener('resize', () => { if (ui.tab === 'readings' && ui.arm) drawChart(); });
+}
+
+/** The demo arm: simulated servos that feel the arm's weight in force mode (for Free move). */
+function demoTransport() {
+  const t = new SimTransport();
+  addSimGravity(t.servos);
+  return t;
 }
 
 function init() {
@@ -660,9 +677,10 @@ function init() {
   movePanel = createMovePanel({ root: $('#tab-move'), getArm: () => ui.arm, run, say, ask, showKeys });
   buildSettings();
   cameraPanel = createCameraPanel({ root: $('#tab-camera'), getArm: () => ui.arm, say });
+  freePanel = createFreePanel({ root: $('#tab-free'), getArm: () => ui.arm, run, say, ask });
   wireEvents();
   checkBrowser();
-  if (new URLSearchParams(location.search).has('demo')) start(new SimTransport());
+  if (new URLSearchParams(location.search).has('demo')) start(demoTransport());
 }
 
 init();

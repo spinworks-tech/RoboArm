@@ -12,6 +12,7 @@ import {
   MAX_ID, MODE_CURRENT, MODE_POSITION, MODE_SPEED, STEPS_PER_REV, decSm, degToSteps, dpsToSpeedUnits, encSm,
   le16, now, roundHalfEven, sleep, speedUnitsToDps, statusProblems, stepsToDeg, u16,
 } from './hd1910.js';
+import { GRAVITY_MODEL } from './gravity-model.js';
 
 export const JOINTS = [
   { key: 'J1', name: 'Base', role: 'turns the whole arm left and right', id: 1, minDeg: -180, maxDeg: 180 },
@@ -32,6 +33,66 @@ export const MAX_FORCE_MA = 1500;          // force-mode cap (the servo's own cu
 export const DEFAULT_STRENGTH_MA = 800;    // current limit while moving; below ~500 mA the gears may not turn
 export const DEFAULT_MOVE_DPS = 30;
 export const LOOKAHEAD_S = 0.15;           // speed/force watchdog: stop this far before a limit
+
+// ---- free move (issue #15): the motors carry the arm's weight ------------------------------
+// Tested in software/simulation/mujoco/free_move.py before it came here: keep the numbers in step.
+export const KT_NM_PER_A = 0.65;           // motor torque per amp (estimate from the nameplate)
+export const FREE_JOINTS = ['J2', 'J3'];   // shoulder and elbow carry the arm; the base and gripper don't
+export const FREE_MOVE = {
+  capMa: 600,          // most current free move sends
+  wallDeg: 10,         // soft wall: starts this far inside each end of the safe range...
+  wallMaPerDeg: 50,    // ...pushes back this much per degree past its start...
+  wallMaPerDps: 5,     // ...plus this much per deg/s of speed, so letting go doesn't throw the joint...
+  wallMaxMa: 300,      // ...and at most this much
+};
+
+/**
+ * Torque gravity puts on each joint [N*m] in a pose (degrees, J1..J4). The torque the motor must
+ * give to hold the pose. Only the shoulder and elbow carry weight: their axes are parallel and
+ * horizontal, so it is a sum of mass x g x horizontal distance. The numbers come from the MuJoCo
+ * model (gravity-model.js); the formula is explained in software/simulation/mujoco/gravity_table.py.
+ */
+export function gravityTorques(deg) {
+  const G = GRAVITY_MODEL;
+  const rad = (d) => (d * Math.PI) / 180;
+  const q2 = rad(deg[1]), q3 = rad(deg[2]), q4 = rad(deg[3] ?? 0);
+  const h = (phi, [x, z]) => x * Math.cos(phi) - z * Math.sin(phi);
+  const cf = [G.c_f[0] + (G.finger_shift * q4) / G.m_f, G.c_f[1]];
+  const fore = G.m_f * h(q2 - q3, cf);
+  return [0, G.g * (G.m_u * h(q2, G.c_u) + G.m_f * h(q2, G.e) + fore), -G.g * fore, 0];
+}
+
+/**
+ * Free-move currents for the shoulder and elbow: the share `strength` of the gravity current,
+ * plus the soft wall near the ends of the range. deg: angles J1..J4; dps: speeds J1..J4 (deg/s);
+ * flip: { J2: true } if that motor turned out to push the other way. -> { J2: { ma, wall }, J3: ... }
+ */
+export function freeMoveCurrents(deg, dps, { strength = 1, flip = {} } = {}) {
+  const tau = gravityTorques(deg);
+  const out = {};
+  for (const key of FREE_JOINTS) {
+    const i = JOINTS.findIndex((j) => j.key === key);
+    const j = JOINTS[i];
+    let ma = (strength * tau[i] / KT_NM_PER_A) * 1000;
+    const past = Math.min(deg[i] - (j.minDeg + FREE_MOVE.wallDeg), 0) + Math.max(deg[i] - (j.maxDeg - FREE_MOVE.wallDeg), 0);
+    if (past) ma -= clamp(past * FREE_MOVE.wallMaPerDeg + (dps[i] ?? 0) * FREE_MOVE.wallMaPerDps, -FREE_MOVE.wallMaxMa, FREE_MOVE.wallMaxMa);
+    if (flip[key]) ma = -ma;
+    ma = clamp(ma, -FREE_MOVE.capMa, FREE_MOVE.capMa);
+    out[key] = { ma: Math.trunc(ma / MA_PER_UNIT) * MA_PER_UNIT || 0, wall: past !== 0 };
+  }
+  return out;
+}
+
+/** Gives simulated servos (SimServo) the arm's weight in force mode, so free move can be tried
+ *  in the demo and the tests. scale > 1: the "real" arm is heavier than the model. */
+export function addSimGravity(servos, { scale = 1 } = {}) {
+  const byId = (id) => servos.find((s) => s.sid === id);
+  const angles = () => JOINTS.map((j) => { const s = byId(j.id); return s ? degFromPos(s.present()) : 0; });
+  JOINTS.forEach((j, i) => {
+    const s = byId(j.id);
+    if (s && FREE_JOINTS.includes(j.key)) s.loadMa = () => ((scale * gravityTorques(angles())[i]) / KT_NM_PER_A) * 1000;
+  });
+}
 
 const r1dp = (x) => Math.round(x * 10) / 10;
 const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
@@ -119,6 +180,7 @@ export class Arm {
     this.lock = new Mutex();
     this.stops = 0;              // counts STOP presses: a task started before a STOP must not switch a motor on
     this.rec = null;             // { name, rows } while recording
+    this.free = null;            // free move settings and state while it is on
     this.t0 = now();
   }
 
@@ -198,6 +260,7 @@ export class Arm {
         }
         events.push(...(await this._watchdog(st)));
       }
+      if (this.free) events.push(...(await this._freeMoveStep()));
       if (this.rec) this._record();
       return events;
     });
@@ -205,6 +268,7 @@ export class Arm {
 
   /** Speed and force modes have no target angle, so stop them before a joint limit. */
   async _watchdog(st) {
+    if (this._freeJoint(st)) return [];          // free move has its own soft wall
     if (!st.torque || ![MODE_SPEED, MODE_CURRENT].includes(st.mode) || st.fb === null) return [];
     const cmd = st.mode === MODE_SPEED ? st.speedDps : st.forceMa;
     if (cmd === 0) return [];
@@ -217,6 +281,103 @@ export class Arm {
       return [`${st.label} stopped: it reached its safe limit (${sgn(edge, 0)}°).`];
     }
     return [];
+  }
+
+  // ---- free move ----
+  _freeJoint(st) { return this.free !== null && FREE_JOINTS.includes(st.joint.key); }
+
+  get freeMoveOn() { return this.free !== null; }
+
+  /**
+   * Free move on: the shoulder and elbow switch to force mode with the current that carries their
+   * weight in the present pose, straight away (no ramp: ramping up from 0 lets a loaded arm sag).
+   * The base relaxes so it turns by hand; the gripper is left as it is.
+   * options: { strength: 0..1.5, flip: { J2: bool, J3: bool } }
+   */
+  startFreeMove(options = {}) {
+    const stops = this.stops;
+    return this.lock.run(async () => {
+      const sts = FREE_JOINTS.map((k) => this.state(k));
+      const missing = sts.filter((st) => !st.online);
+      if (missing.length) return `Free move needs ${missing.map((st) => st.label).join(' and ')}: not connected.`;
+      for (const st of sts) {
+        const fb = await this.bus.feedback(st.id);
+        if (fb === null) return `${st.label} does not answer.`;
+        st.fb = fb;
+      }
+      if (this.stops !== stops) return 'Free move not started, because STOP was pressed.';
+      const free = { strength: 1, flip: {}, ...options, stops, last: null, wall: {}, sent: {} };
+      const cur = freeMoveCurrents(this.states.map((s) => s.angle ?? 0), [0, 0, 0, 0], free);
+      for (const st of sts) {
+        await this._setMode(st, MODE_CURRENT);          // motor off first, as for every mode change
+        const { ma } = cur[st.joint.key];
+        await this.bus.w2(st.id, ADDR_GOAL_CURRENT, encSm(Math.round(ma / MA_PER_UNIT)));
+        if (this.stops !== stops) return 'Free move not started, because STOP was pressed.';
+        st.torque = await this.bus.w1(st.id, ADDR_TORQUE, 1);
+        st.forceMa = ma;
+        free.sent[st.joint.key] = ma;
+      }
+      const base = this.state('J1');
+      if (base.online && base.torque) await this._hold(base, false);
+      this.free = free;
+      free.last = { t: now(), deg: this.states.map((s) => s.angle ?? 0) };
+      return 'Free move is on: the motors carry the arm. Push it anywhere; it stays where you leave it.';
+    });
+  }
+
+  /** Change strength or flip while free move is on (used at the next reading). */
+  setFreeMove(options) {
+    if (this.free) Object.assign(this.free, options);
+  }
+
+  /** Free move off: the shoulder and elbow hold where they are. */
+  stopFreeMove() {
+    const stops = this.stops;
+    return this.lock.run(async () => {
+      if (!this.free) return 'Free move is already off.';
+      this.free = null;
+      return this._holdFreeJoints(stops, 'Free move is off: the shoulder and elbow hold where they are.');
+    });
+  }
+
+  async _holdFreeJoints(stops, msg) {
+    for (const k of FREE_JOINTS) {
+      const st = this.state(k);
+      if (!st.online || !st.torque) continue;
+      await this._setMode(st, MODE_POSITION);
+      await this._hold(st, true, stops);
+    }
+    return msg;
+  }
+
+  /** One free-move update, after every reading (~20 a second). */
+  async _freeMoveStep() {
+    const free = this.free;
+    if (this.stops !== free.stops) { this.free = null; return []; }
+    const sts = FREE_JOINTS.map((k) => this.state(k));
+    const gone = sts.find((st) => !st.online || !st.torque || st.mode !== MODE_CURRENT);
+    if (gone) {
+      this.free = null;
+      const why = !gone.online ? 'lost contact' : !gone.torque ? 'switched its motor off' : 'changed mode';
+      return [await this._holdFreeJoints(free.stops, `Free move ended: ${gone.label} ${why}. The joints still on hold where they are.`)];
+    }
+    const t = now();
+    const deg = this.states.map((s) => s.angle ?? 0);
+    const dt = t - free.last.t;
+    const dps = deg.map((d, i) => (dt > 0.005 ? (d - free.last.deg[i]) / dt : 0));
+    free.last = { t, deg };
+    const cur = freeMoveCurrents(deg, dps, free);
+    const events = [];
+    for (const st of sts) {
+      const key = st.joint.key, c = cur[key];
+      if (c.ma !== free.sent[key]) {
+        await this.bus.w2(st.id, ADDR_GOAL_CURRENT, encSm(Math.round(c.ma / MA_PER_UNIT)));
+        free.sent[key] = st.forceMa = c.ma;
+      }
+      if (c.wall && !free.wall[key]) events.push(`${st.label} is near the end of its safe range: it pushes back.`);
+      free.wall[key] = c.wall;
+    }
+    return events;
   }
 
   // ---- commands ----
@@ -238,6 +399,7 @@ export class Arm {
    */
   async stopAll() {
     this.stops += 1;
+    this.free = null;
     for (const st of this.states) {
       st.speedDps = st.forceMa = 0;
       st.torque = false;
@@ -572,6 +734,7 @@ export class Arm {
 
   // ---- shutdown ----
   shutdown(relax) {
+    this.free = null;
     return this.lock.run(async () => {
       if (!relax) return;
       for (const st of this.states) {
