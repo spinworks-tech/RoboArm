@@ -14,19 +14,27 @@ three.js. Everything runs in the browser; it's published as a static Hugging Fac
     Link lengths and offsets are read from the model.
   - *Numerical:* damped least squares on the tip Jacobian from `mj_jacSite`.
   - Elbow up / down choice, and a message when the target is out of reach or outside the
-    joint limits. Solutions that would put the arm into the table, or make two parts collide,
-    are rejected.
-- **Collision check:** the arm's collision shapes (boxes drawn in Blender, see
-  [`software/simulation/mujoco`](../simulation/mujoco)) are tested after every pose. A warning
-  shows how far a pose goes into the table and which parts hit each other (for example the
-  forearm and the base). *Show collision shapes* draws them.
-- **Reachable area** of the tip in the arm's current plane, keeping only the poses without a
-  collision. It is worked out again for each J1 angle, once J1 stops moving, because the
-  square base isn't the same in every direction.
+    joint limits.
+- **Collisions (inverse kinematics tab only):**
+  - *Collision shapes:* the hand-made boxes drawn by the designer in Blender, or the part
+    outlines (the convex hull of each part, worked out by MuJoCo). See
+    [`software/simulation/mujoco`](../simulation/mujoco#collisions).
+  - Two switches: *Stop the arm going into the table* and *Stop the parts hitting each other*.
+  - A pose that would collide is refused and drawn as a see-through arm, with the parts
+    that touch the table in orange and the parts that touch another part in red. The arm
+    itself is coloured the same way, for example when a motor-simulated move hits something
+    on the way, and a warning says how deep it goes into the table and which parts collide.
+  - *Show collision shapes* draws the active set.
+  - On the forward kinematics tab collisions are off: the sliders can put the arm anywhere,
+    with no warning or colours, and the motor simulation passes through the table.
+- **Reachable area** of the tip in the arm's current plane. On the inverse kinematics tab it
+  keeps only the poses the collision switches allow. It is worked out again for each J1 angle,
+  once J1 stops moving, because the square base isn't the same in every direction.
 - **Servo positions:** each joint angle converted to an HD1910 position (0–4095),
   assuming 2048 is the model's zero. Calibrate offsets and directions on the real arm before
   sending these to the servos.
-- **Preset poses** and a **shareable link** to the current pose (`#q=J1,J2,J3,J4` in degrees).
+- **Preset poses** and a **shareable link** to the current pose (`#q=J1,J2,J3,J4` in degrees),
+  with the collision choices (`&shapes=manual|outlines&table=1&self=1`) and the tab (`&tab=ik`).
 
 The joints are posed directly and MuJoCo only computes the kinematics (`mj_forward`), so
 the arm doesn't fall under gravity. The fingers follow J4 through the rack-and-pinion ratio.

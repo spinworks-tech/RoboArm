@@ -54,7 +54,12 @@ Masses come from the CAD, assuming solid PLA (1240 kg/m³), steel screws and 21 
 
 ### Collisions
 
-The arm collides with the floor and with itself. The meshes are only for display: each part has one or two boxes that cover it, drawn in Blender and exported with the rest of the CAD.
+The arm collides with the floor and with itself. The meshes you see aren't used for contact. There are two sets of collision shapes, and you choose which one is used:
+
+- **Hand-made boxes** (`manuali`, the default): one or two boxes per part, drawn by hand in Blender by the designer and exported with the rest of the CAD. Geom group 3.
+- **Part outlines** (`contorni`): the convex hull of each part's mesh, worked out by MuJoCo when it loads the model, like shrink-wrapping the part. Hollow and L-shaped parts get "filled in". Geom group 4. Nothing to draw or export: the generator adds one outline per mesh, so they follow the CAD automatically.
+
+The hand-made boxes:
 
 | Body | Collision shapes |
 |---|---|
@@ -73,7 +78,36 @@ Which pairs are checked:
 - `<contact>` also excludes the shoulder against the base, since it turns on top of the J1 servo, and the two fingers against each other, since the J4 end stop already limits them.
 - What is left: the base against the upper arm, forearm and fingers; the shoulder against the forearm and fingers; the upper arm against the fingers. Within the joint limits, the forearm and gripper hit the base and the shoulder when the arm is folded down (J2 near -120° with J3 past about 120°).
 
-The boxes always contain the real parts. For the floor, over every pose in the joint limits (2.5° steps, gripper open, centred and closed), no pose puts a part into the floor while its boxes stay above it, and the boxes reach at most 7.4 mm lower than the real parts. To see them in the MuJoCo viewer, turn on geom group 3 (key `3`).
+The boxes always contain the real parts. For the floor, over every pose in the joint limits (2.5° steps, gripper open, centred and closed), no pose puts a part into the floor while its boxes stay above it, and the boxes reach at most 7.4 mm lower than the real parts.
+
+The outlines cover every part with a mesh except the pinion and its washer (body `pignone`), which sit inside the gripper frame and mesh with the racks, as with the boxes. Each outline uses its own copy of the mesh (`<name>_contorno`), so the viewer can draw the hull without changing how the part looks. They start switched off (`contype="4"`, which matches no `conaffinity`, but is enough for MuJoCo to build the hull).
+
+#### Choosing the shapes and what collides
+
+Both scripts take the same options:
+
+```
+python loop_forze.py --forme contorni                  # use the part outlines
+python loop_forze.py --senza-tavolo                    # the arm passes through the table
+python braccio_hd1910_light.py --viewer --senza-autocollisioni   # parts pass through each other
+```
+
+In the viewer, **7** switches between the two sets, **8** turns the table on and off, and **9** turns collisions between parts on and off. The current choice is shown at the top left. Parts touching the table turn **orange**, parts touching another part turn **red**, and contact points are drawn. Only the active set is shown (group 3 or 4).
+
+Switching never reloads the model: `Collisioni` in `braccio_hd1910_light.py` only changes `contype` / `conaffinity`. The floor keeps `contype="1" conaffinity="0"`. The active set gets `contype="2"` and `conaffinity` 1 (table) + 2 (other parts), and the other set gets 0 / 0. The browser playground does the same.
+
+#### How the two sets compare
+
+Over 23,280 poses (J1 at 0° and 45°, J2 and J3 in 2.5° steps over their limits, gripper centred):
+
+| | Hand-made boxes | Part outlines |
+|---|---|---|
+| Shapes | 11 | 16 |
+| Poses into the table | 5,892 | 5,766 |
+| Poses with parts hitting each other | 1,332 | 1,270 |
+| Time per pose (`mj_kinematics` + `mj_collision`) | ≈ 70 µs | ≈ 70 µs |
+
+The outlines refuse 126 poses fewer, all near the edge, and never refuse a pose the boxes allow: the boxes are slightly bigger than the outlines.
 
 ### Updating the model from the CAD
 
@@ -99,6 +133,8 @@ The Feetech HD1910 values are starting values from the datasheet, not measuremen
 | Position control: Kp / Kd | 30 V/rad / 0.5 V·s/rad |
 
 ## Changelog
+
+**8 December 2026 (2)**: a second set of collision shapes, the part outlines, and options to choose the set and to switch off the table or collisions between parts, with orange / red colours for contacts in the viewer (issue #8). See [Collisions](#collisions).
 
 **8 December 2026**: collisions with the floor and between parts (issue #6). Eleven boxes drawn in `HD1910_light.blend` as `*_collision` objects are exported to `modello_light.json` and added to the XML; see [Collisions](#collisions). The Blender export script is now in the repo (`esporta_da_blender.py`). The three M2 screws still count in the masses and inertias, but their meshes (`spalla__vite_M2x6`, `avambraccio__vite_M2x6_output_J4_001` and `pignone__vite_M2x6_output_J4`, 1.8 MB each) are no longer exported or drawn. The script triangulates with Blender's own triangulation, which changes the left finger slide (`Trapezio.002`, a non-manifold boolean result) from 1.43 to 1.45 g; every other exported part is unchanged.
 

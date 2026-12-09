@@ -61,7 +61,8 @@ def main() -> None:
 
     meshdir = re.search(r'meshdir="([^"]*)"', xml)
     meshdir = meshdir.group(1) if meshdir else ""
-    meshes = re.findall(r'<mesh\b[^>]*\bfile="([^"]+)"', xml)
+    # each STL once: the collision outlines load the same files as the visible parts
+    meshes = sorted(set(re.findall(r'<mesh\b[^>]*\bfile="([^"]+)"', xml)))
     (DIST / "model" / meshdir).mkdir(parents=True, exist_ok=True)
     for f in meshes:
         shutil.copyfile(MODEL_DIR / meshdir / f, DIST / "model" / meshdir / f)

@@ -19,7 +19,16 @@ const TCP_SITE = 'tcp';
 const PAYLOAD_BODY = 'carico';
 const DEG = Math.PI / 180;
 const TICKS_PER_RAD = 4096 / (2 * Math.PI); // HD1910: 4096 steps per turn
-const COLLISION_GROUP = 3; // collision shapes drawn in Blender (*_collision), see esporta_da_blender.py
+// Collision shape sets, each in its own geom group of the model (see braccio_hd1910_light.py):
+//   manual    boxes drawn by hand in Blender (*_collision objects)
+//   outlines  the convex hull of every part's mesh, computed by MuJoCo
+const SHAPE_SETS = { manual: 3, outlines: 4 };
+// What the collision switches apply to. Collisions only count on the inverse kinematics tab:
+// on the forward kinematics tab they are all off (no checks, no colours, and the motor
+// simulation passes through the table).
+const coll = { set: 'manual', table: true, self: true };
+const TABLE_HIT = 0xf08c1a; // orange: touching the table
+const PART_HIT = 0xd81b1b;  // red: touching another part
 
 // Feetech HD1910 motor model: the same starting values as HD1910 in
 // software/simulation/mujoco/braccio_hd1910_light.py (not measured yet).
@@ -43,7 +52,7 @@ let tcpSite = -1;
 let payloadBody = -1;
 let geo = null; // arm geometry for the closed-form solver
 let jacp, jacr;
-let collisionGeoms = []; // geom ids of the moving links' collision shapes (floor check)
+const shapeGeoms = { manual: [], outlines: [] }; // geom ids of each collision shape set
 const BODY_LABELS = { world: 'base', spalla: 'shoulder', braccio: 'upper arm', avambraccio: 'forearm', pignone: 'gripper', dito_dx: 'gripper', dito_sx: 'gripper' };
 let timestep = 0.001;
 
@@ -55,7 +64,8 @@ async function loadModel() {
   const xmlText = await fetchText(MODEL_BASE + MODEL_FILE);
   const doc = new DOMParser().parseFromString(xmlText, 'application/xml');
   const meshdir = doc.querySelector('compiler')?.getAttribute('meshdir') || '';
-  const files = [...doc.querySelectorAll('asset > mesh')].map((m) => m.getAttribute('file')).filter(Boolean);
+  // each file once: the collision outlines load the same STL files as the visible parts
+  const files = [...new Set([...doc.querySelectorAll('asset > mesh')].map((m) => m.getAttribute('file')).filter(Boolean))];
 
   const buffers = await Promise.all(files.map(async (f) => {
     const url = MODEL_BASE + (meshdir ? meshdir + '/' : '') + f;
@@ -91,7 +101,9 @@ async function loadModel() {
 
   geo = armGeometry();
   for (let g = 0; g < model.ngeom; g++) {
-    if (model.geom_group[g] === COLLISION_GROUP && model.geom_bodyid[g] !== 0) collisionGeoms.push(g);
+    for (const [set, group] of Object.entries(SHAPE_SETS)) {
+      if (model.geom_group[g] === group) shapeGeoms[set].push(g);
+    }
   }
   jacp = new mujoco.DoubleBuffer(3 * model.nv);
   jacr = new mujoco.DoubleBuffer(3 * model.nv);
@@ -152,53 +164,64 @@ function tcpPos(d) {
   return [p[3 * tcpSite], p[3 * tcpSite + 1], p[3 * tcpSite + 2]];
 }
 
-// ---------------------------------------------------------------- table check
-// Height (m) of the lowest point of the arm's collision shapes, from the geom
-// poses of the last mj_forward / mj_kinematics on d. Below 0 the arm is in the table.
-function lowestPoint(d) {
-  const xp = d.geom_xpos, xm = d.geom_xmat, size = model.geom_size, type = model.geom_type;
-  const SPHERE = 2, CAPSULE = 3, CYLINDER = 5, BOX = 6;
-  let low = Infinity;
-  for (const g of collisionGeoms) {
-    const z = xp[3 * g + 2];
-    const r0 = Math.abs(xm[9 * g + 6]), r1 = Math.abs(xm[9 * g + 7]), r2 = Math.abs(xm[9 * g + 8]);
-    const s0 = size[3 * g], s1 = size[3 * g + 1], s2 = size[3 * g + 2];
-    let h;
-    if (type[g] === BOX) h = r0 * s0 + r1 * s1 + r2 * s2;
-    else if (type[g] === SPHERE) h = s0;
-    else if (type[g] === CAPSULE) h = r2 * s1 + s0;
-    else if (type[g] === CYLINDER) h = r2 * s1 + s0 * Math.sqrt(Math.max(0, 1 - r2 * r2));
-    else continue;
-    low = Math.min(low, z - h);
-  }
-  return low;
-}
-
-// Pairs of parts whose collision shapes overlap, from the contacts of the last
-// mj_forward on d. Contacts with the floor are left out: lowestPoint covers them.
+// ---------------------------------------------------------------- collisions
+// Choosing a shape set or flipping a switch only changes contype / conaffinity, so the
+// model is never reloaded. The floor has contype 1, conaffinity 0. The active set has
+// contype 2 and conaffinity 1 (table) | 2 (other parts); the other sets 0 / 0. Two geoms
+// touch when (contype1 & conaffinity2) or (contype2 & conaffinity1) is not zero.
 // MuJoCo already skips each link against its parent, and the model excludes the
 // shoulder against the base and the two fingers against each other.
+const collisionsOn = () => mode === 'ik';
+
+function applyCollisions() {
+  const on = collisionsOn();
+  const ca = (coll.table ? 1 : 0) | (coll.self ? 2 : 0);
+  for (const [set, geoms] of Object.entries(shapeGeoms)) {
+    const active = on && set === coll.set;
+    for (const g of geoms) {
+      model.geom_contype[g] = active ? 2 : 0;
+      model.geom_conaffinity[g] = active ? ca : 0;
+    }
+  }
+  updateShapeVisibility();
+  workspaceCache.clear();
+}
+
+// What the last mj_forward / mj_step on d found: how deep the arm is in the table (m),
+// the pairs of parts that touch, and for each body whether it touches the table or a part.
 const PLANE = 0;
-function selfContacts(d) {
+function collisionReport(d) {
+  const rep = { depth: 0, pairs: [], bodies: new Map() };
   const pairs = new Set();
   const contacts = d.contact;
+  const BODY = mujoco.mjtObj.mjOBJ_BODY.value;
+  const label = (g) => BODY_LABELS[mujoco.mj_id2name(model, BODY, model.geom_bodyid[g])] || 'arm';
   for (let i = 0; i < d.ncon; i++) {
     const c = contacts.get(i);
-    const g1 = c.geom1, g2 = c.geom2;
+    const g1 = c.geom1, g2 = c.geom2, dist = c.dist;
     c.delete?.();
-    if (model.geom_type[g1] === PLANE || model.geom_type[g2] === PLANE) continue;
-    const name = (g) => BODY_LABELS[mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_BODY.value, model.geom_bodyid[g])] || 'arm';
-    pairs.add([name(g1), name(g2)].sort().join(' and '));
+    if (dist >= 0) continue;
+    const plane = model.geom_type[g1] === PLANE || model.geom_type[g2] === PLANE;
+    for (const g of [g1, g2]) {
+      if (model.geom_type[g] === PLANE) continue;
+      const b = model.geom_bodyid[g];
+      if (!plane || !rep.bodies.has(b)) rep.bodies.set(b, plane ? 'table' : 'part');
+    }
+    if (plane) rep.depth = Math.max(rep.depth, -dist);
+    else pairs.add([label(g1), label(g2)].sort().join(' and '));
   }
-  return [...pairs];
+  rep.pairs = [...pairs];
+  return rep;
 }
 
 // Why pose q is not allowed ('' if it is): into the table, or parts hitting each other.
+// Leaves the pose in dataK, so the caller can draw it.
 function poseProblem(q) {
   setPose(dataK, q);
-  if (lowestPoint(dataK) < 0) return 'the arm would hit the table';
-  const hit = selfContacts(dataK);
-  return hit.length ? `the ${hit[0]} would collide` : '';
+  if (!collisionsOn()) return '';
+  const rep = collisionReport(dataK);
+  if (rep.depth > 0) return 'the arm would go into the table';
+  return rep.pairs.length ? `the ${rep.pairs[0]} would collide` : '';
 }
 
 function tipOf(q) {
@@ -451,7 +474,9 @@ function solve3(A, b) {
 
 let renderer, scene, camera, orbit, gizmo, target, tcpMarker, workspace;
 const geomObjects = [];
-const collisionMeshes = [];
+const collisionMeshes = []; // [set, geom id, three.js mesh] for every collision shape
+const ghostObjects = [];    // [geom id, mesh]: see-through copy of the arm for a refused pose
+const shapeIds = new Set(); // geom ids of all collision shapes
 
 function initScene() {
   const host = $('viewport');
@@ -522,22 +547,42 @@ function setGizmoVisible(v) {
   target.visible = v;
 }
 
+// Triangles of a mesh, or of its convex hull when the model has one (the outlines):
+// MuJoCo's mesh_graph is [nvert, nface, edgeadr(nvert), globalid(nvert),
+// edge_localid(nvert + 3 nface), face_globalid(3 nface)], with face_globalid indexing the mesh's vertices.
+function meshGeometry(g, hull) {
+  const m = model.geom_dataid[g];
+  const va = model.mesh_vertadr[m], vn = model.mesh_vertnum[m];
+  const verts = new Float32Array(model.mesh_vert.slice(3 * va, 3 * (va + vn)));
+  let faces;
+  const ga = model.mesh_graphadr[m];
+  if (hull && ga >= 0) {
+    const graph = model.mesh_graph;
+    const nv = graph[ga], nf = graph[ga + 1];
+    const f0 = ga + 2 + 3 * nv + 3 * nf;
+    faces = new Uint32Array(graph.slice(f0, f0 + 3 * nf));
+  } else {
+    const fa = model.mesh_faceadr[m], fn = model.mesh_facenum[m];
+    faces = new Uint32Array(model.mesh_face.slice(3 * fa, 3 * (fa + fn)));
+  }
+  let geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(verts, 3));
+  geometry.setIndex(new THREE.BufferAttribute(faces, 1));
+  geometry = geometry.toNonIndexed();
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
 function buildGeoms() {
   const MESH = 7, BOX = 6, SPHERE = 2;
   const type = model.geom_type, rgba = model.geom_rgba, size = model.geom_size;
+  const setOf = (g) => Object.keys(SHAPE_SETS).find((k) => SHAPE_SETS[k] === model.geom_group[g]);
+  const ghostMaterial = new THREE.MeshStandardMaterial({ color: 0x9aa3ad, transparent: true, opacity: 0.28, depthWrite: false });
   for (let g = 0; g < model.ngeom; g++) {
+    const set = setOf(g);
     let geometry = null;
     if (type[g] === MESH) {
-      const m = model.geom_dataid[g];
-      const va = model.mesh_vertadr[m], vn = model.mesh_vertnum[m];
-      const fa = model.mesh_faceadr[m], fn = model.mesh_facenum[m];
-      const verts = new Float32Array(model.mesh_vert.slice(3 * va, 3 * (va + vn)));
-      const faces = new Uint32Array(model.mesh_face.slice(3 * fa, 3 * (fa + fn)));
-      geometry = new THREE.BufferGeometry();
-      geometry.setAttribute('position', new THREE.BufferAttribute(verts, 3));
-      geometry.setIndex(new THREE.BufferAttribute(faces, 1));
-      geometry = geometry.toNonIndexed();
-      geometry.computeVertexNormals();
+      geometry = meshGeometry(g, Boolean(set));
     } else if (type[g] === BOX) {
       geometry = new THREE.BoxGeometry(2 * size[3 * g], 2 * size[3 * g + 1], 2 * size[3 * g + 2]);
     } else if (type[g] === SPHERE) {
@@ -545,43 +590,84 @@ function buildGeoms() {
     } else {
       continue; // the floor plane is drawn by three.js
     }
-    const isCollision = model.geom_group[g] === COLLISION_GROUP;
     const [r, gr, b, a] = [rgba[4 * g], rgba[4 * g + 1], rgba[4 * g + 2], rgba[4 * g + 3]];
     const material = new THREE.MeshStandardMaterial({
       color: new THREE.Color(r, gr, b), roughness: 0.55, metalness: r < 0.3 ? 0.2 : 0.0,
       transparent: a < 1, opacity: a,
     });
+    material.userData.color = material.color.clone();
     const mesh = new THREE.Mesh(geometry, material);
-    mesh.castShadow = a >= 1 && !isCollision;
-    mesh.receiveShadow = !isCollision;
+    mesh.castShadow = a >= 1 && !set;
+    mesh.receiveShadow = !set;
     mesh.matrixAutoUpdate = false;
-    if (isCollision) {
+    if (set) {
       material.depthWrite = false;
       mesh.visible = false;
-      collisionMeshes.push(mesh);
+      collisionMeshes.push([set, g, mesh]);
+      shapeIds.add(g);
+    } else if (type[g] === MESH) {
+      const ghost = new THREE.Mesh(geometry, ghostMaterial.clone());
+      ghost.matrixAutoUpdate = false;
+      ghost.visible = false;
+      scene.add(ghost);
+      ghostObjects.push([g, ghost]);
     }
     scene.add(mesh);
     geomObjects.push([g, mesh]);
   }
 }
 
-function syncGeoms() {
-  const xp = data.geom_xpos, xm = data.geom_xmat;
+function updateShapeVisibility() {
+  const show = collisionsOn() && $('show-collision').checked;
+  for (const [set, , mesh] of collisionMeshes) mesh.visible = show && set === coll.set;
+}
+
+const setMatrix = (mesh, d, g) => {
+  const xp = d.geom_xpos, xm = d.geom_xmat, m = 9 * g, p = 3 * g;
+  mesh.matrix.set(
+    xm[m], xm[m + 1], xm[m + 2], xp[p],
+    xm[m + 3], xm[m + 4], xm[m + 5], xp[p + 1],
+    xm[m + 6], xm[m + 7], xm[m + 8], xp[p + 2],
+    0, 0, 0, 1,
+  );
+};
+
+// Orange for the parts touching the table, red for the parts touching another part:
+// the collision shapes and the visible parts of the same body.
+function colourByContact(rep) {
   for (const [g, mesh] of geomObjects) {
-    const m = 9 * g, p = 3 * g;
-    mesh.matrix.set(
-      xm[m], xm[m + 1], xm[m + 2], xp[p],
-      xm[m + 3], xm[m + 4], xm[m + 5], xp[p + 1],
-      xm[m + 6], xm[m + 7], xm[m + 8], xp[p + 2],
-      0, 0, 0, 1,
-    );
+    const hit = rep.bodies.get(model.geom_bodyid[g]);
+    const mat = mesh.material;
+    const base = mat.userData.color;
+    if (!hit) { mat.color.copy(base); continue; }
+    const col = new THREE.Color(hit === 'table' ? TABLE_HIT : PART_HIT);
+    // shapes take the colour, parts mostly: enough of their own colour left to tell them apart
+    if (shapeIds.has(g)) mat.color.copy(col);
+    else mat.color.lerpColors(base, col, 0.75);
   }
+}
+
+// The refused pose, left in dataK by poseProblem(), as a see-through arm with the
+// colliding parts coloured. null hides it.
+function showGhost(rep) {
+  for (const [g, ghost] of ghostObjects) {
+    ghost.visible = Boolean(rep);
+    if (!rep) continue;
+    setMatrix(ghost, dataK, g);
+    const hit = rep.bodies.get(model.geom_bodyid[g]);
+    ghost.material.color.set(hit ? (hit === 'table' ? TABLE_HIT : PART_HIT) : 0x9aa3ad);
+    ghost.material.opacity = hit ? 0.55 : 0.28;
+  }
+}
+
+function syncGeoms() {
+  for (const [g, mesh] of geomObjects) setMatrix(mesh, data, g);
   const t = tcpPos(data);
   tcpMarker.position.set(t[0], t[1], t[2]);
 }
 
-// Reachable area of the tip in the arm's current plane, keeping only the poses
-// where no collision shape touches the table or another part. The base is square,
+// Reachable area of the tip in the arm's current plane. On the inverse kinematics
+// tab it keeps only the poses the collision switches allow. The base is square,
 // so the allowed (J2, J3) pairs depend on J1: they are worked out once J1 has
 // stopped moving for a moment, and cached per degree of J1.
 let workspaceJ1 = null;
@@ -724,7 +810,24 @@ function buildUI() {
     commandPose(q, 0.5);
   });
   $('show-workspace').addEventListener('change', (e) => { workspace.visible = e.target.checked; });
-  $('show-collision').addEventListener('change', (e) => { for (const m of collisionMeshes) m.visible = e.target.checked; });
+  $('show-collision').addEventListener('change', updateShapeVisibility);
+  // collision switches (inverse kinematics tab only)
+  if (!shapeGeoms.outlines.length) $('coll-set').querySelector('[value=outlines]').disabled = true;
+  $('coll-set').value = coll.set;
+  $('coll-table').checked = coll.table;
+  $('coll-self').checked = coll.self;
+  const onSwitch = () => {
+    coll.set = $('coll-set').value;
+    coll.table = $('coll-table').checked;
+    coll.self = $('coll-self').checked;
+    applyCollisions();
+    setPose(data, readPose(data));
+    showGhost(null);
+    setIkStatus('', true);
+    updateReadouts();
+    updateWorkspace(true);
+  };
+  for (const id of ['coll-set', 'coll-table', 'coll-self']) $(id).addEventListener('change', onSwitch);
 
   // Power controls
   $('phys').addEventListener('change', (e) => setPhysics(e.target.checked));
@@ -761,7 +864,8 @@ function buildUI() {
   }
 
   $('share').addEventListener('click', async () => {
-    const url = location.href.split('#')[0] + '#q=' + command.map((v) => (v / DEG).toFixed(1)).join(',');
+    const url = location.href.split('#')[0] + '#q=' + command.map((v) => (v / DEG).toFixed(1)).join(',') +
+      `&shapes=${coll.set}&table=${coll.table ? 1 : 0}&self=${coll.self ? 1 : 0}` + (mode === 'ik' ? '&tab=ik' : '');
     history.replaceState(null, '', url);
     try { await navigator.clipboard.writeText(url); $('share').textContent = 'Link copied'; }
     catch { $('share').textContent = 'Link in the address bar'; }
@@ -798,6 +902,11 @@ function setMode(m) {
   $('fk-section').hidden = m !== 'fk';
   $('ik-section').hidden = m !== 'ik';
   setGizmoVisible(m === 'ik');
+  applyCollisions(); // collisions only count on the inverse kinematics tab
+  setPose(data, readPose(data));
+  showGhost(null);
+  updateReadouts();
+  updateWorkspace(true);
   if (m === 'ik') {
     placeTargetAtTip();
     const j = joint[GRIPPER_JOINT];
@@ -834,9 +943,11 @@ function onTargetMoved() {
   const res = $('solver').value === 'dls' ? solveDLS(t, elbowUp, gripper) : solveAnalytic(t, elbowUp);
   const problem = res.q ? poseProblem([res.q[0], res.q[1], res.q[2], gripper]) : '';
   if (problem) {
-    setIkStatus(`Rejected: ${problem} in that pose`, false);
+    setIkStatus(`Refused: ${problem} in that pose (shown see-through)`, false);
+    showGhost(collisionReport(dataK));
     return;
   }
+  showGhost(null);
   if (res.q) commandPose([res.q[0], res.q[1], res.q[2], gripper], 0.4);
   if (res.ok) {
     const e = Math.hypot(...tipOf(command).map((v, i) => v - t[i])) * 1000;
@@ -863,11 +974,12 @@ function updateReadouts() {
   $('px').textContent = `${(p[0] * 1000).toFixed(1)} mm`;
   $('py').textContent = `${(p[1] * 1000).toFixed(1)} mm`;
   $('pz').textContent = `${(p[2] * 1000).toFixed(1)} mm`;
-  const low = lowestPoint(data);
-  const hit = selfContacts(data);
+  // collisions of the arm as shown (in motor mode a move can hit something on the way)
+  const rep = collisionReport(data);
+  colourByContact(rep);
   const warn = [];
-  if (low < 0) warn.push(`The arm is ${(-low * 1000).toFixed(1)} mm into the table`);
-  if (hit.length) warn.push(`The ${hit.join(', the ')} collide`);
+  if (rep.depth > 0) warn.push(`The arm is ${(rep.depth * 1000).toFixed(1)} mm into the table`);
+  if (rep.pairs.length) warn.push(`The ${rep.pairs.join(', the ')} collide`);
   $('table-warn').hidden = warn.length === 0;
   $('table-warn').textContent = warn.join('. ');
 
@@ -893,6 +1005,15 @@ function updateReadouts() {
 function showMoveStats() {
   const s = phys.last;
   $('move-stats').innerHTML = `Last move (${s.duration.toFixed(1)} s): peak <b>${s.peakI.toFixed(2)} A</b>, energy ${s.energy.toFixed(2)} J`;
+}
+
+// Collision settings from the share link: #...&shapes=outlines&table=1&self=0
+function collisionsFromHash() {
+  const h = new URLSearchParams(location.hash.slice(1));
+  if (h.has('shapes') && h.get('shapes') in SHAPE_SETS && shapeGeoms[h.get('shapes')].length) coll.set = h.get('shapes');
+  if (h.has('table')) coll.table = h.get('table') !== '0';
+  if (h.has('self')) coll.self = h.get('self') !== '0';
+  return h.get('tab') === 'ik';
 }
 
 function poseFromHash() {
@@ -923,8 +1044,11 @@ try {
   initScene();
   await loadModel();
   buildGeoms();
+  const ikTab = collisionsFromHash();
   buildUI();
+  applyCollisions();
   commandPose(poseFromHash() || [0, -30 * DEG, 90 * DEG, 0]);
+  if (ikTab) setMode('ik');
   updateWorkspace(true);
   status(`MuJoCo ${MUJOCO_VERSION} (WebAssembly) · model ${MODEL_FILE}`);
   requestAnimationFrame(animate);

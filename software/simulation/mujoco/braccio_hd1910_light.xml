@@ -11,28 +11,50 @@
     <default class="collisione">
       <geom contype="2" conaffinity="3" condim="3" group="3" rgba="0.15 0.55 0.85 0.35"/>
     </default>
+    <!-- contorni (involucri convessi delle mesh), spenti: contype 4 non corrisponde a nessun
+         conaffinity, ma basta perche' MuJoCo calcoli l'involucro. Si accendono con
+         imposta_collisioni() (Python) o dal menu del playground -->
+    <default class="contorno">
+      <geom contype="4" conaffinity="0" condim="3" group="4" rgba="0.15 0.55 0.85 0.35"/>
+    </default>
   </default>
   <asset>
     <texture name="griglia" type="2d" builtin="checker" rgb1="0.92 0.92 0.92" rgb2="0.85 0.85 0.85" width="300" height="300"/>
     <material name="piano" texture="griglia" texrepeat="8 8"/>
     <mesh name="base__J1_base" file="base__J1_base.stl"/>
+    <mesh name="base__J1_base_contorno" file="base__J1_base.stl"/>
     <mesh name="base__J1_HD1910_motore" file="base__J1_HD1910_motore.stl"/>
+    <mesh name="base__J1_HD1910_motore_contorno" file="base__J1_HD1910_motore.stl"/>
     <mesh name="spalla__J2_base" file="spalla__J2_base.stl"/>
+    <mesh name="spalla__J2_base_contorno" file="spalla__J2_base.stl"/>
     <mesh name="spalla__J2_HD1910_motore" file="spalla__J2_HD1910_motore.stl"/>
+    <mesh name="spalla__J2_HD1910_motore_contorno" file="spalla__J2_HD1910_motore.stl"/>
     <mesh name="braccio__link_L2_001" file="braccio__link_L2_001.stl"/>
+    <mesh name="braccio__link_L2_001_contorno" file="braccio__link_L2_001.stl"/>
     <mesh name="braccio__J3_HD1910_motore" file="braccio__J3_HD1910_motore.stl"/>
+    <mesh name="braccio__J3_HD1910_motore_contorno" file="braccio__J3_HD1910_motore.stl"/>
     <mesh name="avambraccio__link_L2_002" file="avambraccio__link_L2_002.stl"/>
+    <mesh name="avambraccio__link_L2_002_contorno" file="avambraccio__link_L2_002.stl"/>
     <mesh name="avambraccio__placca_j3" file="avambraccio__placca_j3.stl"/>
+    <mesh name="avambraccio__placca_j3_contorno" file="avambraccio__placca_j3.stl"/>
     <mesh name="avambraccio__J4_HD1910_motore" file="avambraccio__J4_HD1910_motore.stl"/>
+    <mesh name="avambraccio__J4_HD1910_motore_contorno" file="avambraccio__J4_HD1910_motore.stl"/>
     <mesh name="avambraccio__main_frame_Right" file="avambraccio__main_frame_Right.stl"/>
+    <mesh name="avambraccio__main_frame_Right_contorno" file="avambraccio__main_frame_Right.stl"/>
     <mesh name="pignone__Main_gear" file="pignone__Main_gear.stl"/>
     <mesh name="pignone__rondella_M2_output_J4" file="pignone__rondella_M2_output_J4.stl"/>
     <mesh name="dito_dx__Trapezio_001" file="dito_dx__Trapezio_001.stl"/>
+    <mesh name="dito_dx__Trapezio_001_contorno" file="dito_dx__Trapezio_001.stl"/>
     <mesh name="dito_dx__Rack_Gear_001" file="dito_dx__Rack_Gear_001.stl"/>
+    <mesh name="dito_dx__Rack_Gear_001_contorno" file="dito_dx__Rack_Gear_001.stl"/>
     <mesh name="dito_dx__gripper" file="dito_dx__gripper.stl"/>
+    <mesh name="dito_dx__gripper_contorno" file="dito_dx__gripper.stl"/>
     <mesh name="dito_sx__Trapezio_002" file="dito_sx__Trapezio_002.stl"/>
+    <mesh name="dito_sx__Trapezio_002_contorno" file="dito_sx__Trapezio_002.stl"/>
     <mesh name="dito_sx__Rack_Gear_002" file="dito_sx__Rack_Gear_002.stl"/>
+    <mesh name="dito_sx__Rack_Gear_002_contorno" file="dito_sx__Rack_Gear_002.stl"/>
     <mesh name="dito_sx__gripper_001" file="dito_sx__gripper_001.stl"/>
+    <mesh name="dito_sx__gripper_001_contorno" file="dito_sx__gripper_001.stl"/>
   </asset>
   <worldbody>
     <light pos="0.3 -0.6 1.0" dir="-0.3 0.6 -1"/>
@@ -41,12 +63,16 @@
 <geom type="mesh" mesh="base__J1_HD1910_motore" rgba="0.20 0.20 0.22 1"/>
 <geom name="base_piastra_collision" class="collisione" type="box" pos="0 0.005 0.0032" quat="1 0 0 0" size="0.045 0.045 0.00325"/>
 <geom name="base_servo_J1_collision" class="collisione" type="box" pos="0 0.0075 0.01795" quat="1 0 0 0" size="0.01 0.017 0.0145"/>
+<geom name="base__J1_base_contorno" class="contorno" type="mesh" mesh="base__J1_base_contorno"/>
+<geom name="base__J1_HD1910_motore_contorno" class="contorno" type="mesh" mesh="base__J1_HD1910_motore_contorno"/>
     <body name="spalla" pos="-4.92725e-17 2.26494e-10 0.031">
       <inertial pos="-1.7e-05 0.007495 0.018986" mass="0.034158" fullinertia="8.22063e-06 6.28905e-06 4.98836e-06 -1.22934e-08 -3.37477e-08 8.74102e-07"/>
       <joint name="J1" type="hinge" axis="0 0 1" range="-3.14 3.14" armature="0.002" damping="0.005" frictionloss="0.02"/>
       <geom type="mesh" mesh="spalla__J2_base" rgba="0.80 0.55 0.25 1"/>
 <geom type="mesh" mesh="spalla__J2_HD1910_motore" rgba="0.20 0.20 0.22 1"/>
 <geom name="spalla_staffa_collision" class="collisione" type="box" pos="0 0.009 0.021" quat="1 0 0 0" size="0.0135 0.021 0.021"/>
+<geom name="spalla__J2_base_contorno" class="contorno" type="mesh" mesh="spalla__J2_base_contorno"/>
+<geom name="spalla__J2_HD1910_motore_contorno" class="contorno" type="mesh" mesh="spalla__J2_HD1910_motore_contorno"/>
       <body name="braccio" pos="4.92725e-17 -0.012 0.03">
         <inertial pos="9.9e-05 0.007088 0.083273" mass="0.031768" fullinertia="3.23e-05 3.08077e-05 3.5887e-06 6.37245e-09 -3.66354e-08 -4.06216e-06"/>
         <joint name="J2" type="hinge" axis="0 -1 0" range="-2.1 2.1" armature="0.002" damping="0.005" frictionloss="0.02"/>
@@ -54,6 +80,8 @@
 <geom type="mesh" mesh="braccio__J3_HD1910_motore" rgba="0.20 0.20 0.22 1"/>
 <geom name="braccio_link_collision" class="collisione" type="box" pos="0 -0.00155 0.05225" quat="1 0 0 0" size="0.012 0.00325 0.06325"/>
 <geom name="braccio_servo_J3_collision" class="collisione" type="box" pos="0 0.0118 0.0965" quat="1 0 0 0" size="0.01 0.0145 0.017"/>
+<geom name="braccio__link_L2_001_contorno" class="contorno" type="mesh" mesh="braccio__link_L2_001_contorno"/>
+<geom name="braccio__J3_HD1910_motore_contorno" class="contorno" type="mesh" mesh="braccio__J3_HD1910_motore_contorno"/>
         <body name="avambraccio" pos="1.11461e-05 0.0263 0.104">
           <inertial pos="0.005718 0.002305 0.076815" mass="0.03537" fullinertia="2.68209e-05 2.89422e-05 4.48528e-06 -3.50642e-08 -2.18855e-06 -8.01737e-09"/>
           <joint name="J3" type="hinge" axis="0 1 0" range="-2.6 2.6" armature="0.002" damping="0.005" frictionloss="0.02"/>
@@ -63,6 +91,10 @@
 <geom type="mesh" mesh="avambraccio__main_frame_Right" rgba="0.80 0.55 0.25 1"/>
 <geom name="avambraccio_link_collision" class="collisione" type="box" pos="0.0002 0.00155 0.0304" quat="1 0 -0 0" size="0.0112 0.00325 0.0414"/>
 <geom name="avambraccio_testa_collision" class="collisione" type="box" pos="0.0075 0.0024 0.093161" quat="1 0 -0 0" size="0.019 0.012 0.021339"/>
+<geom name="avambraccio__link_L2_002_contorno" class="contorno" type="mesh" mesh="avambraccio__link_L2_002_contorno"/>
+<geom name="avambraccio__placca_j3_contorno" class="contorno" type="mesh" mesh="avambraccio__placca_j3_contorno"/>
+<geom name="avambraccio__J4_HD1910_motore_contorno" class="contorno" type="mesh" mesh="avambraccio__J4_HD1910_motore_contorno"/>
+<geom name="avambraccio__main_frame_Right_contorno" class="contorno" type="mesh" mesh="avambraccio__main_frame_Right_contorno"/>
           <body name="pignone" pos="2.06009e-09 0.0024 0.102122">
             <inertial pos="0 -0 0.00333" mass="0.00093" fullinertia="1.37019e-08 1.37019e-08 1.27786e-08 1.02228e-15 4.45451e-13 -4.42071e-13"/>
             <joint name="J4" type="hinge" axis="0 0 1" range="-1.3928 1.2460" armature="0.002" damping="0.005" frictionloss="0.02"/>
@@ -77,6 +109,9 @@
 <geom type="mesh" mesh="dito_dx__gripper" rgba="0.80 0.55 0.25 1"/>
 <geom name="dito_dx_dito_collision" class="collisione" type="box" pos="-0.01095 0.0061 0.0141" quat="1 0 0 0" size="0.00475 0.0083 0.0076"/>
 <geom name="dito_dx_slitta_collision" class="collisione" type="box" pos="-0.00155 0.00315 0.00115" quat="1 0 0 0" size="0.01415 0.00635 0.00535"/>
+<geom name="dito_dx__Trapezio_001_contorno" class="contorno" type="mesh" mesh="dito_dx__Trapezio_001_contorno"/>
+<geom name="dito_dx__Rack_Gear_001_contorno" class="contorno" type="mesh" mesh="dito_dx__Rack_Gear_001_contorno"/>
+<geom name="dito_dx__gripper_contorno" class="contorno" type="mesh" mesh="dito_dx__gripper_contorno"/>
           </body>
           <body name="dito_sx" pos="-4.61042e-08 0.00848 0.108612">
             <inertial pos="0.006846 -0.00311 0.006503" mass="0.002723" fullinertia="1.8442e-07 2.6073e-07 1.82345e-07 3.65405e-08 -3.36486e-08 4.86988e-08"/>
@@ -86,6 +121,9 @@
 <geom type="mesh" mesh="dito_sx__gripper_001" rgba="0.80 0.55 0.25 1"/>
 <geom name="dito_sx_dito_collision" class="collisione" type="box" pos="0.01095 -0.0061 0.0141" quat="1 0 0 0" size="0.00475 0.0083 0.0076"/>
 <geom name="dito_sx_slitta_collision" class="collisione" type="box" pos="0.00155 -0.00315 0.00115" quat="1 0 0 0" size="0.01415 0.00635 0.00535"/>
+<geom name="dito_sx__Trapezio_002_contorno" class="contorno" type="mesh" mesh="dito_sx__Trapezio_002_contorno"/>
+<geom name="dito_sx__Rack_Gear_002_contorno" class="contorno" type="mesh" mesh="dito_sx__Rack_Gear_002_contorno"/>
+<geom name="dito_sx__gripper_001_contorno" class="contorno" type="mesh" mesh="dito_sx__gripper_001_contorno"/>
           </body>
           <body name="carico" pos="-1.46104e-07 0.0024 0.122402">
             <inertial pos="0 0 0" mass="0.01" diaginertia="1e-7 1e-7 1e-7"/>

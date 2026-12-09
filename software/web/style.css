@@ -93,6 +93,9 @@ h2 { font-size: 13px; margin: 18px 0 6px; text-transform: uppercase; letter-spac
 
 .val { min-width: 48px; text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
 .note { color: var(--muted); font-size: 12px; line-height: 1.45; margin: 8px 0; }
+.swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; vertical-align: -1px; margin-left: 4px; }
+.swatch.table { background: #f08c1a; }
+.swatch.part { background: #d81b1b; }
 .supply { margin: 8px 0; font-size: 15px; font-variant-numeric: tabular-nums; }
 .readout td.warn { color: var(--bad); font-weight: 600; }
 #chart { width: 100%; height: 120px; display: block; margin: 6px 0; }

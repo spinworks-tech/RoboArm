@@ -31,7 +31,7 @@
     </div>
 
     <section id="fk-section">
-      <p class="hint">Move the joints and watch where the gripper goes.</p>
+      <p class="hint">Move the joints and watch where the gripper goes. Collisions are off on this tab: the arm can pass through the table and through itself.</p>
       <div id="joint-sliders"></div>
     </section>
 
@@ -64,6 +64,20 @@
           <input type="range" id="ik-gripper" min="0" max="1" step="0.01" value="0.5">
         </label>
       </div>
+
+      <h2>Collisions</h2>
+      <div class="row">
+        <label>Collision shapes
+          <select id="coll-set">
+            <option value="manual">Hand-made boxes (drawn by the designer)</option>
+            <option value="outlines">Part outlines (automatic, from the 3D parts)</option>
+          </select>
+        </label>
+      </div>
+      <label class="check"><input type="checkbox" id="coll-table" checked> Stop the arm going into the table</label>
+      <label class="check"><input type="checkbox" id="coll-self" checked> Stop the parts hitting each other</label>
+      <label class="check"><input type="checkbox" id="show-collision"> Show collision shapes</label>
+      <p class="note">A pose that would collide is refused and drawn see-through. <span class="swatch table"></span> orange: touches the table. <span class="swatch part"></span> red: touches another part.</p>
     </section>
 
     <section>
@@ -75,7 +89,6 @@
       <h2>Joints</h2>
       <table class="readout" id="joint-readout"></table>
       <label class="check"><input type="checkbox" id="show-workspace" checked> Show reachable area</label>
-      <label class="check"><input type="checkbox" id="show-collision"> Show collision shapes</label>
     </section>
 
     <section id="power-section">

@@ -25,6 +25,12 @@ Uso:
     python braccio_hd1910_light.py --carico 0.02    carico in pinza [kg]
     python braccio_hd1910_light.py --viewer         traiettoria nel viewer MuJoCo
     python braccio_hd1910_light.py --compensa       viewer con compensazione di gravita' in corrente
+
+Collisioni (anche in loop_forze.py):
+    --forme manuali|contorni     scatole disegnate a mano in Blender (predefinite) o involucri delle mesh
+    --senza-tavolo               il braccio passa attraverso il tavolo
+    --senza-autocollisioni       i pezzi si attraversano tra loro
+    nel viewer: 7 cambia forme, 8 tavolo, 9 tra i pezzi; arancio = tocca il tavolo, rosso = tocca un pezzo
 """
 import argparse
 import json
@@ -72,6 +78,9 @@ class HD1910:
 COLORI = {"motore": "0.20 0.20 0.22 1", "PLA": "0.80 0.55 0.25 1", "acciaio": "0.62 0.63 0.66 1"}
 PADRE = {"spalla": "base", "braccio": "spalla", "avambraccio": "braccio", "pignone": "avambraccio",
          "dito_dx": "avambraccio", "dito_sx": "avambraccio"}
+# il pignone e la rondella stanno dentro il telaio della pinza e ingranano con le cremagliere:
+# come nelle forme manuali, non hanno contorno
+SENZA_CONTORNI = {"pignone"}
 
 
 def f(v):
@@ -96,15 +105,24 @@ def mjcf(cad: dict, mot: HD1910, carico: float) -> str:
             for p in b["parti"]:
                 if p["file"]:  # i pezzi senza mesh (viti) contano solo nella massa
                     righe.append(f'    <mesh name="{p["file"][:-4]}" file="{p["file"]}"/>')
+                    if nome not in SENZA_CONTORNI:
+                        # copia per il contorno: solo lei ha l'involucro convesso, cosi' il
+                        # viewer disegna l'involucro senza cambiare l'aspetto del pezzo
+                        righe.append(f'    <mesh name="{p["file"][:-4]}_contorno" file="{p["file"]}"/>')
         return "\n".join(righe)
 
     def geoms(n):
         righe = [f'<geom type="mesh" mesh="{p["file"][:-4]}" rgba="{COLORI[p["tipo"]]}"/>'
                  for p in B[n]["parti"] if p["file"]]
-        # forme di collisione disegnate in Blender (oggetti *_collision), vedi esporta_da_blender.py
+        # forme "manuali": disegnate a mano in Blender (oggetti *_collision), vedi esporta_da_blender.py
         righe += [f'<geom name="{c["nome"]}" class="collisione" type="{c["tipo"]}" pos="{f(c["pos"])}" '
                   f'quat="{f(c["quat"])}" size="{f(c["size"])}"/>'
                   for c in cad.get("collisioni", []) if c["corpo"] == n]
+        # forme "contorni": l'involucro convesso di ogni mesh, calcolato da MuJoCo
+        if n not in SENZA_CONTORNI:
+            righe += [f'<geom name="{p["file"][:-4]}_contorno" class="contorno" type="mesh" '
+                      f'mesh="{p["file"][:-4]}_contorno"/>'
+                      for p in B[n]["parti"] if p["file"]]
         return "\n".join(righe)
 
     def inertial(n):
@@ -128,6 +146,12 @@ def mjcf(cad: dict, mot: HD1910, carico: float) -> str:
          le altre esclusioni sono in <contact> -->
     <default class="collisione">
       <geom contype="2" conaffinity="3" condim="3" group="3" rgba="0.15 0.55 0.85 0.35"/>
+    </default>
+    <!-- contorni (involucri convessi delle mesh), spenti: contype 4 non corrisponde a nessun
+         conaffinity, ma basta perche' MuJoCo calcoli l'involucro. Si accendono con
+         imposta_collisioni() (Python) o dal menu del playground -->
+    <default class="contorno">
+      <geom contype="4" conaffinity="0" condim="3" group="4" rgba="0.15 0.55 0.85 0.35"/>
     </default>
   </default>
   <asset>
@@ -201,6 +225,118 @@ def costruisci(carico=0.010, mot=None, salva=True):
     model = mujoco.MjModel.from_xml_path(str(CARTELLA / "braccio_hd1910_light.xml")) if salva \
         else mujoco.MjModel.from_xml_string(xml)
     return model, cad, mot
+
+
+# ------------------------------------------------------------------ collisioni
+# Due serie di forme, nello stesso modello, ognuna nel suo gruppo di geom:
+#   manuali   scatole disegnate a mano in Blender (gruppo 3)
+#   contorni  involucro convesso di ogni mesh, calcolato da MuJoCo (gruppo 4)
+# Si sceglie la serie e si accendono/spengono il tavolo e le collisioni tra i pezzi cambiando
+# contype/conaffinity a runtime, senza ricaricare il modello. Il piano ha contype 1, conaffinity 0;
+# le forme attive contype 2 e conaffinity = 1 (tavolo) | 2 (tra i pezzi); quelle spente 0 / 0.
+# Due geom si toccano se (contype1 & conaffinity2) o (contype2 & conaffinity1) non e' zero.
+FORME = {"manuali": 3, "contorni": 4}
+ARANCIO = np.array([0.95, 0.50, 0.10])  # tocca il tavolo
+ROSSO = np.array([0.85, 0.10, 0.10])    # tocca un altro pezzo
+
+
+def opzioni_collisioni(ap):
+    ap.add_argument("--forme", choices=FORME, default="manuali",
+                    help="forme di collisione: manuali (scatole di Blender) o contorni (involucri delle mesh)")
+    ap.add_argument("--senza-tavolo", action="store_true", help="il braccio passa attraverso il tavolo")
+    ap.add_argument("--senza-autocollisioni", action="store_true", help="i pezzi si attraversano tra loro")
+
+
+class Collisioni:
+    """Serie di forme e interruttori tavolo / tra i pezzi, piu' i colori dei contatti nel viewer."""
+
+    TASTI = {55: "forme", 56: "tavolo", 57: "se_stesso"}  # tasti 7, 8, 9
+
+    def __init__(self, model, forme="manuali", tavolo=True, se_stesso=True):
+        self.m = model
+        self.forme, self.tavolo, self.se_stesso = forme, tavolo, se_stesso
+        self.rgba0 = model.geom_rgba.copy()
+        self.gruppo = {s: [g for g in range(model.ngeom) if model.geom_group[g] == k] for s, k in FORME.items()}
+        if not self.gruppo[forme]:
+            raise SystemExit(f"il modello non ha forme '{forme}' (gruppo {FORME[forme]}): "
+                             "rigenera l'XML con python braccio_hd1910_light.py")
+        self.visive = [g for g in range(model.ngeom) if model.geom_group[g] == 1 and model.geom_type[g] == mujoco.mjtGeom.mjGEOM_MESH]
+        self.cambiato = False
+        self.applica()
+
+    @classmethod
+    def da_argomenti(cls, model, args):
+        return cls(model, args.forme, not args.senza_tavolo, not args.senza_autocollisioni)
+
+    def applica(self):
+        ca = (1 if self.tavolo else 0) | (2 if self.se_stesso else 0)
+        for serie, geoms in self.gruppo.items():
+            attiva = serie == self.forme
+            self.m.geom_contype[geoms] = 2 if attiva else 0
+            self.m.geom_conaffinity[geoms] = ca if attiva else 0
+
+    def testo(self):
+        si = lambda v: "si'" if v else "no"
+        return (f"forme: {self.forme}   tavolo: {si(self.tavolo)}   tra i pezzi: {si(self.se_stesso)}",
+                "7 cambia forme, 8 tavolo, 9 tra i pezzi")
+
+    def tasto(self, codice):
+        """key_callback del viewer: gira nel thread del viewer, quindi segna solo la richiesta."""
+        cosa = self.TASTI.get(codice)
+        if cosa == "forme":
+            serie = list(FORME)
+            self.forme = serie[(serie.index(self.forme) + 1) % len(serie)]
+        elif cosa == "tavolo":
+            self.tavolo = not self.tavolo
+        elif cosa == "se_stesso":
+            self.se_stesso = not self.se_stesso
+        self.cambiato = self.cambiato or cosa is not None
+
+    def colora(self, d):
+        """Arancio i pezzi che toccano il tavolo, rosso quelli che toccano un altro pezzo:
+        sia le forme di collisione sia i pezzi visibili dello stesso corpo."""
+        m = self.m
+        m.geom_rgba[:] = self.rgba0
+        corpo = {}  # body id -> colore
+        for c in d.contact[:d.ncon]:
+            g1, g2 = c.geom
+            piano = m.geom_type[g1] == mujoco.mjtGeom.mjGEOM_PLANE or m.geom_type[g2] == mujoco.mjtGeom.mjGEOM_PLANE
+            for g in (g1, g2):
+                if m.geom_type[g] == mujoco.mjtGeom.mjGEOM_PLANE:
+                    continue
+                m.geom_rgba[g, :3] = ARANCIO if piano else ROSSO
+                m.geom_rgba[g, 3] = 0.6
+                b = m.geom_bodyid[g]
+                if not piano or b not in corpo:
+                    corpo[b] = ARANCIO if piano else ROSSO
+        for g in self.visive:
+            col = corpo.get(m.geom_bodyid[g])
+            if col is not None:
+                m.geom_rgba[g, :3] = 0.35 * self.rgba0[g, :3] + 0.65 * col
+
+    def nel_viewer(self, v):
+        """Da chiamare prima di v.sync(): applica i tasti, colora, scrive lo stato.
+        Prende da solo v.lock(); set_texts() resta fuori perche' prende lo stesso lock."""
+        cambiato = self.cambiato
+        with v.lock():
+            if cambiato:
+                self.cambiato = False
+                self.applica()
+                for serie, k in FORME.items():
+                    v.opt.geomgroup[k] = serie == self.forme
+            self.colora(v.d)
+        if cambiato:
+            print(self.testo()[0])
+            v.set_texts((None, mujoco.mjtGridPos.mjGRID_TOPLEFT, *self.testo()))
+
+    def prepara_viewer(self, v):
+        with v.lock():
+            v.opt.flags[mujoco.mjtVisFlag.mjVIS_CONVEXHULL] = True    # i contorni come involucri
+            v.opt.flags[mujoco.mjtVisFlag.mjVIS_CONTACTPOINT] = True
+            for serie, k in FORME.items():
+                v.opt.geomgroup[k] = serie == self.forme
+        v.set_texts((None, mujoco.mjtGridPos.mjGRID_TOPLEFT, *self.testo()))
+        print(self.testo()[0] + "\n" + self.testo()[1] + " (nel viewer)")
 
 
 # ------------------------------------------------------------------ simulazione
@@ -351,12 +487,14 @@ def grafico(log, mot, carico, file):
     fig.savefig(file, dpi=120)
 
 
-def viewer(model, mot, compensa=False):
+def viewer(model, mot, compensa=False, coll=None):
     import mujoco.viewer
 
+    coll = coll or Collisioni(model)
     sim = Simulatore(model, mot)
     sim.imposta(POSE["eretto"])
-    with mujoco.viewer.launch_passive(model, sim.d) as v:
+    with mujoco.viewer.launch_passive(model, sim.d, key_callback=coll.tasto) as v:
+        coll.prepara_viewer(v)
         t0 = time.perf_counter()
         while v.is_running():
             for _ in range(10):
@@ -365,6 +503,7 @@ def viewer(model, mot, compensa=False):
                     sim.passo("corrente", i_rif)
                 else:
                     sim.passo("posizione", traiettoria(sim.d.time % 9.0))
+            coll.nel_viewer(v)
             v.sync()
             ritardo = sim.d.time - (time.perf_counter() - t0)
             if ritardo > 0:
@@ -376,12 +515,14 @@ def main():
     ap.add_argument("--carico", type=float, default=0.010, help="kg")
     ap.add_argument("--viewer", action="store_true")
     ap.add_argument("--compensa", action="store_true")
+    opzioni_collisioni(ap)
     args = ap.parse_args()
 
     model, cad, mot = costruisci(args.carico)
+    coll = Collisioni.da_argomenti(model, args)
     report_statico(model, cad, mot, args.carico)
     if args.viewer or args.compensa:
-        viewer(model, mot, compensa=args.compensa)
+        viewer(model, mot, compensa=args.compensa, coll=coll)
         return
     log = simula(model, mot)
     err = np.degrees(np.abs(log["q"] - log["q_rif"]))

@@ -12,6 +12,8 @@ Uso (ambiente sim2real):
     python loop_forze.py --morbido 0.3   guadagni al 30%: il braccio cede di piu' quando lo spingi
     python loop_forze.py --carico 0.02   carico in pinza [kg]
     python loop_forze.py --lento 2       sequenza 2 volte piu' lenta
+    python loop_forze.py --forme contorni --senza-tavolo   collisioni: vedi braccio_hd1910_light.py
+Tasti nel viewer: 7 cambia forme di collisione, 8 tavolo si'/no, 9 collisioni tra i pezzi si'/no.
 """
 import argparse
 import time
@@ -20,7 +22,8 @@ import mujoco
 import mujoco.viewer
 import numpy as np
 
-from braccio_hd1910_light import CHIUSA as C, HD1910, Simulatore, costruisci, minimum_jerk
+from braccio_hd1910_light import (CHIUSA as C, Collisioni, HD1910, Simulatore, costruisci, minimum_jerk,
+                                  opzioni_collisioni)
 
 # C = angolo di J4 con le dita a contatto, letto da modello_light.json
 # (q1, q2, q3, q4) in radianti; q2 < 0 porta il braccio verso +x
@@ -51,12 +54,14 @@ def main():
     ap.add_argument("--carico", type=float, default=0.010, help="kg")
     ap.add_argument("--morbido", type=float, default=1.0, help="fattore sui guadagni Kp, Kd (es. 0.3)")
     ap.add_argument("--lento", type=float, default=1.0, help="fattore sui tempi della sequenza")
+    opzioni_collisioni(ap)
     args = ap.parse_args()
 
     mot = HD1910()
     mot.Kp *= args.morbido
     mot.Kd *= args.morbido
     model, cad, mot = costruisci(args.carico, mot)
+    coll = Collisioni.da_argomenti(model, args)
     sim = Simulatore(model, mot)
     sim.imposta(SEQUENZA[0])
     mujoco.mj_forward(model, sim.d)
@@ -64,12 +69,14 @@ def main():
     print(f"rigidezza equivalente dei giunti: {rig:.1f} N*m/rad ({rig * np.pi / 180:.3f} N*m per grado)")
     print("doppio clic su un pezzo, poi Ctrl + tasto destro (forza) o sinistro (coppia) e trascina\n")
 
-    with mujoco.viewer.launch_passive(model, sim.d) as v:
+    with mujoco.viewer.launch_passive(model, sim.d, key_callback=coll.tasto) as v:
+        coll.prepara_viewer(v)
         t0 = time.perf_counter()
         prossima_stampa = 0.0
         while v.is_running():
             for _ in range(10):
                 tau, i = sim.passo("posizione", riferimento(sim.d.time, args.lento))
+            coll.nel_viewer(v)
             v.sync()
             if sim.d.time >= prossima_stampa:
                 F = sim.d.xfrc_applied[:, :3]
