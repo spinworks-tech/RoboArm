@@ -48,8 +48,12 @@ python build_space.py                 # copies the app and the model into dist/
 python -m http.server -d dist 8000    # open http://localhost:8000
 ```
 
-The page loads three.js and MuJoCo from the jsDelivr CDN, so it needs an internet
-connection. To load the model from another folder or URL, add `?model=<base-url>/`.
+The build downloads three.js and MuJoCo from the jsDelivr CDN into `dist/vendor/`, so
+building needs an internet connection, but the built page does not load anything from
+the CDN. Some browsers block jsDelivr (Firefox with strict tracking protection, ad
+blockers), so the Space serves its own copies. The source `index.html` and `app.js`
+still point at the CDN. To load the model from another folder or URL, add
+`?model=<base-url>/`.
 
 ## Publish to Hugging Face
 
