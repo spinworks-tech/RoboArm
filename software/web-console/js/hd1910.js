@@ -136,6 +136,7 @@ export class SimServo {
     this.current = 0;             // mA
     this.temp = 27;
     this.gravityMa = gravityMa;
+    this.loadMa = null;           // () => mA gravity puts on the joint in force mode (arm.js addSimGravity)
     this.t = now();
   }
 
@@ -169,7 +170,7 @@ export class SimServo {
     } else if (on && mode === MODE_SPEED) {
       if (limitMa > frictionMa) v = decSm(this.r2(ADDR_GOAL_SPEED)) * STEPS_PER_SPEED_UNIT;
     } else if (on && mode === MODE_CURRENT) {
-      const i = decSm(this.r2(ADDR_GOAL_CURRENT)) * MA_PER_UNIT;
+      const i = decSm(this.r2(ADDR_GOAL_CURRENT)) * MA_PER_UNIT - (this.loadMa ? this.loadMa() : 0);
       v = Math.sign(i || 1) * Math.max(0, Math.abs(i) - frictionMa) * 3;
     } else if (on && mode === MODE_PWM) {
       v = decSm(this.r2(ADDR_GOAL_CURRENT), 10) / 1000 * 3000;

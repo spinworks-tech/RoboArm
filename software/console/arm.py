@@ -6,6 +6,7 @@ Angles are joint angles in degrees from upright: 0 deg = the servo's middle posi
 from __future__ import annotations
 
 import csv
+import math
 import os
 import threading
 import time
@@ -19,6 +20,7 @@ from hd1910 import (
     MAX_ID, MODE_CURRENT, MODE_POSITION, MODE_SPEED, STEPS_PER_REV, Bus, Feedback, deg_to_steps,
     dps_to_speed_units, enc_sm, le16, speed_units_to_dps, status_problems, steps_to_deg, u16,
 )
+from gravity_model import GRAVITY_MODEL
 
 
 @dataclass(frozen=True)
@@ -50,6 +52,69 @@ MAX_FORCE_MA = 1500.0        # force-mode cap (the servo's own current limit may
 DEFAULT_STRENGTH_MA = 800.0  # current limit while moving; below ~500 mA the gears may not turn
 DEFAULT_MOVE_DPS = 30.0
 LOOKAHEAD_S = 0.15           # speed/force watchdog: stop this far before a limit
+
+# ---- free move (issue #15): the motors carry the arm's weight ------------------------------
+# Tested in software/simulation/mujoco/free_move.py before it came here: keep the numbers in step.
+KT_NM_PER_A = 0.65           # motor torque per amp (estimate from the nameplate)
+FREE_JOINTS = ("J2", "J3")   # shoulder and elbow carry the arm; the base and gripper don't
+FREE_CAP_MA = 600.0          # most current free move sends
+WALL_DEG = 10.0              # soft wall: starts this far inside each end of the safe range...
+WALL_MA_PER_DEG = 50.0       # ...pushes back this much per degree past its start...
+WALL_MA_PER_DPS = 5.0        # ...plus this much per deg/s of speed, so letting go doesn't throw the joint...
+WALL_MAX_MA = 300.0          # ...and at most this much
+
+
+def gravity_torques(deg: list[float]) -> list[float]:
+    """Torque gravity puts on each joint [N*m] in a pose (degrees, J1..J4): the torque the motor must
+    give to hold it. Only the shoulder and elbow carry weight; their axes are parallel and horizontal,
+    so it is a sum of mass x g x horizontal distance. The numbers come from the MuJoCo model
+    (gravity_model.py); the formula is explained in software/simulation/mujoco/gravity_table.py."""
+    g = GRAVITY_MODEL
+    q2, q3 = math.radians(deg[1]), math.radians(deg[2])
+    q4 = math.radians(deg[3]) if len(deg) > 3 else 0.0
+
+    def h(phi, v):
+        return v[0] * math.cos(phi) - v[1] * math.sin(phi)
+
+    cf = (g["c_f"][0] + g["finger_shift"] * q4 / g["m_f"], g["c_f"][1])
+    fore = g["m_f"] * h(q2 - q3, cf)
+    return [0.0, g["g"] * (g["m_u"] * h(q2, g["c_u"]) + g["m_f"] * h(q2, g["e"]) + fore), -g["g"] * fore, 0.0]
+
+
+def free_move_currents(deg: list[float], dps: list[float], strength: float = 1.0,
+                       flip: dict | None = None) -> dict:
+    """Free-move currents for the shoulder and elbow: the share `strength` of the gravity current,
+    plus the soft wall near the ends of the range. flip: {"J2": True} if that motor turned out to push
+    the other way. -> {"J2": (mA, in_wall), "J3": ...}"""
+    tau = gravity_torques(deg)
+    flip = flip or {}
+    out = {}
+    for key in FREE_JOINTS:
+        i = next(n for n, j in enumerate(JOINTS) if j.key == key)
+        j = JOINTS[i]
+        ma = strength * tau[i] / KT_NM_PER_A * 1000.0
+        past = min(deg[i] - (j.min_deg + WALL_DEG), 0.0) + max(deg[i] - (j.max_deg - WALL_DEG), 0.0)
+        if past:
+            push = past * WALL_MA_PER_DEG + (dps[i] if i < len(dps) else 0.0) * WALL_MA_PER_DPS
+            ma -= max(-WALL_MAX_MA, min(WALL_MAX_MA, push))
+        if flip.get(key):
+            ma = -ma
+        ma = max(-FREE_CAP_MA, min(FREE_CAP_MA, ma))
+        out[key] = (math.trunc(ma / MA_PER_UNIT) * MA_PER_UNIT + 0.0, past != 0)
+    return out
+
+
+def add_sim_gravity(servos, scale: float = 1.0) -> None:
+    """Gives simulated servos (SimServo) the arm's weight in force mode, so free move can be tried
+    on the simulated bus. scale > 1: the "real" arm is heavier than the model."""
+    by_id = {s.sid: s for s in servos}
+
+    def angles():
+        return [deg_from_pos(by_id[j.id].present()) if j.id in by_id else 0.0 for j in JOINTS]
+
+    for i, j in enumerate(JOINTS):
+        if j.id in by_id and j.key in FREE_JOINTS:
+            by_id[j.id].load_ma = lambda i=i: scale * gravity_torques(angles())[i] / KT_NM_PER_A * 1000.0
 
 
 def deg_from_pos(pos: int) -> float:
@@ -174,6 +239,7 @@ class Arm:
         self.rec_writer = None
         self.rec_path: str | None = None
         self.t0 = time.monotonic()
+        self.free: dict | None = None   # free move settings and state while it is on
 
     # ---- connection ----
     def state(self, key: str) -> JointState:
@@ -238,12 +304,16 @@ class Arm:
                         events.append(f"{st.label} switched its motor off by itself ({why}).")
                     st.torque = bool(tq)
                 events += self._watchdog(st)
+            if self.free:
+                events += self._free_move_step()
             if self.rec_writer:
                 self._record()
         return events
 
     def _watchdog(self, st: JointState) -> list[str]:
         """Speed and force modes have no target angle, so stop them before a joint limit."""
+        if self._free_joint(st):
+            return []                   # free move has its own soft wall
         if not st.torque or st.mode not in (MODE_SPEED, MODE_CURRENT) or st.fb is None:
             return []
         cmd = st.speed_dps if st.mode == MODE_SPEED else st.force_ma
@@ -257,6 +327,96 @@ class Arm:
             edge = j.max_deg if cmd > 0 else j.min_deg
             return [f"{st.label} stopped: it reached its safe limit ({edge:+.0f} deg)."]
         return []
+
+    # ---- free move ----
+    def _free_joint(self, st: JointState) -> bool:
+        return self.free is not None and st.joint.key in FREE_JOINTS
+
+    @property
+    def free_move_on(self) -> bool:
+        return self.free is not None
+
+    def start_free_move(self, strength: float = 1.0, flip: dict | None = None) -> str:
+        """Free move on: the shoulder and elbow switch to force mode with the current that carries their
+        weight in the present pose, straight away (no ramp: ramping up from 0 lets a loaded arm sag).
+        The base relaxes so it turns by hand; the gripper is left as it is."""
+        with self.lock:
+            sts = [self.state(k) for k in FREE_JOINTS]
+            missing = [st for st in sts if not st.online]
+            if missing:
+                return f"Free move needs {' and '.join(st.label for st in missing)}: not connected."
+            for st in sts:
+                fb = self.bus.feedback(st.id)
+                if fb is None:
+                    return f"{st.label} does not answer."
+                st.fb = fb
+            free = {"strength": strength, "flip": dict(flip or {}), "last": None, "wall": {}, "sent": {}}
+            cur = free_move_currents([s.angle or 0.0 for s in self.states], [0.0] * 4, strength, free["flip"])
+            for st in sts:
+                self.set_mode(st, MODE_CURRENT)          # motor off first, as for every mode change
+                ma = cur[st.joint.key][0]
+                self.bus.w2(st.id, ADDR_GOAL_CURRENT, enc_sm(int(round(ma / MA_PER_UNIT))))
+                st.torque = self.bus.w1(st.id, ADDR_TORQUE, 1)
+                st.force_ma = free["sent"][st.joint.key] = ma
+            base = self.state("J1")
+            if base.online and base.torque:
+                self.hold(base, False)
+            free["last"] = (time.monotonic(), [s.angle or 0.0 for s in self.states])
+            self.free = free
+            return "Free move is on: the motors carry the arm. Push it anywhere; it stays where you leave it."
+
+    def set_free_move(self, strength: float | None = None, flip: dict | None = None) -> None:
+        """Change strength or flip while free move is on (used at the next reading)."""
+        if self.free is not None:
+            if strength is not None:
+                self.free["strength"] = strength
+            if flip is not None:
+                self.free["flip"] = dict(flip)
+
+    def stop_free_move(self) -> str:
+        """Free move off: the shoulder and elbow hold where they are."""
+        with self.lock:
+            if self.free is None:
+                return "Free move is already off."
+            self.free = None
+            return self._hold_free_joints("Free move is off: the shoulder and elbow hold where they are.")
+
+    def _hold_free_joints(self, msg: str) -> str:
+        for k in FREE_JOINTS:
+            st = self.state(k)
+            if st.online and st.torque:
+                self.set_mode(st, MODE_POSITION)
+                self.hold(st, True)
+        return msg
+
+    def _free_move_step(self) -> list[str]:
+        """One free-move update, after every reading (~20 a second)."""
+        free = self.free
+        sts = [self.state(k) for k in FREE_JOINTS]
+        gone = next((st for st in sts if not st.online or not st.torque or st.mode != MODE_CURRENT), None)
+        if gone:
+            self.free = None
+            why = "lost contact" if not gone.online else "switched its motor off" if not gone.torque else "changed mode"
+            return [self._hold_free_joints(f"Free move ended: {gone.label} {why}. "
+                                           "The joints still on hold where they are.")]
+        t = time.monotonic()
+        deg = [s.angle or 0.0 for s in self.states]
+        t0, deg0 = free["last"]
+        dt = t - t0
+        dps = [(d - d0) / dt if dt > 0.005 else 0.0 for d, d0 in zip(deg, deg0)]
+        free["last"] = (t, deg)
+        cur = free_move_currents(deg, dps, free["strength"], free["flip"])
+        events = []
+        for st in sts:
+            key = st.joint.key
+            ma, wall = cur[key]
+            if ma != free["sent"].get(key):
+                self.bus.w2(st.id, ADDR_GOAL_CURRENT, enc_sm(int(round(ma / MA_PER_UNIT))))
+                free["sent"][key] = st.force_ma = ma
+            if wall and not free["wall"].get(key):
+                events.append(f"{st.label} is near the end of its safe range: it pushes back.")
+            free["wall"][key] = wall
+        return events
 
     # ---- commands ----
     def _units(self, ma: float) -> int:
@@ -273,6 +433,7 @@ class Arm:
     def stop_all(self) -> None:
         """Emergency stop: motor power off everywhere (broadcast, then each servo to be sure)."""
         with self.lock:
+            self.free = None
             self.bus.w1(BROADCAST_ID, ADDR_TORQUE, 0)
             for st in self.states:
                 st.speed_dps = st.force_ma = 0.0
@@ -534,6 +695,7 @@ class Arm:
     # ---- shutdown ----
     def shutdown(self, relax: bool) -> None:
         with self.lock:
+            self.free = None
             self.stop_recording()
             if not relax:
                 return

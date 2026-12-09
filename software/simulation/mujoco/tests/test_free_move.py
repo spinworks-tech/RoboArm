@@ -33,7 +33,7 @@ def test_model_numbers_arm_stays_where_left(nominal):
     for r in results:
         assert r.verdict == "stays", r
         assert r.reach_mm < 10 and r.hand_n < 3      # the hand barely has to push
-    assert not bench.events                          # never reached a range edge
+    assert not any(r.held for r in results)          # no joint left in the soft wall
 
 
 def test_free_joints_respect_cap_and_base_gets_no_gravity_current(nominal):
@@ -50,11 +50,17 @@ def test_without_compensation_arm_drops():
     assert sum(r.verdict == "drops" for r in results) >= 4
 
 
-def test_wrong_masses_are_caught_at_range_edge():
-    """Links 50 % heavier: the arm falls, but holds at the edge of its safe range."""
+def test_wrong_masses_are_caught_by_soft_wall():
+    """Links 50 % heavier: the arm falls, but the soft wall stops it inside its safe range."""
     bench, results = fm.run(fm.TOUR_DEG, fm.RealArm(mass=1.5))
     assert any(r.verdict == "drops" for r in results)
-    assert any("reached its range edge" in e for _, e in bench.events)
+    assert any("end of its range" in e for _, e in bench.events)
+    q = np.degrees(np.array(bench.log["q"]))
+    assert np.all(q[:, :3] >= fm.SAFE_DEG[:3, 0]) and np.all(q[:, :3] <= fm.SAFE_DEG[:3, 1])
+
+
+def test_without_compensation_wall_keeps_joints_in_range():
+    bench, _ = fm.run(fm.TOUR_DEG, ctl=fm.Controller(strength=0))
     q = np.degrees(np.array(bench.log["q"]))
     assert np.all(q[:, :3] >= fm.SAFE_DEG[:3, 0]) and np.all(q[:, :3] <= fm.SAFE_DEG[:3, 1])
 
@@ -64,10 +70,29 @@ def test_gearbox_friction_hides_moderate_mass_error():
     assert all(r.verdict == "stays" for r in results)
 
 
-def test_range_edge_holds_then_frees():
+def test_soft_wall_pushes_back_without_throwing_the_arm():
+    """The hand pushes the elbow past the wall and lets go: it springs back a little, no further."""
     bench, results = fm.run(fm.LIMIT_DEG)
     msgs = [e for _, e in bench.events]
-    assert msgs[0].startswith("J3 reached its range edge")
-    assert "J3 free again" in msgs
-    assert results[0].held == "J3"
-    assert results[1].verdict == "stays" and not results[1].held
+    assert msgs[0].startswith("J3 at the end of its range")
+    assert "J3 back inside its range" in msgs
+    assert results[0].drift_mm < 50                 # without the wall's damping: about 210 mm
+    # the wall is soft: a hand pushing hard (10 N) gets a little past the end of the range
+    q = np.degrees(np.array(bench.log["q"]))
+    assert q[:, 2].min() >= fm.SAFE_DEG[2, 0] - 2
+    assert results[1].verdict == "stays"
+
+
+def test_bench_uses_the_consoles_numbers():
+    """The controller here must match software/console/arm.py (and so arm.js)."""
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "console"))
+    import arm
+    c = fm.Controller()
+    assert (c.cap_ma, c.wall_deg, c.wall_ma_per_deg, c.wall_ma_per_dps, c.wall_max_ma, c.kt) == (
+        arm.FREE_CAP_MA, arm.WALL_DEG, arm.WALL_MA_PER_DEG, arm.WALL_MA_PER_DPS, arm.WALL_MAX_MA, arm.KT_NM_PER_A)
+    assert np.allclose(fm.SAFE_DEG, [[j.min_deg, j.max_deg] for j in arm.JOINTS])
+    g = fm.Gravity(fm.load_model())
+    for q in ([0, -90, 0, 0], [30, -40, -70, 20], [0, 60, 100, 0]):
+        assert np.allclose(g(np.radians(q)), arm.gravity_torques(q), atol=1e-6)

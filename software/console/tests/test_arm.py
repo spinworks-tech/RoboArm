@@ -199,3 +199,122 @@ def test_recording(tmp_path):
     arm.stop_recording()
     lines = open(path).read().splitlines()
     assert lines[0].startswith("time_s") and len(lines) == 1 + 2 * 4
+
+
+# ---- free move (issue #15) ------------------------------------------------------------------
+import json  # noqa: E402
+
+from arm import FREE_CAP_MA, add_sim_gravity, free_move_currents, gravity_torques  # noqa: E402
+
+# poses and torques from MuJoCo (software/simulation/mujoco/gravity_table.py); npm test checks the same file
+GRAVITY_CASES = os.path.join(os.path.dirname(__file__), "..", "..", "simulation", "mujoco", "gravity_cases.json")
+
+
+def test_gravity_torques_match_mujoco():
+    with open(GRAVITY_CASES, encoding="utf-8") as f:
+        cases = json.load(f)["cases"]
+    assert len(cases) > 100
+    for c in cases:
+        mine = gravity_torques(c["deg"])
+        for j in range(4):
+            assert abs(mine[j] - c["torque_Nm"][j]) <= max(1e-4, 0.01 * abs(c["torque_Nm"][j])), c
+
+
+def test_free_move_currents():
+    still = [0.0] * 4
+    ma, wall = free_move_currents([0, -90, 0, 0], still)["J2"]
+    assert abs(ma - 190) < 5 and not wall                     # issue #15: ~190 mA straight out
+    assert free_move_currents([0, -90, 0, 0], still, strength=0.5)["J2"][0] == int(ma / 2 / 6.5) * 6.5
+    assert free_move_currents([0, -90, 0, 0], still, flip={"J2": True})["J2"][0] == -ma
+    low = free_move_currents([0, -115, 0, 0], still, strength=0)["J2"]
+    assert low[1] and low[0] > 200
+    high = free_move_currents([0, 0, 145, 0], still, strength=0)["J3"]
+    assert high[1] and high[0] < 0
+    moving = free_move_currents([0, -112, 0, 0], [0, -40, 0, 0], strength=0)["J2"][0]
+    assert moving > free_move_currents([0, -112, 0, 0], still, strength=0)["J2"][0]
+    assert free_move_currents([0, -119, 0, 0], [0, -200, 0, 0], strength=3)["J2"][0] <= FREE_CAP_MA
+
+
+def free_arm(scale=1.0):
+    arm, t = make_arm([SimServo(1, start_pos=pos_from_deg(20)), SimServo(2, start_pos=pos_from_deg(-90)),
+                       SimServo(3, start_pos=pos_from_deg(0)), SimServo(4)])
+    add_sim_gravity(t.servos, scale)
+    return arm, t
+
+
+def settle_events(arm, secs):
+    events = []
+    end = time.monotonic() + secs
+    while time.monotonic() < end:
+        events += arm.poll()
+        time.sleep(0.01)
+    return events
+
+
+def test_free_move_carries_the_arm():
+    arm, _ = free_arm()
+    base = arm.state("J1")
+    arm.hold(base, True)
+    msg = arm.start_free_move(strength=1.0)
+    assert arm.free_move_on, msg
+    j2, j3 = arm.state("J2"), arm.state("J3")
+    assert j2.mode == MODE_CURRENT and j2.torque and j3.mode == MODE_CURRENT and j3.torque
+    assert not base.torque                                    # the base turns freely
+    assert abs(j2.force_ma - 190) < 10
+    settle(arm, 0.5)
+    assert abs(j2.angle + 90) < 1 and abs(j3.angle) < 1
+
+
+def test_free_move_moved_by_hand_stays():
+    arm, t = free_arm()
+    arm.start_free_move()
+    t.servos[1].raw = pos_from_deg(-40)                       # the hand moves the shoulder
+    t.servos[2].raw = pos_from_deg(-70)                       # and the elbow
+    settle(arm, 0.5)
+    assert abs(arm.state("J2").angle + 40) < 1 and abs(arm.state("J3").angle + 70) < 1
+    assert arm.free_move_on
+
+
+def test_free_move_heavier_arm_caught_by_soft_wall():
+    arm, _ = free_arm(scale=3.0)
+    arm.start_free_move()
+    events = settle_events(arm, 1.5)
+    a = arm.state("J2").angle
+    assert JOINTS[1].min_deg < a < -100
+    assert any("end of its safe range" in e for e in events), events
+
+
+def test_free_move_off_holds():
+    arm, _ = free_arm()
+    arm.start_free_move()
+    settle(arm, 0.2)
+    arm.stop_free_move()
+    j2 = arm.state("J2")
+    assert not arm.free_move_on and j2.mode == MODE_POSITION and j2.torque
+    settle(arm, 0.3)
+    assert abs(j2.angle + 90) < 1
+
+
+def test_stop_ends_free_move():
+    arm, t = free_arm()
+    arm.start_free_move()
+    arm.stop_all()
+    settle(arm, 0.2)
+    assert not arm.free_move_on
+    assert all(s.mem[40] == 0 for s in t.servos)
+
+
+def test_changing_a_joint_ends_free_move():
+    arm, _ = free_arm()
+    arm.start_free_move()
+    arm.set_mode(arm.state("J2"), MODE_SPEED)
+    events = settle_events(arm, 0.1)
+    assert not arm.free_move_on and any(e.startswith("Free move ended") for e in events), events
+    j3 = arm.state("J3")
+    assert j3.mode == MODE_POSITION and j3.torque
+
+
+def test_free_move_needs_shoulder_and_elbow():
+    arm, _ = make_arm([SimServo(2)])
+    msg = arm.start_free_move()
+    assert not arm.free_move_on and "J3 Elbow" in msg
