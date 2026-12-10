@@ -4,17 +4,19 @@
 
 | File | Size (mm) | Notes |
 |---|---|---|
-| `Base.stl` | 90 × 90 × 6.5 | Base plate |
+| `Pedestal_WAVESHARE_BOARD.stl` | 90 × 90 × 24.4 | Base plate with a box underneath for the Waveshare servo board. Replaces `Base.stl`. An arrow engraved in the top face points from the J1 axis to the side with the cable notch, to line up the arm. Oriented for printing: top face on the bed, so it needs no supports |
+| `Base.stl` | 90 × 90 × 6.5 | Plain base plate, without the box. The other option if you don't use the pedestal |
+| `Base_arrow.stl` | 90 × 90 × 6.5 | The plain base with the same alignment arrow as the pedestal, engraved 0.6 mm into the top face. Made from the base after Bambu Studio's repair, so it has no mesh errors. Prints top face up, like `Base.stl` |
 | `Part_A_long_bar.stl` | 126.5 × 24 × 6.5 | Arm link |
 | `Part_B_block.stl` | 42 × 27 × 42 | |
 | `Part_C_tall_post.stl` | 24 × 38 × 87.6 | Post on a 4.8 mm flange (two touching bodies in one file) |
 
-Each STL is still placed where it was on the original print plate, so import them together to get that layout back.
+Except for the pedestal, each STL is still placed where it was on the original print plate, so import them together to get that layout back.
 
 ## Printing
 
 - `RoboArm_A1_all_parts.3mf`: Bambu Studio project with **every printed part of the arm** on two plates, for the Bambu Lab A1 (0.4 mm nozzle) and the Textured PEI plate.
-  - Plate 1, "Arm parts": base, long bar, block, tall post at 0.20 mm (same settings as below). About 2 h 40 min, 58 g.
+  - Plate 1, "Arm parts": pedestal, long bar, block, tall post at 0.20 mm (same settings as below). About 3 h, 80 g. To use the plain base instead, delete the pedestal in Bambu Studio and import `Base_arrow.stl` (or `Base.stl`) in its place.
   - Plate 2, "Gripper": the two body rails, the two jaws and the pinion at 0.10 mm layers, 2 walls, 25% infill, 5 bottom layers (the gripper settings, set on each object). About 1 h 10 min, 9 g.
     The pinion is small and stands only 11.4 mm tall, and the A1 moves the bed under it, so it can come loose near the end of the print. It gets its own settings: an 8 mm brim that touches the teeth (no gap; trim it off with a knife after printing) and slower moves (outer walls and top surface at 60 mm/s, the rest at 80 mm/s instead of 200–300 mm/s). Clean the plate before printing this one.
 - [`profiles/`](profiles/): Bambu Studio process and filament presets. Import them with File > Import > Import Configs (details in the [profiles README](profiles/README.md)).
