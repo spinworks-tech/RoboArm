@@ -51,7 +51,7 @@ Based on the system profile **0.20mm Standard @Elegoo CC2 0.4 nozzle**, with the
 - The bed temperature depends on the build plate: the value above is for the smooth Cool Plate used here. With another plate (textured PEI, smooth PEI, engineering plate…) pick that plate type in the slicer and use its recommended PLA temperature.
 - Keep the orientation from the file: the rails lie flat on the plate.
 - The fine layers keep the rail profile accurate, so the jaws slide without play.
-- The `.3mf` still contains a tiny stray fragment (about 0.4 × 0.9 × 1.6 mm) next to the rails; the slicer ignores it. The `.stl` is clean.
+- The `.3mf` still contains a tiny stray fragment (about 0.4 × 0.9 × 1.6 mm) next to the rails; the slicer ignores it. The `.stl` had four zero-volume fins (8 triangles) stuck to the rails, which Bambu Studio reported as non-manifold edges and reversed faces; they were removed, and the `.stl` is now clean.
 
 ## Other slicers
 
