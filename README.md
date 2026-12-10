@@ -52,7 +52,7 @@ Each servo has two bus connectors, so one cable runs from the URT-2 adapter to t
 
 ## Getting started
 
-1. **Print the parts.** Open `hardware/print/RoboArm_A1_TexturedPEI.3mf` in Bambu Studio, or slice the STLs with the presets in `hardware/print/profiles/`. See the [print README](hardware/print/README.md).
+1. **Print the parts.** Open `hardware/print/RoboArm_A1_all_parts.3mf` in Bambu Studio (two plates: arm parts and gripper), or slice the STLs with the presets in `hardware/print/profiles/`. See the [print README](hardware/print/README.md).
 2. **Get the hardware.** Everything is listed in [`hardware/BOM.csv`](hardware/BOM.csv).
 3. **Set the servo IDs.** They all ship with the same ID, so do this before chaining them. Connect one servo at a time to the URT-2 and give the servos IDs 1–4 (J1 to J4) in the tab *1 · Servo IDs* of the [console](software/console/README.md):
    ```
