@@ -13,7 +13,10 @@ Each STL is still placed where it was on the original print plate, so import the
 
 ## Printing
 
-- `RoboArm_A1_TexturedPEI.3mf`: Bambu Studio project with all four parts on one plate, for the Bambu Lab A1 (0.4 mm nozzle) and the Textured PEI plate. About 2 h 40 min and 58 g of PLA.
+- `RoboArm_A1_all_parts.3mf`: Bambu Studio project with **every printed part of the arm** on two plates, for the Bambu Lab A1 (0.4 mm nozzle) and the Textured PEI plate.
+  - Plate 1, "Arm parts": base, long bar, block, tall post at 0.20 mm (same settings as below). About 2 h 40 min, 58 g.
+  - Plate 2, "Gripper": the two body rails, the two jaws and the pinion at 0.10 mm layers, 2 walls, 25% infill, 5 bottom layers (the gripper settings, set on each object). About 1 h 10 min, 9 g.
+    The pinion is small and stands only 11.4 mm tall, and the A1 moves the bed under it, so it can come loose near the end of the print. It gets its own settings: an 8 mm brim that touches the teeth (no gap; trim it off with a knife after printing) and slower moves (outer walls and top surface at 60 mm/s, the rest at 80 mm/s instead of 200–300 mm/s). Clean the plate before printing this one.
 - [`profiles/`](profiles/): Bambu Studio process and filament presets. Import them with File > Import > Import Configs (details in the [profiles README](profiles/README.md)).
 
 Main settings: 0.20 mm layers, 3 walls, 15% rectilinear infill, tree supports at 30°, 5 mm outer brim.
