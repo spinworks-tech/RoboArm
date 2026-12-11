@@ -26,6 +26,13 @@ python roboarm_console.py --check    # print what is on the cable and exit (chan
 python roboarm_console.py --port COM5
 ```
 
+With [uv](https://docs.astral.sh/uv/) and the repository's `.venv`, install the requirements into it once, then run:
+
+```
+uv pip install -r requirements.txt
+uv run python roboarm_console.py
+```
+
 - **Linux:** the board appears as `/dev/ttyACM0` (CH343 chip, USB ID `1a86:55d3`). Your user must be in the `dialout` group. Some USB cables only carry power: if `lsusb` does not list `1a86:55d3`, try another cable.
 - **Windows:** pass the COM port with `--port`.
 - The servos must have their own power supply (6 V) to move. Powered only through the USB board they answer at about 4 V: enough to read them and set their IDs, but not to drive the arm.
@@ -56,7 +63,21 @@ python roboarm_console.py --port COM5
 
 ### Centring and the position offset
 
-The STS servos (e.g. STS3215) have a "set this as the middle" command. The HLS table used by the HD1910M doesn't document one. So *Save as centre* writes the **position offset** (address 31) instead. It isn't yet confirmed on the HD1910M which bit holds the offset's sign (bit 15 per the HLS table, bit 11 on STS servos), or which direction the servo applies it in. The console therefore tries each possibility, checks the servo's own position reading after each one, and puts the old offset back if none gives 0°. The message after saving says which encoding worked; please note it in the hardware findings below.
+The STS servos (e.g. STS3215) have a "set this as the middle" command. The HLS table used by the HD1910M doesn't document one. So *Save as centre* writes the **position offset** (address 31) instead. It isn't yet confirmed on the HD1910M which bit holds the offset's sign (bit 15 per the HLS table, bit 11 on STS servos), or which direction the servo applies it in. The console therefore tries each possibility, checks the servo's own position reading after each one, and puts the old offset back if none gives 0°. The message after saving says which encoding worked.
+
+**Found on the first arm (11 December 2026):** the shoulder's saved offset reads `0x8384` (900 steps, sign in **bit 15**) and the arm reads 0° upright, so the HD1910M uses bit 15, as the HLS table says. The console keeps trying all four encodings anyway.
+
+### Force mode: the current's direction
+
+On the HD1910M a **positive current turns the joint towards negative angles**, the opposite of its own position reading. This was measured on the shoulder and felt on the elbow on 11 December 2026. It is the servo's convention, not the way it is mounted, so it is the same on every joint. `CURRENT_SIGN = -1` in `hd1910.py` (and `hd1910.js`) records it, and `arm.py` multiplies every current it sends by it. So a **+** force on screen pushes towards **+** angles, and Force mode's stop before the end of the range watches the correct end. The simulated servos turn the same way.
+
+`measure_free_move.py` measures this, and what Free move needs, on the real arm. It refuses to start unless the shoulder and elbow are at least 15° inside their safe range, and it stops at once if a joint leaves that range or doesn't get back to its start angle:
+
+```
+python measure_free_move.py --direction            # from upright: which way does + current turn the shoulder?
+python measure_free_move.py                        # arm leaning out: the current that carries the shoulder
+python measure_free_move.py --demo                 # on the simulated arm
+```
 
 ### Factory values (read from a new HD1910M, firmware 3.46)
 

@@ -9,7 +9,7 @@ import {
   ADDR_KI_LIVE, ADDR_KP, ADDR_KP_LIVE, ADDR_LOCK, ADDR_MAX_ANGLE, ADDR_MAX_TEMP, ADDR_MAX_TORQUE,
   ADDR_MAX_VOLT, ADDR_MIN_ANGLE, ADDR_MIN_VOLT, ADDR_MODE, ADDR_OFFSET, ADDR_OVERCURRENT_TIME,
   ADDR_PROT_CURRENT, ADDR_TORQUE, ADDR_TORQUE_LIMIT, BROADCAST_ID, CENTER, DEG_PER_STEP, MA_PER_UNIT,
-  MAX_ID, MODE_CURRENT, MODE_POSITION, MODE_SPEED, STEPS_PER_REV, decSm, degToSteps, dpsToSpeedUnits, encSm,
+  CURRENT_SIGN, MAX_ID, MODE_CURRENT, MODE_POSITION, MODE_SPEED, STEPS_PER_REV, decSm, degToSteps, dpsToSpeedUnits, encSm,
   le16, now, roundHalfEven, sleep, speedUnitsToDps, statusProblems, stepsToDeg, u16,
 } from './hd1910.js';
 import { GRAVITY_MODEL } from './gravity-model.js';
@@ -93,6 +93,9 @@ export function addSimGravity(servos, { scale = 1 } = {}) {
     if (s && FREE_JOINTS.includes(j.key)) s.loadMa = () => ((scale * gravityTorques(angles())[i]) / KT_NM_PER_A) * 1000;
   });
 }
+
+/** Force setpoint for the servo: mA towards + angles -> signed register units (see CURRENT_SIGN). */
+export const currentUnits = (ma) => Math.round((CURRENT_SIGN * ma) / MA_PER_UNIT) || 0;
 
 const r1dp = (x) => Math.round(x * 10) / 10;
 const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
@@ -311,7 +314,7 @@ export class Arm {
       for (const st of sts) {
         await this._setMode(st, MODE_CURRENT);          // motor off first, as for every mode change
         const { ma } = cur[st.joint.key];
-        await this.bus.w2(st.id, ADDR_GOAL_CURRENT, encSm(Math.round(ma / MA_PER_UNIT)));
+        await this.bus.w2(st.id, ADDR_GOAL_CURRENT, encSm(currentUnits(ma)));
         if (this.stops !== stops) return 'Free move not started, because STOP was pressed.';
         st.torque = await this.bus.w1(st.id, ADDR_TORQUE, 1);
         st.forceMa = ma;
@@ -371,7 +374,7 @@ export class Arm {
     for (const st of sts) {
       const key = st.joint.key, c = cur[key];
       if (c.ma !== free.sent[key]) {
-        await this.bus.w2(st.id, ADDR_GOAL_CURRENT, encSm(Math.round(c.ma / MA_PER_UNIT)));
+        await this.bus.w2(st.id, ADDR_GOAL_CURRENT, encSm(currentUnits(c.ma)));
         free.sent[key] = st.forceMa = c.ma;
       }
       if (c.wall && !free.wall[key]) events.push(`${st.label} is near the end of its safe range: it pushes back.`);
@@ -494,7 +497,7 @@ export class Arm {
       if (st.mode !== MODE_CURRENT || !st.torque) {
         return `Force set to ${sgn(st.forceMa, 0)} mA. Press Hold to power the motor.`;
       }
-      await this.bus.w2(st.id, ADDR_GOAL_CURRENT, encSm(units));
+      await this.bus.w2(st.id, ADDR_GOAL_CURRENT, encSm(CURRENT_SIGN * units));
       return `${st.label} pushing with ${sgn(st.forceMa, 0)} mA.`;
     });
   }

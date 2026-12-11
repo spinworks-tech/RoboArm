@@ -2,10 +2,14 @@
 // and stays where it is left. The logic is in arm.js (startFreeMove, freeMoveCurrents); this file
 // only draws the tab. Strength and the "push the other way" choices are remembered in the browser.
 import { FREE_JOINTS, JOINTS, KT_NM_PER_A, gravityTorques } from './arm.js';
+import { CURRENT_SIGN } from './hd1910.js';
 
-const STORE = 'roboarm-free-move';
+// v2: the servos' reversed current direction is now built in (CURRENT_SIGN), so ticks saved
+// before that (v1) would reverse it a second time: they are not read
+const STORE = 'roboarm-free-move-v2';
 const DEFAULTS = { strength: 0.25, flip: {} };
 const STEP = 0.05;
+const MAX_STRENGTH = 2.5;
 
 const $ = (sel, root) => root.querySelector(sel);
 const sgn = (x, d = 0) => `${x >= 0 ? '+' : '−'}${Math.abs(x).toFixed(d)}`;
@@ -32,10 +36,10 @@ export function createFreePanel({ root, getArm, run, say, ask }) {
         <span class="free-state badge off">off</span>
       </label>
       <label class="free-strength">How much of the arm's weight the motors carry: <strong data-val></strong>
-        <input type="range" data-act="strength" min="0" max="150" step="5" title="↑ ↓">
+        <input type="range" data-act="strength" min="0" max="${MAX_STRENGTH * 100}" step="5" title="↑ ↓">
       </label>
-      <small class="muted">Start low and raise it until the arm stays where you leave it. Too low and it sinks;
-        too high and it drifts upwards.</small>
+      <small class="muted">Raise it until the arm stays where you leave it. Too low and it sinks;
+        too high and it drifts upwards. On the first arm it needed about 150 % or more.</small>
     </article>
     <article class="notice free-warn">
       <ul>
@@ -66,7 +70,7 @@ export function createFreePanel({ root, getArm, run, say, ask }) {
     <details class="free-help">
       <summary>First time? Check each motor's direction</summary>
       <ol>
-        <li>Keep the weight setting low (25 %) and hold the arm out in front with one hand.</li>
+        <li>Hold the arm out in front with one hand, with the weight setting at 25 %.</li>
         <li>Switch Free move on. The arm should feel <strong>lighter</strong>.</li>
         <li>If the shoulder or the elbow feels <strong>heavier</strong> instead, switch Free move off, tick
           <em>Push the other way</em> for that joint, and try again.</li>
@@ -85,7 +89,7 @@ export function createFreePanel({ root, getArm, run, say, ask }) {
   }
 
   function setStrength(x) {
-    opts.strength = Math.max(0, Math.min(1.5, Math.round(x * 100) / 100));
+    opts.strength = Math.max(0, Math.min(MAX_STRENGTH, Math.round(x * 100) / 100));
     save();
     showStrength();
     arm()?.setFreeMove({ strength: opts.strength });
@@ -138,7 +142,7 @@ export function createFreePanel({ root, getArm, run, say, ask }) {
       cell('angle').textContent = live ? `${sgn(st.angle, 1)}°` : 'not connected';
       const free = FREE_JOINTS.includes(j.key);
       cell('need').textContent = free && live ? `${sgn((tau[i] / KT_NM_PER_A) * 1000)} mA` : free ? '—' : 'none';
-      cell('now').textContent = live ? `${sgn(st.fb.current)} mA` : '—';
+      cell('now').textContent = live ? `${sgn(CURRENT_SIGN * st.fb.current)} mA` : '—';
       let does = '—';
       if (on) {
         if (j.key === 'J1') does = st.torque ? 'Holding' : 'Turns freely (motor off)';

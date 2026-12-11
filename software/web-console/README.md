@@ -44,10 +44,10 @@ The motors carry the arm's weight, so you can move it by hand and it stays where
 
 1. Hold the arm with one hand and switch **Free move** on (or press <kbd>F</kbd>). The page asks first.
 2. The shoulder and elbow switch to force mode. About 20 times a second they get the current that carries their weight in the pose just read. The base relaxes, so it turns by hand. The gripper stays as it was.
-3. **How much of the arm's weight the motors carry** starts at 25 %. Raise it (<kbd>↑</kbd>) until the arm stays where you leave it. Too low and it sinks; too high and it drifts up.
+3. **How much of the arm's weight the motors carry** starts at 25 % and goes up to 250 %. Raise it (<kbd>↑</kbd>) until the arm stays where you leave it. Too low and it sinks; too high and it drifts up. On the first arm it needed about 145 %, and more with the arm straight out: the motors give less force per mA than the estimate, which is still to be measured.
 4. Switch it off: the shoulder and elbow hold where they are.
 
-The first time, check each motor's direction: at a low setting the arm should feel *lighter*. If a joint feels heavier, tick **Push the other way** for it. The setting and the ticks are kept in the browser.
+The HD1910M's reversed current direction is built in (see [Force mode: the current's direction](../console/README.md#force-mode-the-currents-direction)), so the arm should feel *lighter* as soon as Free move is on. If a joint feels heavier, tick **Push the other way** for it. The setting and the ticks are kept in the browser. Ticks saved before the direction was built in are not used, since they would reverse it a second time.
 
 - **STOP lets the arm drop**, because it switches every motor off. Hold the arm first.
 - Near the end of its range a joint meets a **soft wall**: in the last 10° it gets an extra push back (50 mA per degree, plus some against its speed, at most 300 mA). It stays in force mode, so it lets go as soon as you pull the joint back.
@@ -160,5 +160,4 @@ npm test          # or: node --test tests/*.test.mjs
 
 - The whole page with the URT-2 and the 6 V supply, in Chrome on Linux and on Windows (issue #10).
 - Whether 50 ms is the right time limit for a reply over USB in Chrome. It is in `PacketLink` (`js/feetech.js`).
-- Free move (issue #15): whether a positive current pushes each joint towards positive angles, how stiff the gearbox is with the motor at 0 mA, kt, and the real link masses. Start at 25 %.
-- Which offset encoding *Save as centre* reports on the HD1910M. See [the console README](../console/README.md#centring-and-the-position-offset).
+- Free move (issue #15): the real torque per mA (kt) and gearbox friction (`../console/measure_free_move.py`), and the real link masses. The current's direction is known (reversed, built in) for the shoulder and elbow. The base and gripper are assumed the same, since it is the servo's own convention.

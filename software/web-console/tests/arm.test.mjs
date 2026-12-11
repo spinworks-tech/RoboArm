@@ -187,6 +187,19 @@ for (const [stackName, makeTransport] of Object.entries(STACKS)) {
       assert.ok(st.angle <= JOINTS[1].maxDeg + 1);
     });
 
+    test('force mode: + pushes towards + angles, and stops before the end of the range', async () => {
+      // the simulated servo, like the HD1910M, turns the opposite way to the current's sign
+      const { arm } = await makeArm([new SimServo(2, { startPos: posFromDeg(100) })]);
+      const st = arm.state('J2');
+      await arm.setMode(st, MODE_CURRENT);
+      await arm.hold(st, true);
+      await arm.setForce(st, 400);
+      const events = await settle(arm, 1.5);
+      assert.ok(events.some((e) => e.includes('safe limit (+120')), events.join('; '));
+      assert.ok(st.angle > 100 && st.angle <= JOINTS[1].maxDeg + 1, `angle ${st.angle}`);
+      assert.equal(st.forceMa, 0);
+    });
+
     test('force mode is capped', async () => {
       const { arm } = await makeArm([new SimServo(4)]);
       const st = arm.state('J4');

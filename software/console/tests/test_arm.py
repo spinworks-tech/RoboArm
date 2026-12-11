@@ -129,6 +129,24 @@ def test_speed_mode_stops_at_limit():
     assert st.angle <= JOINTS[1].max_deg + 1
 
 
+def test_force_mode_direction_and_limit():
+    """+ pushes towards + angles (the simulated servo, like the HD1910M, turns against the current's sign),
+    and the watchdog stops it before the end of the range."""
+    arm, _ = make_arm([SimServo(2, start_pos=pos_from_deg(100))])
+    st = arm.state("J2")
+    arm.set_mode(st, MODE_CURRENT)
+    arm.hold(st, True)
+    arm.set_force(st, 400)
+    events = []
+    end = time.monotonic() + 1.5
+    while time.monotonic() < end:
+        events += arm.poll()
+        time.sleep(0.01)
+    assert any("safe limit (+120" in e for e in events), events
+    assert 100 < st.angle <= JOINTS[1].max_deg + 1
+    assert st.force_ma == 0
+
+
 def test_force_mode_capped():
     arm, _ = make_arm([SimServo(4)])
     st = arm.state("J4")

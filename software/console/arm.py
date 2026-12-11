@@ -16,7 +16,7 @@ from hd1910 import (
     ADDR_DEADZONE_NEG, ADDR_DEADZONE_POS, ADDR_GOAL_CURRENT, ADDR_ID, ADDR_KD, ADDR_KD_LIVE, ADDR_KI,
     ADDR_KI_LIVE, ADDR_KP, ADDR_KP_LIVE, ADDR_LOCK, ADDR_MAX_ANGLE, ADDR_MAX_TEMP, ADDR_MAX_TORQUE,
     ADDR_MAX_VOLT, ADDR_MIN_ANGLE, ADDR_MIN_VOLT, ADDR_MODE, ADDR_OFFSET, ADDR_OVERCURRENT_TIME,
-    ADDR_PROT_CURRENT, ADDR_TORQUE, ADDR_TORQUE_LIMIT, BROADCAST_ID, CENTER, DEG_PER_STEP, MA_PER_UNIT,
+    ADDR_PROT_CURRENT, ADDR_TORQUE, ADDR_TORQUE_LIMIT, BROADCAST_ID, CENTER, CURRENT_SIGN, DEG_PER_STEP, MA_PER_UNIT,
     MAX_ID, MODE_CURRENT, MODE_POSITION, MODE_SPEED, STEPS_PER_REV, Bus, Feedback, deg_to_steps,
     dps_to_speed_units, enc_sm, le16, speed_units_to_dps, status_problems, steps_to_deg, u16,
 )
@@ -115,6 +115,11 @@ def add_sim_gravity(servos, scale: float = 1.0) -> None:
     for i, j in enumerate(JOINTS):
         if j.id in by_id and j.key in FREE_JOINTS:
             by_id[j.id].load_ma = lambda i=i: scale * gravity_torques(angles())[i] / KT_NM_PER_A * 1000.0
+
+
+def current_units(ma: float) -> int:
+    """Force setpoint for the servo: mA towards + angles -> signed register units (see CURRENT_SIGN)."""
+    return int(round(CURRENT_SIGN * ma / MA_PER_UNIT))
 
 
 def deg_from_pos(pos: int) -> float:
@@ -355,7 +360,7 @@ class Arm:
             for st in sts:
                 self.set_mode(st, MODE_CURRENT)          # motor off first, as for every mode change
                 ma = cur[st.joint.key][0]
-                self.bus.w2(st.id, ADDR_GOAL_CURRENT, enc_sm(int(round(ma / MA_PER_UNIT))))
+                self.bus.w2(st.id, ADDR_GOAL_CURRENT, enc_sm(current_units(ma)))
                 st.torque = self.bus.w1(st.id, ADDR_TORQUE, 1)
                 st.force_ma = free["sent"][st.joint.key] = ma
             base = self.state("J1")
@@ -411,7 +416,7 @@ class Arm:
             key = st.joint.key
             ma, wall = cur[key]
             if ma != free["sent"].get(key):
-                self.bus.w2(st.id, ADDR_GOAL_CURRENT, enc_sm(int(round(ma / MA_PER_UNIT))))
+                self.bus.w2(st.id, ADDR_GOAL_CURRENT, enc_sm(current_units(ma)))
                 free["sent"][key] = st.force_ma = ma
             if wall and not free["wall"].get(key):
                 events.append(f"{st.label} is near the end of its safe range: it pushes back.")
@@ -513,7 +518,7 @@ class Arm:
             st.force_ma = units * MA_PER_UNIT
             if st.mode != MODE_CURRENT or not st.torque:
                 return f"Force set to {st.force_ma:+.0f} mA. Press Hold to power the motor."
-            self.bus.w2(st.id, ADDR_GOAL_CURRENT, enc_sm(units))
+            self.bus.w2(st.id, ADDR_GOAL_CURRENT, enc_sm(CURRENT_SIGN * units))
             return f"{st.label} pushing with {st.force_ma:+.0f} mA."
 
     def set_move_speed(self, st: JointState, dps: float) -> None:
