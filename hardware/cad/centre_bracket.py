@@ -20,7 +20,13 @@ that slides onto the bar from behind (from -y):
   Ø1.75 mm pilot holes, 5 mm deep, in the base plate (the plate is 6.5 mm thick, so
   they don't reach the servo board under it).
 
-J3 (elbow) and J4 are not held by this bracket.
+Above the J3 servo the spine goes on up and a second pair of walls straddles the
+forearm (the same 16 x 4.8 mm section, faces at y = 14.3 and 19.1, z 176 .. 230) with
+0.1 mm of play a side: this sets J3, to about 0.15° (0.1 mm at 40 mm from the J3
+axis). These walls never cross the forearm's outline, so they slide past it: the
+bracket goes on along the arrow, from behind, and only the lower walls wedge.
+
+J4 (the gripper) is not held.
 
 Printing: `centre_bracket_print` is the same part lying on its back, as it prints
 (no supports). PLA, 0.20 mm layers.
@@ -45,6 +51,10 @@ GRIP_Z = (80.0, 128.0)      # height of the walls: above the J2 bracket (z 73), 
 WALL_OUT = 14.0             # outer half width of the walls and spine
 SPINE_Y = (-25.5, -20.5)    # spine, behind the bar (screw heads on the bar's back face clear it)
 MOUTH_Y = -12.5             # front end of the walls (just short of the bar's front face)
+FORE = dict(half=8.0, back=14.3, front=19.1)   # forearm between its round ends (z 176 .. 230)
+FORE_Z = (180.0, 230.0)     # forearm walls: above the J3 servo (z 174.5), under the J4 plate (z 236.8)
+FORE_PLAY = 0.1             # play a side between the forearm and its walls
+SPINE_TOP = 232.0           # top of the spine, under the J4 plate
 FOOT = dict(x=26.0, y=(-25.5, -13.0), t=5.0)
 KEY = dict(half=0.6, depth=0.45, y=(-23.0, -15.0))   # rib in the arrow's groove
 SCREW_X = 21.0              # screw slots at x = ±21
@@ -69,7 +79,7 @@ def bracket_body():
     foot = bd.Pos(0, sum(FOOT["y"]) / 2, z0 + FOOT["t"] / 2) * bd.Box(
         2 * FOOT["x"], FOOT["y"][1] - FOOT["y"][0], FOOT["t"])
     # Spine standing behind the bar
-    spine_h = GRIP_Z[1] - z0
+    spine_h = SPINE_TOP - z0
     spine = bd.Pos(0, sum(SPINE_Y) / 2, z0 + spine_h / 2) * bd.Box(
         2 * WALL_OUT, SPINE_Y[1] - SPINE_Y[0], spine_h)
     # The two walls: plan view is a U whose inner faces taper (1:10) towards the spine
@@ -83,10 +93,23 @@ def bracket_body():
             pts.reverse()  # mirrored outline runs clockwise: extrude would go down, not up
         # Profile drawn at z = 0, then moved up: placed by hand, as checked in centre_bracket()
         walls.append(bd.Pos(0, 0, GRIP_Z[0]) * bd.extrude(bd.Polygon(*pts, align=None), wall_h))
-    body = foot + spine + walls[0] + walls[1]
+    # Forearm walls: straight, from the spine to the forearm's front face
+    fore_in, fore_out = FORE["half"] + FORE_PLAY, WALL_OUT
+    for s in (1, -1):
+        walls.append(bd.Pos(s * (fore_in + fore_out) / 2, (SPINE_Y[1] + FORE["front"]) / 2,
+                            sum(FORE_Z) / 2) * bd.Box(fore_out - fore_in,
+                                                      FORE["front"] - SPINE_Y[1],
+                                                      FORE_Z[1] - FORE_Z[0]))
+    body = foot + spine
+    for w in walls:
+        body += w
     # Lead-in at the mouth: 1 mm chamfer on the walls' inner front edges
     mouth = body.edges().filter_by(bd.Axis.Z).filter_by(
         lambda e: abs(e.center().Y - MOUTH_Y) < 1e-3 and abs(e.center().X) < WALL_OUT - 1)
+    body = bd.chamfer(mouth, 1.0)
+    mouth = body.edges().filter_by(bd.Axis.Z).filter_by(
+        lambda e: abs(e.center().Y - FORE["front"]) < 1e-3 and abs(e.center().X) < WALL_OUT - 1)
+    assert len(mouth) == 2
     body = bd.chamfer(mouth, 1.0)
     # Gussets between foot and spine at the sides (stiffen the spine along y)
     for s in (1, -1):
@@ -125,7 +148,7 @@ def centre_bracket():
     assert 2 * KEY["half"] < 2 * GROOVE_HALF and KEY["depth"] < GROOVE_DEPTH
     assert KEY["y"][0] - SLOT["travel"] > GROOVE_Y[0] and KEY["y"][1] + SLOT["travel"] <= GROOVE_Y[1]
     assert abs(half_gap(BAR_BACK) - BAR_HALF) < 1e-9
-    assert bb.max.Z <= GRIP_Z[1] + 1e-6
+    assert bb.max.Z <= SPINE_TOP + 1e-6 and SPINE_TOP < 236.8
     # Each feature where it is meant to be (a misplaced profile once put the walls 35 mm low)
     inside = lambda *p: b.is_inside(bd.Vector(*p), tolerance=1e-4)
     for s in (1, -1):
@@ -134,7 +157,12 @@ def centre_bracket():
         assert not inside(s * (half_gap(-16.8) - 0.05), -16.8, 100), "slot narrower than the bar"
         assert inside(s * (half_gap(-16.8) + 0.05), -16.8, 100), "slot wider than the bar"
         assert inside(s * (WALL_OUT - 2), -18, PLATE_TOP + FOOT["t"] + 2), "gusset missing"
-    assert not inside(0, -15, 100) and inside(0, -23, 100)
+        assert inside(s * 11, 16, 200), "forearm wall missing"
+        assert not inside(s * 11, 16, FORE_Z[0] - 1), "forearm wall reaches the J3 servo"
+        assert not inside(s * (FORE["half"] + FORE_PLAY - 0.02), 16, 200), "forearm gap too narrow"
+        assert inside(s * (FORE["half"] + FORE_PLAY + 0.02), 16, 200), "forearm gap too wide"
+    assert not inside(0, -15, 100) and inside(0, -23, 100) and inside(0, -23, 230)
+    assert not inside(0, 16, 200)
     return b
 
 

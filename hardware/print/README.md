@@ -9,7 +9,7 @@
 | `Part_A_long_bar.stl` | 126.5 × 24 × 6.5 | Arm link |
 | `Part_B_block.stl` | 42 × 27 × 42 | |
 | `Part_C_tall_post.stl` | 24 × 38 × 87.6 | Post on a 4.8 mm flange (two touching bodies in one file) |
-| `Centre_bracket.stl` | 52 × 122 × 13 | Holds the arm upright (every joint at 0°) while you centre the servos. Slide it onto the upper arm from the arrow side until it wedges, then screw it to the pedestal: a rib under its foot runs in the arrow, and two M2 self-tapping screws (M2×10) go through its slots into the pedestal's two holes beside the arrow. A pedestal printed before 2026-12-11 has no holes: drill them, Ø1.75 mm and 5 mm deep, 19.25 mm from the J1 axis along the arrow and 21 mm either side of it. Holds the shoulder and the base turn, not the elbow. Needs the pedestal (`Base_arrow.stl`): the plain base has no arrow. Lies on its back for printing. Source: [`hardware/cad/centre_bracket.py`](../cad/centre_bracket.py) |
+| `Centre_bracket.stl` | 52 × 226 × 44.6 | Holds the arm upright (every joint at 0°) while you centre the servos. Slide it along the arrow onto the arm from behind until the upper arm wedges in its lower U (the upper U goes round the forearm), then screw it to the pedestal: a rib under its foot runs in the arrow, and two M2 self-tapping screws (M2×10) go through its slots into the pedestal's two holes beside the arrow. A pedestal printed before 2026-12-11 has no holes: drill them, Ø1.75 mm and 5 mm deep, 19.25 mm from the J1 axis along the arrow and 21 mm either side of it. Holds the base turn, the shoulder and the elbow; not the gripper. Needs the pedestal (`Base_arrow.stl`): the plain base has no arrow. Lies on its back for printing. Source: [`hardware/cad/centre_bracket.py`](../cad/centre_bracket.py) |
 
 Except for `Base_arrow.stl`, each STL is still placed where it was on the original print plate, so import them together to get that layout back.
 
@@ -17,7 +17,7 @@ Except for `Base_arrow.stl`, each STL is still placed where it was on the origin
 
 ![The centre bracket (orange) on the pedestal (blue), holding the arm in its reference pose](../../docs/images/centre_bracket_render.png)
 
-Put the arm straight up (every joint at 0°), slide the bracket onto the upper arm from the arrow side, push until the arm wedges in the U, then tighten the two M2 screws. Now centre the servos. The bracket holds the shoulder and the base turn; line up the elbow by eye.
+Put the arm straight up (every joint at 0°). Stand the bracket on the base behind the arm, with the rib under its foot in the arrow, and slide it along the arrow towards the arm: the upper U goes round the forearm, and the lower U closes on the upper arm until it wedges. Tighten the two M2 screws, then centre the servos. The bracket holds the base turn, the shoulder and the elbow; the gripper is free.
 
 ## Printing
 
