@@ -46,6 +46,10 @@ export const MODE_POSITION = 0, MODE_SPEED = 1, MODE_CURRENT = 2, MODE_PWM = 3;
 export const STEPS_PER_REV = 4096;
 export const CENTER = 2048;               // the arm is upright when every joint is here
 export const MA_PER_UNIT = 6.5;
+// Force mode: a positive current turns an HD1910M towards NEGATIVE angles (measured on the shoulder
+// and felt on the elbow, 2026-12-11; it is the servo's own convention, so the same on every joint).
+// arm.js multiplies every current it sends by this, so a + force on screen means towards + angles.
+export const CURRENT_SIGN = -1;
 export const STEPS_PER_SPEED_UNIT = 50;   // measured: speed 1 ~ 50 steps/s
 export const DEG_PER_STEP = 360 / STEPS_PER_REV;
 
@@ -170,7 +174,8 @@ export class SimServo {
     } else if (on && mode === MODE_SPEED) {
       if (limitMa > frictionMa) v = decSm(this.r2(ADDR_GOAL_SPEED)) * STEPS_PER_SPEED_UNIT;
     } else if (on && mode === MODE_CURRENT) {
-      const i = decSm(this.r2(ADDR_GOAL_CURRENT)) * MA_PER_UNIT - (this.loadMa ? this.loadMa() : 0);
+      // like the HD1910M: the current turns the joint the opposite way to its sign (CURRENT_SIGN)
+      const i = CURRENT_SIGN * decSm(this.r2(ADDR_GOAL_CURRENT)) * MA_PER_UNIT - (this.loadMa ? this.loadMa() : 0);
       v = Math.sign(i || 1) * Math.max(0, Math.abs(i) - frictionMa) * 3;
     } else if (on && mode === MODE_PWM) {
       v = decSm(this.r2(ADDR_GOAL_CURRENT), 10) / 1000 * 3000;

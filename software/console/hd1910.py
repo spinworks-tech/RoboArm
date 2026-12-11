@@ -56,6 +56,10 @@ MODE_POSITION, MODE_SPEED, MODE_CURRENT, MODE_PWM = 0, 1, 2, 3
 STEPS_PER_REV = 4096
 CENTER = 2048                # the servo's middle position; the arm is upright when every joint is here
 MA_PER_UNIT = 6.5
+# Force mode: a positive current turns an HD1910M towards NEGATIVE angles (measured on the shoulder
+# and felt on the elbow, 2026-12-11; it is the servo's own convention, so the same on every joint).
+# arm.py multiplies every current it sends by this, so a + force on screen means towards + angles.
+CURRENT_SIGN = -1
 STEPS_PER_SPEED_UNIT = 50    # measured: speed 1 ~ 50 steps/s (0.732 rpm, matching the HLS table)
 DEG_PER_STEP = 360.0 / STEPS_PER_REV
 
@@ -247,7 +251,8 @@ class SimServo:
             if limit_ma > friction_ma:
                 v = dec_sm(self.r2(ADDR_GOAL_SPEED)) * STEPS_PER_SPEED_UNIT
         elif on and mode == MODE_CURRENT:
-            i = dec_sm(self.r2(ADDR_GOAL_CURRENT)) * MA_PER_UNIT - (self.load_ma() if self.load_ma else 0.0)
+            # like the HD1910M: the current turns the joint the opposite way to its sign (CURRENT_SIGN)
+            i = CURRENT_SIGN * dec_sm(self.r2(ADDR_GOAL_CURRENT)) * MA_PER_UNIT - (self.load_ma() if self.load_ma else 0.0)
             v = math.copysign(max(0.0, abs(i) - friction_ma) * 3.0, i)
         elif on and mode == MODE_PWM:
             v = dec_sm(self.r2(ADDR_GOAL_CURRENT), 10) / 1000.0 * 3000.0
