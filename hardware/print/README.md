@@ -13,6 +13,12 @@
 
 Except for `Base_arrow.stl`, each STL is still placed where it was on the original print plate, so import them together to get that layout back.
 
+## Centre bracket
+
+![The centre bracket (orange) on the pedestal (blue), holding the arm in its reference pose](../../docs/images/centre_bracket_render.png)
+
+Put the arm straight up (every joint at 0°), slide the bracket onto the upper arm from the arrow side, push until the arm wedges in the U, then tighten the two M2 screws. Now centre the servos. The bracket holds the shoulder and the base turn; line up the elbow by eye.
+
 ## Printing
 
 - `RoboArm_A1_all_parts.3mf`: Bambu Studio project with **every printed part of the arm** on two plates, for the Bambu Lab A1 (0.4 mm nozzle) and the Textured PEI plate.
