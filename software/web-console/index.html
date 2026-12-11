@@ -115,10 +115,25 @@
             the part so that the arm points straight up.</li>
           <li><strong>Already assembled?</strong> Nudge the joint until it points straight up, then press
             <strong>Save as centre</strong>. The servo remembers it after power-off.</li>
+          <li><strong>Have the centre bracket?</strong> Put the arm straight up and fit the bracket: it holds the base,
+            shoulder and elbow at 0°. Then press <strong>Centre ALL</strong>: one press saves all three. The gripper
+            is not changed.</li>
         </ul>
         <p class="intro">The nudge buttons switch the motor on. Press <strong>Relax</strong> (or Space) to switch it off.</p>
+        <button id="cbracket" class="warning">Centre ALL (bracket on)</button>
         <div id="center-rows"></div>
         <button id="cgo-all">Move ALL joints to centre</button>
+        <h4>Gripper: closed and open</h4>
+        <p class="intro">The gripper has no “straight up”, so it is set from its two ends. Its motor stays off: move it by hand.</p>
+        <ol class="intro">
+          <li>Close it <strong>tight</strong>, then press <strong>Save closed</strong>.</li>
+          <li>Open it <strong>all the way</strong>, then press <strong>Save open</strong>.</li>
+        </ol>
+        <p class="intro">The servo then never drives the gripper past these two ends.</p>
+        <div role="group" style="max-width: 24rem">
+          <button id="cgrip-closed" class="warning">Save closed</button>
+          <button id="cgrip-open" class="warning">Save open</button>
+        </div>
       </section>
 
       <!-- 3 · Move: filled in by js/move-panel.js -->

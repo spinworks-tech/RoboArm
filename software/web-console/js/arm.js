@@ -38,6 +38,12 @@ export const LOOKAHEAD_S = 0.15;           // speed/force watchdog: stop this fa
 // Tested in software/simulation/mujoco/free_move.py before it came here: keep the numbers in step.
 export const KT_NM_PER_A = 0.65;           // motor torque per amp (estimate from the nameplate)
 export const FREE_JOINTS = ['J2', 'J3'];   // shoulder and elbow carry the arm; the base and gripper don't
+export const BRACKET_JOINTS = ['J1', 'J2', 'J3'];  // the centre bracket holds these at 0°; the gripper stays free
+// Gripper calibration: closed tight, then fully open, by hand. Closed is J4's top end in the MuJoCo model
+// (fingers touching); fully open is its other end, about 151° away.
+export const GRIPPER_CLOSED_DEG = 71.4;
+export const GRIPPER_TRAVEL_DEG = 151.2;   // closed to fully open in the model (J4 range -79.8 .. +71.4°)
+export const GRIPPER_OPEN_MARGIN_DEG = 2;  // the open limit stops this short of the end, so the motor never stalls on it
 export const FREE_MOVE = {
   capMa: 600,          // most current free move sends
   wallDeg: 10,         // soft wall: starts this far inside each end of the safe range...
@@ -569,12 +575,13 @@ export class Arm {
    * is applied has been confirmed on the HD1910M, so each candidate is written and checked against
    * the servo's own reading; the original offset is put back if none works.
    */
-  centerHere(st) {
+  centerHere(st, targetDeg = 0) {
     const stops = this.stops;
-    return this.lock.run(() => this.bus.exclusive((t) => this._centerHere(st, t, stops)));
+    return this.lock.run(() => this.bus.exclusive((t) => this._centerHere(st, t, stops, targetDeg)));
   }
 
-  async _centerHere(st, t, stops) {
+  /** With targetDeg, the present position is made to read that angle instead of 0° (the gripper's closed end). */
+  async _centerHere(st, t, stops, targetDeg = 0) {
     // runs with the cable to itself (bus.exclusive), so it talks to the transport t directly
     const sid = st.id;
     const r2 = async (a) => { const d = await t.read(sid, a, 2); return d ? u16(d) : null; };
@@ -600,7 +607,8 @@ export class Arm {
         await w2(ADDR_OFFSET, orig);
         return [false, `${st.label} stopped answering; offset left unchanged.`];
       }
-      d = mod(pos, STEPS_PER_REV) - CENTER;          // -2048..2047 steps
+      const goal = CENTER + degToSteps(targetDeg);
+      d = mod(pos - goal + STEPS_PER_REV / 2, STEPS_PER_REV) - STEPS_PER_REV / 2;   // -2048..2047 steps
       if (Math.abs(d) <= 1) {
         found = [0, 'none needed'];
       } else {
@@ -613,7 +621,7 @@ export class Arm {
           await w2(ADDR_OFFSET, raw);
           await sleep(50);
           const p = await presentPos();
-          if (p !== null && Math.abs(degFromPos(p)) <= 3 * DEG_PER_STEP) {
+          if (p !== null && Math.abs(degFromPos(p) - targetDeg) <= 3 * DEG_PER_STEP) {
             found = [raw, how];
             break;
           }
@@ -626,7 +634,7 @@ export class Arm {
     } finally {
       await w1(ADDR_LOCK, 1);
     }
-    st.goalDeg = 0;
+    st.goalDeg = targetDeg;
     if (wasHolding && this.stops === stops) {
       // the same as _hold(st, true), but on the transport we already have
       const pos = await presentPos();
@@ -635,7 +643,96 @@ export class Arm {
         st.torque = await w1(ADDR_TORQUE, 1);
       }
     }
-    return [true, `${st.label}: this position is now the centre (0°). Moved the zero by ${sgn(stepsToDeg(d))}° (${found[1]}).`];
+    const now = targetDeg === 0 ? 'the centre (0°)' : `${sgn(targetDeg)}°`;
+    return [true, `${st.label}: this position is now ${now}. Moved the zero by ${sgn(stepsToDeg(d))}° (${found[1]}).`];
+  }
+
+  /**
+   * Centre ALL, for the centre bracket (hardware/print/Centre_bracket.stl), which holds the base,
+   * shoulder and elbow at 0°: save the present position of each as its centre. Resolves to [ok, message].
+   *
+   * All three must answer, or nothing is saved. Free move ends and the three motors switch off (the
+   * bracket holds the arm; a motor holding would push against it). The joints are saved one by one
+   * with _centerHere, stopping at the first that fails or at a STOP, then read back: each must be at
+   * 0°. The gripper is not changed: the bracket doesn't hold it.
+   */
+  centerAllHere() {
+    const stops = this.stops;
+    return this.lock.run(async () => {
+      const sts = BRACKET_JOINTS.map((k) => this.state(k));
+      const missing = sts.filter((s) => !s.online).map((s) => s.label);
+      if (missing.length) return [false, `Nothing saved: ${missing.join(', ')} not connected.`];
+      this.free = null;
+      for (const s of sts) {
+        await this.bus.w1(s.id, ADDR_TORQUE, 0);
+        s.torque = false;
+      }
+      const done = [];
+      const saved = () => (done.length ? ` Saved before it: ${done.join(', ')}.` : ' Nothing was saved.');
+      for (const s of sts) {
+        if (this.stops !== stops) return [false, `Centre ALL stopped, because STOP was pressed.${saved()}`];
+        const [ok, msg] = await this.bus.exclusive((t) => this._centerHere(s, t, stops));
+        if (!ok) return [false, `${msg}${saved()} The joints after it were not changed.`];
+        done.push(s.label);
+      }
+      const bad = [];
+      for (const s of sts) {
+        const fb = await this.bus.feedback(s.id);
+        if (!fb || Math.abs(degFromPos(fb.pos)) > 3 * DEG_PER_STEP) bad.push(s.label);
+        else s.fb = fb;
+      }
+      if (bad.length) {
+        return [false, `Saved, but ${bad.join(', ')} do not read 0° now. Check that the bracket is on and the arm didn't move, then press Centre ALL again.`];
+      }
+      return [true, 'Base, shoulder and elbow: this position is now their centre (0°), saved in the servos. Their motors are off. The gripper was not changed.'];
+    });
+  }
+
+  /**
+   * Gripper calibration, step 1: the gripper is closed tight (by hand, motor off). This position becomes
+   * GRIPPER_CLOSED_DEG, as in the simulator, and the servo's highest allowed angle. Resolves to [ok, message].
+   */
+  gripperClosedHere() {
+    const stops = this.stops;
+    return this.lock.run(async () => {
+      const st = this.state('J4');
+      if (!st.online) return [false, `${st.label} is not connected.`];
+      await this.bus.w1(st.id, ADDR_TORQUE, 0);
+      st.torque = false;
+      const [ok, msg] = await this.bus.exclusive((t) => this._centerHere(st, t, stops, GRIPPER_CLOSED_DEG));
+      if (!ok) return [false, msg];
+      const [ok2, msg2] = await this._writeSettings(st.id, { max_angle: GRIPPER_CLOSED_DEG });
+      if (!ok2) return [false, `Gripper: closed is set, but saving it as the highest angle failed: ${msg2}`];
+      return [true, `Gripper: closed is saved (it reads ${sgn(GRIPPER_CLOSED_DEG)}°, as in the simulator). Now open it fully by hand and press Save open.`];
+    });
+  }
+
+  /**
+   * Gripper calibration, step 2: the gripper is fully open (by hand, motor off). Saves the servo's lowest
+   * allowed angle GRIPPER_OPEN_MARGIN_DEG short of here, and reports the travel. Resolves to [ok, message].
+   */
+  gripperOpenHere() {
+    return this.lock.run(async () => {
+      const st = this.state('J4');
+      if (!st.online) return [false, `${st.label} is not connected.`];
+      await this.bus.w1(st.id, ADDR_TORQUE, 0);
+      st.torque = false;
+      const fb = await this.bus.feedback(st.id);
+      if (!fb) return [false, `${st.label} does not answer.`];
+      st.fb = fb;
+      const a = degFromPos(fb.pos);
+      const travel = GRIPPER_CLOSED_DEG - a;
+      if (travel < GRIPPER_TRAVEL_DEG / 2) {
+        return [false, `Gripper: it reads ${sgn(r1dp(a))}°, only ${travel.toFixed(0)}° from closed. Open it fully and press Save open again. (Save closed first, with the gripper closed tight.)`];
+      }
+      const lo = r1dp(a + GRIPPER_OPEN_MARGIN_DEG);
+      const [ok, msg] = await this._writeSettings(st.id, { min_angle: lo });
+      if (!ok) return [false, `Gripper: saving the open setting failed: ${msg}`];
+      const note = Math.abs(travel - GRIPPER_TRAVEL_DEG) > 10
+        ? ` That is ${sgn(Math.round(travel - GRIPPER_TRAVEL_DEG))}° off the simulator's ${GRIPPER_TRAVEL_DEG.toFixed(0)}°: check that it was closed tight and is fully open.`
+        : '';
+      return [true, `Gripper: open is saved at ${sgn(lo)}° (${GRIPPER_OPEN_MARGIN_DEG}° short of fully open, ${sgn(r1dp(a))}°). It travels ${travel.toFixed(0)}° from closed to open.${note}`];
+    });
   }
 
   // ---- IDs ----
@@ -675,8 +772,10 @@ export class Arm {
   }
 
   /** values: { key: user value }. Resolves to [ok, message]. */
-  writeSettings(sid, values) {
-    return this.lock.run(async () => {
+  writeSettings(sid, values) { return this.lock.run(() => this._writeSettings(sid, values)); }
+
+  async _writeSettings(sid, values) {
+    {
       const writes = [], live = [];
       for (const [key, value] of Object.entries(values)) {
         const s = SETTINGS_BY_KEY[key];
@@ -702,7 +801,7 @@ export class Arm {
       }
       const names = Object.keys(values).map((k) => SETTINGS_BY_KEY[k].label).join(', ');
       return [ok, ok ? `Saved to servo ID ${sid}: ${names}.` : `Some writes to ID ${sid} failed.`];
-    });
+    }
   }
 
   // ---- recording (kept in memory; the page downloads it as a CSV file) ----

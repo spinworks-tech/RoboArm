@@ -57,6 +57,12 @@ LOOKAHEAD_S = 0.15           # speed/force watchdog: stop this far before a limi
 # Tested in software/simulation/mujoco/free_move.py before it came here: keep the numbers in step.
 KT_NM_PER_A = 0.65           # motor torque per amp (estimate from the nameplate)
 FREE_JOINTS = ("J2", "J3")   # shoulder and elbow carry the arm; the base and gripper don't
+BRACKET_JOINTS = ("J1", "J2", "J3")  # the centre bracket holds these at 0 deg; the gripper stays free
+# Gripper calibration: closed tight, then fully open, by hand. Closed is J4's top end in the MuJoCo model
+# (fingers touching); fully open is its other end, about 151 deg away.
+GRIPPER_CLOSED_DEG = 71.4
+GRIPPER_TRAVEL_DEG = 151.2   # closed to fully open in the model (J4 range -79.8 .. +71.4 deg)
+GRIPPER_OPEN_MARGIN_DEG = 2.0  # the open limit stops this short of the end, so the motor never stalls on it
 FREE_CAP_MA = 600.0          # most current free move sends
 WALL_DEG = 10.0              # soft wall: starts this far inside each end of the safe range...
 WALL_MA_PER_DEG = 50.0       # ...pushes back this much per degree past its start...
@@ -547,8 +553,9 @@ class Arm:
             st.torque = self.bus.w1(st.id, ADDR_TORQUE, 1)
             return f"{st.label} moving to its centre (0 deg) at {dps:.0f} deg/s."
 
-    def center_here(self, st: JointState) -> tuple[bool, str]:
-        """Make the present position the servo's new centre, saved in the servo.
+    def center_here(self, st: JointState, target_deg: float = 0.0) -> tuple[bool, str]:
+        """Make the present position the servo's new centre, saved in the servo. With target_deg, make
+        the present position read that angle instead (the gripper's closed end, for example).
 
         The HLS map has no 'set middle' command (the STS 'write 128 to torque enable' trick is not
         documented for HLS), so this writes the position offset (address 31). Neither the sign bit
@@ -572,7 +579,8 @@ class Arm:
                 if fb is None:
                     self.bus.w2(sid, ADDR_OFFSET, orig)
                     return False, f"{st.label} stopped answering; offset left unchanged."
-                d = (fb.pos % STEPS_PER_REV) - CENTER          # -2048..2047 steps
+                goal = CENTER + deg_to_steps(target_deg)
+                d = (fb.pos - goal + STEPS_PER_REV // 2) % STEPS_PER_REV - STEPS_PER_REV // 2  # -2048..2047
                 found = None
                 if abs(d) <= 1:
                     found = (0, "none needed")
@@ -586,7 +594,7 @@ class Arm:
                         self.bus.w2(sid, ADDR_OFFSET, raw)
                         time.sleep(0.05)
                         fb = self.bus.feedback(sid)
-                        if fb and abs(deg_from_pos(fb.pos)) <= 3 * DEG_PER_STEP:
+                        if fb and abs(deg_from_pos(fb.pos) - target_deg) <= 3 * DEG_PER_STEP:
                             found = (raw, how)
                             break
                 if found is None:
@@ -596,11 +604,97 @@ class Arm:
             finally:
                 self.bus.w1(sid, ADDR_LOCK, 1)
             st.fb = self.bus.feedback(sid) or st.fb
-            st.goal_deg = 0.0
+            st.goal_deg = target_deg
             if was_holding:
                 self.hold(st, True)
-            return True, (f"{st.label}: this position is now the centre (0 deg). "
+            now = "the centre (0 deg)" if target_deg == 0 else f"{target_deg:+.1f} deg"
+            return True, (f"{st.label}: this position is now {now}. "
                           f"Moved the zero by {steps_to_deg(d):+.1f} deg ({found[1]}).")
+
+    def center_all_here(self) -> tuple[bool, str]:
+        """Centre ALL, for the centre bracket (hardware/print/Centre_bracket.stl), which holds the
+        base, shoulder and elbow at 0 deg: save the present position of each as its centre.
+
+        All three must answer, or nothing is saved. Free move ends and the three motors switch off
+        (the bracket holds the arm; a motor holding would push against it). The joints are saved one
+        by one with center_here, stopping at the first that fails, then read back: each must be at
+        0 deg. The gripper is not changed: the bracket doesn't hold it.
+        """
+        with self.lock:
+            sts = [self.state(k) for k in BRACKET_JOINTS]
+            missing = [s.label for s in sts if not s.online]
+            if missing:
+                return False, f"Nothing saved: {', '.join(missing)} not connected."
+            self.free = None
+            for s in sts:
+                self.bus.w1(s.id, ADDR_TORQUE, 0)
+                s.torque = False
+            done = []
+            for s in sts:
+                ok, msg = self.center_here(s)
+                if not ok:
+                    saved = f" Saved before it: {', '.join(done)}." if done else " Nothing was saved."
+                    return False, msg + saved + " The joints after it were not changed."
+                done.append(s.label)
+            bad = []
+            for s in sts:
+                fb = self.bus.feedback(s.id)
+                if fb is None or abs(deg_from_pos(fb.pos)) > 3 * DEG_PER_STEP:
+                    bad.append(s.label)
+                else:
+                    s.fb = fb
+            if bad:
+                return False, (f"Saved, but {', '.join(bad)} do not read 0 deg now. Check that the bracket "
+                               f"is on and the arm didn't move, then press Centre ALL again.")
+            return True, ("Base, shoulder and elbow: this position is now their centre (0 deg), saved in "
+                          "the servos. Their motors are off. The gripper was not changed.")
+
+    def gripper_closed_here(self) -> tuple[bool, str]:
+        """Gripper calibration, step 1: the gripper is closed tight (by hand, motor off). This position
+        becomes GRIPPER_CLOSED_DEG, as in the simulator, and the servo's highest allowed angle."""
+        st = self.state("J4")
+        if not st.online:
+            return False, f"{st.label} is not connected."
+        with self.lock:
+            self.bus.w1(st.id, ADDR_TORQUE, 0)
+            st.torque = False
+            ok, msg = self.center_here(st, GRIPPER_CLOSED_DEG)
+            if not ok:
+                return False, msg
+            ok, msg = self.write_settings(st.id, {"max_angle": GRIPPER_CLOSED_DEG})
+            if not ok:
+                return False, f"Gripper: closed is set, but saving it as the highest angle failed: {msg}"
+        return True, (f"Gripper: closed is saved (it reads {GRIPPER_CLOSED_DEG:+.1f} deg, as in the simulator). "
+                      "Now open it fully by hand and press Save open.")
+
+    def gripper_open_here(self) -> tuple[bool, str]:
+        """Gripper calibration, step 2: the gripper is fully open (by hand, motor off). Saves the
+        servo's lowest allowed angle GRIPPER_OPEN_MARGIN_DEG short of here, and reports the travel."""
+        st = self.state("J4")
+        if not st.online:
+            return False, f"{st.label} is not connected."
+        with self.lock:
+            self.bus.w1(st.id, ADDR_TORQUE, 0)
+            st.torque = False
+            fb = self.bus.feedback(st.id)
+            if fb is None:
+                return False, f"{st.label} does not answer."
+            st.fb = fb
+            a = deg_from_pos(fb.pos)
+            travel = GRIPPER_CLOSED_DEG - a
+            if travel < GRIPPER_TRAVEL_DEG / 2:
+                return False, (f"Gripper: it reads {a:+.1f} deg, only {travel:.0f} deg from closed. Open it fully "
+                               "and press Save open again. (Save closed first, with the gripper closed tight.)")
+            lo = round(a + GRIPPER_OPEN_MARGIN_DEG, 1)
+            ok, msg = self.write_settings(st.id, {"min_angle": lo})
+            if not ok:
+                return False, f"Gripper: saving the open setting failed: {msg}"
+        note = ""
+        if abs(travel - GRIPPER_TRAVEL_DEG) > 10:
+            note = (f" That is {travel - GRIPPER_TRAVEL_DEG:+.0f} deg off the simulator's {GRIPPER_TRAVEL_DEG:.0f} deg: "
+                    "check that it was closed tight and is fully open.")
+        return True, (f"Gripper: open is saved at {lo:+.1f} deg ({GRIPPER_OPEN_MARGIN_DEG:.0f} deg short of fully "
+                      f"open, {a:+.1f} deg). It travels {travel:.0f} deg from closed to open.{note}")
 
     # ---- IDs ----
     def change_id(self, old: int, new: int) -> tuple[bool, str]:

@@ -5,11 +5,11 @@ import { readFileSync } from 'node:fs';
 import { describe, test } from 'node:test';
 
 import {
-  Arm, FREE_MOVE, JOINTS, addSimGravity, degFromPos, freeMoveCurrents, gravityTorques, posFromDeg,
+  Arm, BRACKET_JOINTS, FREE_MOVE, GRIPPER_CLOSED_DEG, GRIPPER_OPEN_MARGIN_DEG, JOINTS, addSimGravity, degFromPos, freeMoveCurrents, gravityTorques, posFromDeg,
 } from '../js/arm.js';
 import { PacketLink, PacketTransport, SimWire } from '../js/feetech.js';
 import {
-  ADDR_KP_LIVE, ADDR_LOCK, ADDR_OFFSET, Bus, CENTER, Feedback, MODE_CURRENT, MODE_POSITION, MODE_SPEED,
+  ADDR_KP_LIVE, ADDR_LOCK, ADDR_MAX_ANGLE, ADDR_MIN_ANGLE, ADDR_OFFSET, Bus, CENTER, Feedback, MODE_CURRENT, MODE_POSITION, MODE_SPEED,
   SimServo, SimTransport, decSm, encSm, le16, now, sleep,
 } from '../js/hd1910.js';
 
@@ -134,6 +134,63 @@ for (const [stackName, makeTransport] of Object.entries(STACKS)) {
       const [ok, msg] = await arm.centerHere(arm.state('J1'));
       assert.ok(!ok && msg.includes('put back'));
       assert.equal(s.r2(ADDR_OFFSET), 77);
+    });
+
+    test('centre here to a target angle', async () => {
+      const { arm } = await makeArm([new SimServo(4, { startPos: 1000 })]);
+      const [ok, msg] = await arm.centerHere(arm.state('J4'), 71.4);
+      assert.ok(ok, msg);
+      assert.ok(Math.abs(degFromPos((await arm.bus.feedback(4)).pos) - 71.4) <= 0.2);
+    });
+
+    test('centre ALL with the bracket', async () => {
+      const starts = { 1: 2300, 2: 1800, 3: 2600, 4: 3000 };
+      const { arm, t } = await makeArm(Object.entries(starts).map(([i, p]) => new SimServo(Number(i), { startPos: p })));
+      await arm.hold(arm.state('J2'), true);
+      const [ok, msg] = await arm.centerAllHere();
+      assert.ok(ok, msg);
+      for (const k of BRACKET_JOINTS) {
+        const st = arm.state(k);
+        assert.ok(Math.abs((await arm.bus.feedback(st.id)).pos - CENTER) <= 1);
+        assert.ok(!st.torque);
+      }
+      assert.equal(t.servos[3].r2(ADDR_OFFSET), 0);              // the gripper is not changed
+      assert.equal((await arm.bus.feedback(4)).pos, 3000);
+    });
+
+    test('centre ALL saves nothing if a joint is missing', async () => {
+      const { arm, t } = await makeArm([new SimServo(1, { startPos: 2300 }), new SimServo(3, { startPos: 2600 })]);
+      const [ok, msg] = await arm.centerAllHere();
+      assert.ok(!ok && msg.includes('Nothing saved') && msg.includes('Shoulder'), msg);
+      assert.ok(t.servos.every((s) => s.r2(ADDR_OFFSET) === 0));
+    });
+
+    test('centre ALL stops at a STOP', async () => {
+      const { arm, t } = await makeArm();
+      const p = arm.centerAllHere();
+      await arm.stopAll();
+      const [ok, msg] = await p;
+      assert.ok(!ok && msg.includes('STOP'), msg);
+      assert.ok(arm.states.every((s) => !s.torque));
+    });
+
+    test('gripper: closed, then open', async () => {
+      const { arm, t } = await makeArm([new SimServo(4, { startPos: 900 })]);
+      const g = t.servos[0];
+      let [ok, msg] = await arm.gripperClosedHere();
+      assert.ok(ok, msg);
+      assert.ok(Math.abs(degFromPos((await arm.bus.feedback(4)).pos) - GRIPPER_CLOSED_DEG) <= 0.2);
+      assert.equal(g.r2(ADDR_MAX_ANGLE), posFromDeg(GRIPPER_CLOSED_DEG));
+      [ok, msg] = await arm.gripperOpenHere();                   // not opened yet
+      assert.ok(!ok && msg.includes('Open it fully'), msg);
+      g.raw -= (150 / 360) * 4096;                               // opened by hand, about 150° away
+      [ok, msg] = await arm.gripperOpenHere();
+      assert.ok(ok, msg);
+      const openDeg = degFromPos((await arm.bus.feedback(4)).pos);
+      assert.ok(Math.abs(openDeg - (GRIPPER_CLOSED_DEG - 150)) <= 0.2);
+      assert.equal(g.r2(ADDR_MIN_ANGLE), posFromDeg(Math.round((openDeg + GRIPPER_OPEN_MARGIN_DEG) * 10) / 10));
+      assert.equal(g.mem[ADDR_LOCK], 1);
+      assert.ok(!arm.state('J4').torque);
     });
 
     test('centre here keeps holding if it was holding', async () => {

@@ -5,7 +5,7 @@ The [terminal console](../console) as a web page. Set up, centre, move and monit
 | Tab | What it does |
 |---|---|
 | **1 · Servo IDs** | Finds the servos on the cable and gives each one its ID (Base 1, Shoulder 2, Elbow 3, Gripper 4) |
-| **2 · Centre** | Moves a servo to its centre so you can fit the arm upright, or saves the present position as the centre |
+| **2 · Centre** | Moves a servo to its centre so you can fit the arm upright, or saves the present position as the centre. **Centre ALL** saves the base, shoulder and elbow in one press with the [centre bracket](../../hardware/print/README.md#centre-bracket) on. The gripper is set from its two ends: *Save closed*, then *Save open* |
 | **3 · Move** | All four joints at once, each with a motor switch, *Angle / Speed / Force* buttons and a slider |
 | **4 · Readings** | Live angle, speed, current, effort, voltage, temperature and health of every servo, a chart of the total current, and recording to a CSV file |
 | **5 · Settings** | Stiffness and damping (P, D, I), angle limits, current and power limits, temperature and voltage limits |

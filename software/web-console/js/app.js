@@ -1,6 +1,6 @@
 // RoboArm console in the browser: the page. Port of the screens in software/console/roboarm_console.py.
 import {
-  Arm, JOINTS, MODE_LABELS, SETTINGS, SETTINGS_BY_KEY, addSimGravity, degFromPos,
+  Arm, BRACKET_JOINTS, GRIPPER_CLOSED_DEG, JOINTS, MODE_LABELS, SETTINGS, SETTINGS_BY_KEY, addSimGravity, degFromPos,
 } from './arm.js';
 import { WebSerialTransport, choosePort, webSerialSupported } from './feetech.js';
 import { createCameraPanel } from './camera-panel.js';
@@ -609,6 +609,41 @@ function wireEvents() {
 
   // centre
   $('#center-rows').addEventListener('click', onCenterClick);
+  $('#cbracket').addEventListener('click', async () => {
+    const sts = BRACKET_JOINTS.map((k) => ui.arm?.state(k));
+    if (!ui.arm) return;
+    const missing = sts.filter((s) => !s.online).map((s) => s.label);
+    if (missing.length) {
+      say(`${missing.join(', ')} not connected: Centre ALL needs the base, shoulder and elbow.`, 'warn');
+      return;
+    }
+    const now = sts.map((s) => `${s.joint.name.toLowerCase()} ${sgn(s.angle)}°`).join(', ');
+    if (await ask('Save the centre of the base, shoulder and elbow?',
+      `Now: ${now}. After saving, this exact position becomes 0° for all three.\n`
+      + 'Only do this with the centre bracket on and the arm straight up.\n'
+      + 'Their motors switch off. The settings are stored inside the servos. The gripper is not changed.', 'Centre ALL')) {
+      await run(ui.arm.centerAllHere());
+    }
+  });
+  for (const which of ['closed', 'open']) {
+    $(`#cgrip-${which}`).addEventListener('click', async () => {
+      if (!ui.arm) return;
+      const s = ui.arm.state('J4');
+      if (!s.online) {
+        say(`${s.label} is not connected.`, 'warn');
+        return;
+      }
+      const ok = which === 'closed'
+        ? await ask("Save the gripper's closed position?",
+          `The gripper is at ${sgn(s.angle)}° now. Only do this with the gripper closed tight.\n`
+          + `After saving, this position reads ${sgn(GRIPPER_CLOSED_DEG)}° (closed, as in the simulator) and the servo will not close past it.\n`
+          + 'Its motor switches off. The settings are stored inside the servo.', 'Save closed')
+        : await ask("Save the gripper's open position?",
+          `The gripper is at ${sgn(s.angle)}° now. Only do this with the gripper open all the way, after Save closed.\n`
+          + 'The servo will not open past it. Its motor switches off. The setting is stored inside the servo.', 'Save open');
+      if (ok) await run(which === 'closed' ? ui.arm.gripperClosedHere() : ui.arm.gripperOpenHere());
+    });
+  }
   $('#cgo-all').addEventListener('click', async () => {
     if (await ask('Move every joint to its centre?',
       'All four motors switch on and move slowly to 0°, so the arm stands straight up.\nMake sure nothing is in the way.', 'Move them')) {

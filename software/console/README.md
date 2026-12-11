@@ -5,7 +5,7 @@ A program that runs in the terminal to set up and drive the arm's four Feetech H
 | Tab | What it does |
 |---|---|
 | **1 · Servo IDs** | Finds the servos on the cable and gives each one its ID (Base 1, Shoulder 2, Elbow 3, Gripper 4) |
-| **2 · Centre** | Moves a servo to its centre so you can fit the arm upright, or saves the present position as the centre |
+| **2 · Centre** | Moves a servo to its centre so you can fit the arm upright, or saves the present position as the centre. **Centre ALL** saves the base, shoulder and elbow in one press with the [centre bracket](../../hardware/print/README.md#centre-bracket) on. The gripper is set from its two ends: *Save closed*, then *Save open* |
 | **3 · Move** | Drives one joint to an angle, at a steady speed, or with a set force, and shows the whole arm |
 | **4 · Readings** | Live angle, speed, current, effort, voltage, temperature and health of every servo; records them to a CSV file |
 | **5 · Settings** | Stiffness and damping (P, D, I), angle limits, current and power limits, temperature and voltage limits |
@@ -40,7 +40,7 @@ uv run python roboarm_console.py
 ## First time with a new arm
 
 1. **IDs.** All new servos come with the same ID. Connect them **one at a time**, open *Servo IDs*, press *Scan*, pick the joint and press *Give it this ID*. Label each servo, then chain them: Base → Shoulder → Elbow → Gripper.
-2. **Centre.** Before fitting the printed parts, press *Move to centre* on each servo and attach the part so that the arm points straight up. If the arm is already assembled, nudge each joint until it points straight up and press *Save as centre*.
+2. **Centre.** Before fitting the printed parts, press *Move to centre* on each servo and attach the part so that the arm points straight up. If the arm is already assembled, nudge each joint until it points straight up and press *Save as centre*. With the [centre bracket](../../hardware/print/README.md#centre-bracket) on, press *Centre ALL* instead: it saves the base, shoulder and elbow at once. For the gripper, close it tight and press *Save closed*, then open it all the way and press *Save open*: closed reads +71.4° (as in the simulator), and the two ends become the servo's angle limits.
 3. **Move.** Pick a joint, keep *Go to an angle*, press *Hold* and type an angle. 0° is upright.
 
 ## How it works

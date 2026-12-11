@@ -6,9 +6,11 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from arm import JOINTS, Arm, deg_from_pos, pos_from_deg  # noqa: E402
+from arm import (  # noqa: E402
+    BRACKET_JOINTS, GRIPPER_CLOSED_DEG, GRIPPER_OPEN_MARGIN_DEG, JOINTS, Arm, deg_from_pos, pos_from_deg,
+)
 from hd1910 import (  # noqa: E402
-    ADDR_KP_LIVE, ADDR_LOCK, ADDR_OFFSET, CENTER, MODE_CURRENT, MODE_POSITION, MODE_SPEED, Bus, Feedback,
+    ADDR_KP_LIVE, ADDR_LOCK, ADDR_MAX_ANGLE, ADDR_MIN_ANGLE, ADDR_OFFSET, CENTER, MODE_CURRENT, MODE_POSITION, MODE_SPEED, Bus, Feedback,
     SimServo, SimTransport, dec_sm, enc_sm, le16,
 )
 
@@ -73,6 +75,53 @@ def test_center_here_twice_is_stable():
     assert arm.center_here(st)[0]
     assert arm.center_here(st)[0]
     assert abs(arm.bus.feedback(1).pos - CENTER) <= 1
+
+
+def test_center_here_to_a_target_angle():
+    arm, _ = make_arm([SimServo(4, start_pos=1000)])
+    ok, msg = arm.center_here(arm.state("J4"), 71.4)
+    assert ok, msg
+    assert abs(deg_from_pos(arm.bus.feedback(4).pos) - 71.4) <= 0.2
+
+
+def test_centre_all_with_the_bracket():
+    starts = {1: 2300, 2: 1800, 3: 2600, 4: 3000}
+    arm, t = make_arm([SimServo(i, start_pos=p) for i, p in starts.items()])
+    arm.hold(arm.state("J2"), True)
+    ok, msg = arm.center_all_here()
+    assert ok, msg
+    for k in BRACKET_JOINTS:
+        st = arm.state(k)
+        assert abs(arm.bus.feedback(st.id).pos - CENTER) <= 1 and not st.torque
+    assert t.servos[3].r2(ADDR_OFFSET) == 0                     # the gripper is not changed
+    assert arm.bus.feedback(4).pos == 3000
+
+
+def test_centre_all_saves_nothing_if_a_joint_is_missing():
+    arm, t = make_arm([SimServo(1, start_pos=2300), SimServo(3, start_pos=2600)])
+    ok, msg = arm.center_all_here()
+    assert not ok and "Nothing saved" in msg and "Shoulder" in msg
+    assert all(s.r2(ADDR_OFFSET) == 0 for s in t.servos)
+
+
+def test_gripper_closed_then_open():
+    arm, t = make_arm([SimServo(4, start_pos=900)])
+    g = t.servos[0]
+    ok, msg = arm.gripper_closed_here()
+    assert ok, msg
+    assert abs(deg_from_pos(arm.bus.feedback(4).pos) - GRIPPER_CLOSED_DEG) <= 0.2
+    assert g.r2(ADDR_MAX_ANGLE) == pos_from_deg(GRIPPER_CLOSED_DEG)
+    # too little travel: not opened yet
+    ok, msg = arm.gripper_open_here()
+    assert not ok and "Open it fully" in msg
+    # opened by hand to the other end, about 150 deg away
+    g.raw -= 150 / 360 * 4096
+    ok, msg = arm.gripper_open_here()
+    assert ok, msg
+    open_deg = deg_from_pos(arm.bus.feedback(4).pos)
+    assert abs(open_deg - (GRIPPER_CLOSED_DEG - 150)) <= 0.2
+    assert g.r2(ADDR_MIN_ANGLE) == pos_from_deg(round(open_deg + GRIPPER_OPEN_MARGIN_DEG, 1))
+    assert g.mem[ADDR_LOCK] == 1 and not arm.state("J4").torque
 
 
 def test_center_restores_offset_when_servo_ignores_it():

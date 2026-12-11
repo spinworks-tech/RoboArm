@@ -25,7 +25,10 @@ from textual.widgets import (
 )
 from textual.worker import get_current_worker
 
-from arm import JOINTS, MAX_SPEED_DPS, MODE_LABELS, SETTINGS, Arm, JointState, deg_from_pos
+from arm import (
+    BRACKET_JOINTS, GRIPPER_CLOSED_DEG, JOINTS, MAX_SPEED_DPS, MODE_LABELS, SETTINGS, Arm, JointState,
+    deg_from_pos,
+)
 from hd1910 import (
     ADDR_MODE, ADDR_OFFSET, ADDR_TORQUE, MODE_CURRENT, MODE_POSITION, MODE_SPEED, Bus, SerialTransport,
     SimTransport, find_urt2_port, status_problems,
@@ -212,8 +215,12 @@ class RoboArmConsole(App):
                 "part so that the arm points straight up.\n"
                 "  • [b]Already assembled?[/b] Nudge the joint until it points straight up, then press "
                 "[b]Save as centre[/b]. The servo remembers it after power-off.\n"
+                "  • [b]Have the centre bracket?[/b] Put the arm straight up and fit the bracket: it holds the "
+                "base, shoulder and elbow at 0°. Then press [b]Centre ALL[/b]: one press saves all three. "
+                "The gripper is not changed.\n"
                 "The nudge buttons switch the motor on. Press [b]Relax[/b] (or Space) to switch it off.",
                 classes="intro")
+            yield Button("Centre ALL (bracket on)", variant="warning", id="cbracket")
             for j in JOINTS:
                 with Horizontal(classes="row"):
                     yield Label(f"{j.key} {j.name}", classes="name")
@@ -224,6 +231,16 @@ class RoboArmConsole(App):
                     yield Button("Save as centre", variant="warning", id=f"cset-{j.key}", compact=True)
                     yield Button("Relax", id=f"crelax-{j.key}", compact=True)
             yield Button("Move ALL joints to centre", variant="primary", id="cgo-all")
+            yield Static(
+                "[b]Gripper: closed and open[/b]. The gripper has no 'straight up', so it is set from its two "
+                "ends. Its motor stays off: move it by hand.\n"
+                "  1. Close it [b]tight[/b], then press [b]Save closed[/b].\n"
+                "  2. Open it [b]all the way[/b], then press [b]Save open[/b].\n"
+                "The servo then never drives the gripper past these two ends.",
+                classes="intro")
+            with Horizontal(classes="row"):
+                yield Button("Save closed", variant="warning", id="cgrip-closed", compact=True)
+                yield Button("Save open", variant="warning", id="cgrip-open", compact=True)
 
     def compose_move(self) -> ComposeResult:
         with Horizontal(id="move-body"):
@@ -551,6 +568,38 @@ class RoboArmConsole(App):
         elif bid in ("st-down", "st-up"):
             self.run_bus(self.arm.set_strength, st, st.strength_ma + (100 if bid == "st-up" else -100))
         # centre tab
+        elif bid == "cbracket":
+            sts = [self.arm.state(k) for k in BRACKET_JOINTS]
+            missing = [s.label for s in sts if not s.online]
+            if missing:
+                self.say(f"{', '.join(missing)} not connected: Centre ALL needs the base, shoulder and elbow.")
+                return
+            now = ", ".join(f"{s.joint.name.lower()} {s.angle:+.1f}°" for s in sts)
+            self.ask("Save the centre of the base, shoulder and elbow?",
+                     f"Now: {now}. After saving, this exact position becomes 0° for all three.\n"
+                     "Only do this with the [b]centre bracket on[/b] and the arm straight up.\n"
+                     "Their motors switch off. The settings are stored inside the servos. "
+                     "The gripper is not changed.",
+                     lambda: self.run_bus(self.arm.center_all_here), "Centre ALL")
+        elif bid in ("cgrip-closed", "cgrip-open"):
+            s = self.arm.state("J4")
+            if not s.online:
+                self.say(f"{s.label} is not connected.")
+                return
+            if bid == "cgrip-closed":
+                self.ask("Save the gripper's closed position?",
+                         f"The gripper is at {s.angle:+.1f}° now. Only do this with the gripper [b]closed tight[/b].\n"
+                         f"After saving, this position reads {GRIPPER_CLOSED_DEG:+.1f}° (closed, as in the simulator) "
+                         "and the servo will not close past it.\n"
+                         "Its motor switches off. The settings are stored inside the servo.",
+                         lambda: self.run_bus(self.arm.gripper_closed_here), "Save closed")
+            else:
+                self.ask("Save the gripper's open position?",
+                         f"The gripper is at {s.angle:+.1f}° now. Only do this with the gripper [b]open all the "
+                         "way[/b], after Save closed.\n"
+                         "The servo will not open past it. Its motor switches off. "
+                         "The setting is stored inside the servo.",
+                         lambda: self.run_bus(self.arm.gripper_open_here), "Save open")
         elif bid == "cgo-all":
             self.ask("Move every joint to its centre?",
                      "All four motors switch on and move slowly to 0°, so the arm stands straight up.\n"
