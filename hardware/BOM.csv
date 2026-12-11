@@ -21,4 +21,5 @@ Cables,Bus cable: J2 → J3,TBD,1,Measured,"~180 mm, measured on the assembled a
 Cables,Bus cable: J3 → J4,TBD,1,Measured,"~140 mm, measured on the assembled arm. J4 drives the gripper; crosses J3 (±149°), leave a loop at the joint",
 Fasteners,M2x6 screw,M2x6,TBD,From the model,Servo output / horn screws (spalla and J4 output),
 Fasteners,M2 washer,M2,TBD,From the model,On the J4 output (pinion),
+Fasteners,Board screws (Waveshare board),M2 self-tapping screw,4,Size from holes; length TBD,"Hold the Waveshare board in the pedestal (Base_arrow.stl): Ø1.75 mm pilot holes, 5 mm deep, 37 x 28 mm pattern. About 6 mm long for a 1.6 mm board",
 Fasteners,Base mounting screws,M3 (3.4 mm clearance holes),4,Size from holes; length TBD,Corner holes of the base plate,
