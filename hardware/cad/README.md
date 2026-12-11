@@ -26,3 +26,7 @@ The empties `rot_J1` to `rot_J4`, `slitta_dx` and `slitta_sx` are the joint fram
 - **Printable parts:** the STL and 3MF files in [`hardware/print`](../print) are exported from this file and oriented for printing.
 
 Blender has no STEP export, so there is no STEP file yet.
+
+## Centre bracket
+
+[`centre_bracket.py`](centre_bracket.py) is the bracket that holds the arm upright while the servos are centred (`hardware/print/Centre_bracket.stl`). It is a [build123d](https://github.com/gumyr/build123d) script, not part of the Blender file: run it with `cad run hardware/cad/centre_bracket.py` ([text-to-cad](https://github.com/earthtojake/text-to-cad)) and export `centre_bracket_print`, the part lying on its back as it prints. Its sizes come from the upper arm (16 mm wide between its round ends) and the arrow on the pedestal, in the CAD frame.
