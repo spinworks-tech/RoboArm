@@ -4,7 +4,7 @@
 
 | File | Size (mm) | Notes |
 |---|---|---|
-| `Base_arrow.stl` | 90 × 90 × 24.4 | The pedestal: base plate with a box underneath for the Waveshare servo board. Replaces `Base.stl`. An arrow engraved in the top face points from the J1 axis to the side with the cable notch, to line up the arm. Oriented for printing: top face on the bed, so it needs no supports |
+| `Base_arrow.stl` | 90 × 90 × 24.4 | The pedestal: base plate with a box underneath for the Waveshare servo board. Replaces `Base.stl`. The board sits on four Ø1.75 mm holes, 5 mm deep, for M2 self-tapping screws, on a 37 × 28 mm pattern (same holes as the [norma-core Waveshare case](https://github.com/norma-core/norma-core/blob/main/hardware/elrobot/STL/case_for_waveshare/ws_enclosure_case.stl)). An arrow engraved in the top face points from the J1 axis to the side with the cable notch, to line up the arm. Oriented for printing: top face on the bed, so it needs no supports |
 | `Base.stl` | 90 × 90 × 6.5 | Plain base plate, without the box. The other option if you don't use the pedestal |
 | `Part_A_long_bar.stl` | 126.5 × 24 × 6.5 | Arm link |
 | `Part_B_block.stl` | 42 × 27 × 42 | |
