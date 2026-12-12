@@ -118,9 +118,16 @@
           <li><strong>Have the centre bracket?</strong> Put the arm straight up and fit the bracket: it holds the base,
             shoulder and elbow at 0°. Then press <strong>Centre ALL</strong>: one press saves all three. The gripper
             is not changed.</li>
+          <li><strong>Have the calibration dock?</strong> Slide it onto the base, switch the motors off and lay the arm
+            in it: the gripper servo sits in the fork, facing down. Then press <strong>Centre ALL (in the dock)</strong>:
+            the dock holds the base at +90°, the shoulder at −50° and the elbow at +130°, whatever tool is on the arm.
+            The gripper is not changed.</li>
         </ul>
         <p class="intro">The nudge buttons switch the motor on. Press <strong>Relax</strong> (or Space) to switch it off.</p>
-        <button id="cbracket" class="warning">Centre ALL (bracket on)</button>
+        <div role="group" style="max-width: 32rem">
+          <button id="cbracket" class="warning">Centre ALL (bracket on)</button>
+          <button id="cdock" class="warning">Centre ALL (in the dock)</button>
+        </div>
         <div id="center-rows"></div>
         <button id="cgo-all">Move ALL joints to centre</button>
         <h4>Gripper: closed and open</h4>

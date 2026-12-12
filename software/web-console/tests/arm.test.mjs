@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { describe, test } from 'node:test';
 
 import {
-  Arm, BRACKET_JOINTS, FREE_MOVE, GRIPPER_CLOSED_DEG, GRIPPER_OPEN_MARGIN_DEG, JOINTS, addSimGravity, degFromPos, freeMoveCurrents, gravityTorques, posFromDeg,
+  Arm, BRACKET_JOINTS, DOCK_POSE, FREE_MOVE, GRIPPER_CLOSED_DEG, GRIPPER_OPEN_MARGIN_DEG, JOINTS, addSimGravity, degFromPos, freeMoveCurrents, gravityTorques, posFromDeg,
 } from '../js/arm.js';
 import { PacketLink, PacketTransport, SimWire } from '../js/feetech.js';
 import {
@@ -156,6 +156,31 @@ for (const [stackName, makeTransport] of Object.entries(STACKS)) {
       }
       assert.equal(t.servos[3].r2(ADDR_OFFSET), 0);              // the gripper is not changed
       assert.equal((await arm.bus.feedback(4)).pos, 3000);
+    });
+
+    test('centre ALL in the dock', async () => {
+      const starts = { 1: 2300, 2: 1800, 3: 2600, 4: 3000 };
+      const { arm, t } = await makeArm(Object.entries(starts).map(([i, p]) => new SimServo(Number(i), { startPos: p })));
+      await arm.hold(arm.state('J3'), true);
+      let [ok, msg] = await arm.centerAllHere(true);
+      assert.ok(ok, msg);
+      for (const [k, deg] of Object.entries(DOCK_POSE)) {
+        const st = arm.state(k);
+        assert.ok(Math.abs(degFromPos((await arm.bus.feedback(st.id)).pos) - deg) <= 0.2, k);
+        assert.ok(!st.torque);
+      }
+      assert.equal(t.servos[3].r2(ADDR_OFFSET), 0);              // the gripper is not changed
+      assert.equal((await arm.bus.feedback(4)).pos, 3000);
+      [ok, msg] = await arm.centerAllHere(true);                  // pressed again in the same place
+      assert.ok(ok, msg);
+      assert.ok(Math.abs(degFromPos((await arm.bus.feedback(3)).pos) - DOCK_POSE.J3) <= 0.2);
+    });
+
+    test('the dock pose is inside the safe ranges', () => {
+      for (const [k, deg] of Object.entries(DOCK_POSE)) {
+        const j = JOINTS.find((x) => x.key === k);
+        assert.ok(j.minDeg < deg && deg < j.maxDeg, k);
+      }
     });
 
     test('centre ALL saves nothing if a joint is missing', async () => {

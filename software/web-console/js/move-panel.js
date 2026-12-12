@@ -288,7 +288,7 @@ export function createMovePanel({ root, getArm, run, say, ask, showKeys }) {
     else if (what === 'relax') for (const x of on) await run(a.hold(x, false));
     else if (what === 'center') {
       const ok = await ask('Move every joint to its centre?',
-        'All four motors switch on and move slowly to 0°, so the arm stands straight up.\nMake sure nothing is in the way.', 'Move them');
+        'All four motors switch on and move slowly to 0°, so the arm stands straight up.\nMake sure nothing is in the way: lift the arm out of the dock first.', 'Move them');
       if (ok) await run(a.centerAll());
     }
   }

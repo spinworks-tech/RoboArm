@@ -26,7 +26,7 @@ from textual.widgets import (
 from textual.worker import get_current_worker
 
 from arm import (
-    BRACKET_JOINTS, GRIPPER_CLOSED_DEG, JOINTS, MAX_SPEED_DPS, MODE_LABELS, SETTINGS, Arm, JointState,
+    BRACKET_JOINTS, DOCK_POSE, GRIPPER_CLOSED_DEG, JOINTS, MAX_SPEED_DPS, MODE_LABELS, SETTINGS, Arm, JointState,
     deg_from_pos,
 )
 from hd1910 import (
@@ -218,9 +218,15 @@ class RoboArmConsole(App):
                 "  • [b]Have the centre bracket?[/b] Put the arm straight up and fit the bracket: it holds the "
                 "base, shoulder and elbow at 0°. Then press [b]Centre ALL[/b]: one press saves all three. "
                 "The gripper is not changed.\n"
+                "  • [b]Have the calibration dock?[/b] Slide it onto the base, switch the motors off and lay the "
+                "arm in it: the gripper servo sits in the fork, facing down. Then press [b]Centre ALL[/b] "
+                "[b](in the dock)[/b]: the dock holds the base at +90°, the shoulder at -50° and the elbow at "
+                "+130°, whatever tool is on the arm. The gripper is not changed.\n"
                 "The nudge buttons switch the motor on. Press [b]Relax[/b] (or Space) to switch it off.",
                 classes="intro")
-            yield Button("Centre ALL (bracket on)", variant="warning", id="cbracket")
+            with Horizontal(classes="row"):
+                yield Button("Centre ALL (bracket on)", variant="warning", id="cbracket")
+                yield Button("Centre ALL (in the dock)", variant="warning", id="cdock")
             for j in JOINTS:
                 with Horizontal(classes="row"):
                     yield Label(f"{j.key} {j.name}", classes="name")
@@ -568,19 +574,26 @@ class RoboArmConsole(App):
         elif bid in ("st-down", "st-up"):
             self.run_bus(self.arm.set_strength, st, st.strength_ma + (100 if bid == "st-up" else -100))
         # centre tab
-        elif bid == "cbracket":
+        elif bid in ("cbracket", "cdock"):
+            dock = bid == "cdock"
             sts = [self.arm.state(k) for k in BRACKET_JOINTS]
             missing = [s.label for s in sts if not s.online]
             if missing:
                 self.say(f"{', '.join(missing)} not connected: Centre ALL needs the base, shoulder and elbow.")
                 return
             now = ", ".join(f"{s.joint.name.lower()} {s.angle:+.1f}°" for s in sts)
+            if dock:
+                then = ", ".join(f"{s.joint.name.lower()} {DOCK_POSE[s.joint.key]:+.0f}°" for s in sts)
+                body = (f"Now: {now}. After saving, this exact position reads {then}.\n"
+                        "Only do this with the arm [b]resting in the calibration dock[/b], the gripper servo "
+                        "in the fork, facing down.\n")
+            else:
+                body = (f"Now: {now}. After saving, this exact position becomes 0° for all three.\n"
+                        "Only do this with the [b]centre bracket on[/b] and the arm straight up.\n")
             self.ask("Save the centre of the base, shoulder and elbow?",
-                     f"Now: {now}. After saving, this exact position becomes 0° for all three.\n"
-                     "Only do this with the [b]centre bracket on[/b] and the arm straight up.\n"
-                     "Their motors switch off. The settings are stored inside the servos. "
+                     body + "Their motors switch off. The settings are stored inside the servos. "
                      "The gripper is not changed.",
-                     lambda: self.run_bus(self.arm.center_all_here), "Centre ALL")
+                     lambda: self.run_bus(self.arm.center_all_here, dock), "Centre ALL")
         elif bid in ("cgrip-closed", "cgrip-open"):
             s = self.arm.state("J4")
             if not s.online:
@@ -603,7 +616,8 @@ class RoboArmConsole(App):
         elif bid == "cgo-all":
             self.ask("Move every joint to its centre?",
                      "All four motors switch on and move slowly to 0°, so the arm stands straight up.\n"
-                     "Make sure nothing is in the way.", self.center_all, "Move them")
+                     "Make sure nothing is in the way: lift the arm out of the dock first.", self.center_all,
+                     "Move them")
         elif bid.startswith("cgo-"):
             self.run_bus(self.arm.move_to_center, self.arm.state(bid[4:]))
         elif bid.startswith("cnudge-"):

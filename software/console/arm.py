@@ -58,6 +58,10 @@ LOOKAHEAD_S = 0.15           # speed/force watchdog: stop this far before a limi
 KT_NM_PER_A = 0.65           # motor torque per amp (estimate from the nameplate)
 FREE_JOINTS = ("J2", "J3")   # shoulder and elbow carry the arm; the base and gripper don't
 BRACKET_JOINTS = ("J1", "J2", "J3")  # the centre bracket holds these at 0 deg; the gripper stays free
+# The calibration dock (docs/calibration_dock.md, issue #20) holds the same three joints at these angles,
+# whatever tool is on the gripper servo. Checked against the MuJoCo model: J4's face at (-16.70, 79.67,
+# 25.73) mm, pointing straight down. The dock slides onto the +y side of the one-piece Waveshare base.
+DOCK_POSE = {"J1": 90.0, "J2": -50.0, "J3": 130.0}
 # Gripper calibration: closed tight, then fully open, by hand. Closed is J4's top end in the MuJoCo model
 # (fingers touching); fully open is its other end, about 151 deg away.
 GRIPPER_CLOSED_DEG = 71.4
@@ -611,15 +615,18 @@ class Arm:
             return True, (f"{st.label}: this position is now {now}. "
                           f"Moved the zero by {steps_to_deg(d):+.1f} deg ({found[1]}).")
 
-    def center_all_here(self) -> tuple[bool, str]:
-        """Centre ALL, for the centre bracket (hardware/print/Centre_bracket.stl), which holds the
-        base, shoulder and elbow at 0 deg: save the present position of each as its centre.
+    def center_all_here(self, dock: bool = False) -> tuple[bool, str]:
+        """Centre ALL: the base, shoulder and elbow are held in a known pose, and each servo is told the
+        angle it is at. With the centre bracket (hardware/print/Centre_bracket.stl) that is 0 deg for all
+        three, the upright arm; with dock=True it is DOCK_POSE, the arm resting in the calibration dock.
 
-        All three must answer, or nothing is saved. Free move ends and the three motors switch off
-        (the bracket holds the arm; a motor holding would push against it). The joints are saved one
-        by one with center_here, stopping at the first that fails, then read back: each must be at
-        0 deg. The gripper is not changed: the bracket doesn't hold it.
+        All three must answer, or nothing is saved. Free move ends and the three motors switch off (the
+        bracket or dock holds the arm; a motor holding would push against it). The joints are saved one
+        by one with center_here, stopping at the first that fails, then read back: each must read its
+        angle. The gripper is not changed: neither the bracket nor the dock sets it.
         """
+        pose = DOCK_POSE if dock else {k: 0.0 for k in BRACKET_JOINTS}
+        holder = "the arm rests in the dock" if dock else "the bracket is on"
         with self.lock:
             sts = [self.state(k) for k in BRACKET_JOINTS]
             missing = [s.label for s in sts if not s.online]
@@ -631,7 +638,7 @@ class Arm:
                 s.torque = False
             done = []
             for s in sts:
-                ok, msg = self.center_here(s)
+                ok, msg = self.center_here(s, pose[s.joint.key])
                 if not ok:
                     saved = f" Saved before it: {', '.join(done)}." if done else " Nothing was saved."
                     return False, msg + saved + " The joints after it were not changed."
@@ -639,13 +646,17 @@ class Arm:
             bad = []
             for s in sts:
                 fb = self.bus.feedback(s.id)
-                if fb is None or abs(deg_from_pos(fb.pos)) > 3 * DEG_PER_STEP:
+                if fb is None or abs(deg_from_pos(fb.pos) - pose[s.joint.key]) > 3 * DEG_PER_STEP:
                     bad.append(s.label)
                 else:
                     s.fb = fb
             if bad:
-                return False, (f"Saved, but {', '.join(bad)} do not read 0 deg now. Check that the bracket "
-                               f"is on and the arm didn't move, then press Centre ALL again.")
+                return False, (f"Saved, but {', '.join(bad)} do not read the right angle now. Check that "
+                               f"{holder} and the arm didn't move, then press Centre ALL again.")
+            if dock:
+                return True, ("Base, shoulder and elbow: saved in the servos from the dock (base +90°, shoulder "
+                              "-50°, elbow +130°). Their motors are off. Lift the arm out of the dock before "
+                              "you move it with the motors. The gripper was not changed.")
             return True, ("Base, shoulder and elbow: this position is now their centre (0 deg), saved in "
                           "the servos. Their motors are off. The gripper was not changed.")
 

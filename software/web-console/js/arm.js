@@ -39,6 +39,10 @@ export const LOOKAHEAD_S = 0.15;           // speed/force watchdog: stop this fa
 export const KT_NM_PER_A = 0.65;           // motor torque per amp (estimate from the nameplate)
 export const FREE_JOINTS = ['J2', 'J3'];   // shoulder and elbow carry the arm; the base and gripper don't
 export const BRACKET_JOINTS = ['J1', 'J2', 'J3'];  // the centre bracket holds these at 0°; the gripper stays free
+// The calibration dock (docs/calibration_dock.md, issue #20) holds the same three joints at these angles,
+// whatever tool is on the gripper servo. Checked against the MuJoCo model: J4's face at (-16.70, 79.67,
+// 25.73) mm, pointing straight down. The dock slides onto the +y side of the one-piece Waveshare base.
+export const DOCK_POSE = { J1: 90, J2: -50, J3: 130 };
 // Gripper calibration: closed tight, then fully open, by hand. Closed is J4's top end in the MuJoCo model
 // (fingers touching); fully open is its other end, about 151° away.
 export const GRIPPER_CLOSED_DEG = 71.4;
@@ -648,16 +652,20 @@ export class Arm {
   }
 
   /**
-   * Centre ALL, for the centre bracket (hardware/print/Centre_bracket.stl), which holds the base,
-   * shoulder and elbow at 0°: save the present position of each as its centre. Resolves to [ok, message].
+   * Centre ALL: the base, shoulder and elbow are held in a known pose, and each servo is told the angle
+   * it is at. With the centre bracket (hardware/print/Centre_bracket.stl) that is 0° for all three, the
+   * upright arm; with dock = true it is DOCK_POSE, the arm resting in the calibration dock.
+   * Resolves to [ok, message].
    *
    * All three must answer, or nothing is saved. Free move ends and the three motors switch off (the
-   * bracket holds the arm; a motor holding would push against it). The joints are saved one by one
-   * with _centerHere, stopping at the first that fails or at a STOP, then read back: each must be at
-   * 0°. The gripper is not changed: the bracket doesn't hold it.
+   * bracket or dock holds the arm; a motor holding would push against it). The joints are saved one by
+   * one with _centerHere, stopping at the first that fails or at a STOP, then read back: each must read
+   * its angle. The gripper is not changed: neither the bracket nor the dock sets it.
    */
-  centerAllHere() {
+  centerAllHere(dock = false) {
     const stops = this.stops;
+    const pose = dock ? DOCK_POSE : Object.fromEntries(BRACKET_JOINTS.map((k) => [k, 0]));
+    const holder = dock ? 'the arm rests in the dock' : 'the bracket is on';
     return this.lock.run(async () => {
       const sts = BRACKET_JOINTS.map((k) => this.state(k));
       const missing = sts.filter((s) => !s.online).map((s) => s.label);
@@ -671,18 +679,21 @@ export class Arm {
       const saved = () => (done.length ? ` Saved before it: ${done.join(', ')}.` : ' Nothing was saved.');
       for (const s of sts) {
         if (this.stops !== stops) return [false, `Centre ALL stopped, because STOP was pressed.${saved()}`];
-        const [ok, msg] = await this.bus.exclusive((t) => this._centerHere(s, t, stops));
+        const [ok, msg] = await this.bus.exclusive((t) => this._centerHere(s, t, stops, pose[s.joint.key]));
         if (!ok) return [false, `${msg}${saved()} The joints after it were not changed.`];
         done.push(s.label);
       }
       const bad = [];
       for (const s of sts) {
         const fb = await this.bus.feedback(s.id);
-        if (!fb || Math.abs(degFromPos(fb.pos)) > 3 * DEG_PER_STEP) bad.push(s.label);
+        if (!fb || Math.abs(degFromPos(fb.pos) - pose[s.joint.key]) > 3 * DEG_PER_STEP) bad.push(s.label);
         else s.fb = fb;
       }
       if (bad.length) {
-        return [false, `Saved, but ${bad.join(', ')} do not read 0° now. Check that the bracket is on and the arm didn't move, then press Centre ALL again.`];
+        return [false, `Saved, but ${bad.join(', ')} do not read the right angle now. Check that ${holder} and the arm didn't move, then press Centre ALL again.`];
+      }
+      if (dock) {
+        return [true, 'Base, shoulder and elbow: saved in the servos from the dock (base +90°, shoulder −50°, elbow +130°). Their motors are off. Lift the arm out of the dock before you move it with the motors. The gripper was not changed.'];
       }
       return [true, 'Base, shoulder and elbow: this position is now their centre (0°), saved in the servos. Their motors are off. The gripper was not changed.'];
     });

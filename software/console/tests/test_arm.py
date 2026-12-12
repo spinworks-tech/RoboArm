@@ -7,7 +7,7 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from arm import (  # noqa: E402
-    BRACKET_JOINTS, GRIPPER_CLOSED_DEG, GRIPPER_OPEN_MARGIN_DEG, JOINTS, Arm, deg_from_pos, pos_from_deg,
+    BRACKET_JOINTS, DOCK_POSE, GRIPPER_CLOSED_DEG, GRIPPER_OPEN_MARGIN_DEG, JOINTS, Arm, deg_from_pos, pos_from_deg,
 )
 from hd1910 import (  # noqa: E402
     ADDR_KP_LIVE, ADDR_LOCK, ADDR_MAX_ANGLE, ADDR_MIN_ANGLE, ADDR_OFFSET, CENTER, MODE_CURRENT, MODE_POSITION, MODE_SPEED, Bus, Feedback,
@@ -95,6 +95,29 @@ def test_centre_all_with_the_bracket():
         assert abs(arm.bus.feedback(st.id).pos - CENTER) <= 1 and not st.torque
     assert t.servos[3].r2(ADDR_OFFSET) == 0                     # the gripper is not changed
     assert arm.bus.feedback(4).pos == 3000
+
+
+def test_centre_all_in_the_dock():
+    starts = {1: 2300, 2: 1800, 3: 2600, 4: 3000}
+    arm, t = make_arm([SimServo(i, start_pos=p) for i, p in starts.items()])
+    arm.hold(arm.state("J3"), True)
+    ok, msg = arm.center_all_here(dock=True)
+    assert ok, msg
+    for k, deg in DOCK_POSE.items():
+        st = arm.state(k)
+        assert abs(deg_from_pos(arm.bus.feedback(st.id).pos) - deg) <= 0.2 and not st.torque
+    assert t.servos[3].r2(ADDR_OFFSET) == 0                     # the gripper is not changed
+    assert arm.bus.feedback(4).pos == 3000
+    # pressed again in the same place, nothing moves
+    ok, msg = arm.center_all_here(dock=True)
+    assert ok, msg
+    assert abs(deg_from_pos(arm.bus.feedback(3).pos) - DOCK_POSE["J3"]) <= 0.2
+
+
+def test_dock_pose_is_inside_the_safe_ranges():
+    for k, deg in DOCK_POSE.items():
+        j = next(j for j in JOINTS if j.key == k)
+        assert j.min_deg < deg < j.max_deg
 
 
 def test_centre_all_saves_nothing_if_a_joint_is_missing():

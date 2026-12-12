@@ -1,6 +1,6 @@
 // RoboArm console in the browser: the page. Port of the screens in software/console/roboarm_console.py.
 import {
-  Arm, BRACKET_JOINTS, GRIPPER_CLOSED_DEG, JOINTS, MODE_LABELS, SETTINGS, SETTINGS_BY_KEY, addSimGravity, degFromPos,
+  Arm, BRACKET_JOINTS, DOCK_POSE, GRIPPER_CLOSED_DEG, JOINTS, MODE_LABELS, SETTINGS, SETTINGS_BY_KEY, addSimGravity, degFromPos,
 } from './arm.js';
 import { WebSerialTransport, choosePort, webSerialSupported } from './feetech.js';
 import { createCameraPanel } from './camera-panel.js';
@@ -609,7 +609,7 @@ function wireEvents() {
 
   // centre
   $('#center-rows').addEventListener('click', onCenterClick);
-  $('#cbracket').addEventListener('click', async () => {
+  const centreAll = async (dock) => {
     const sts = BRACKET_JOINTS.map((k) => ui.arm?.state(k));
     if (!ui.arm) return;
     const missing = sts.filter((s) => !s.online).map((s) => s.label);
@@ -618,13 +618,18 @@ function wireEvents() {
       return;
     }
     const now = sts.map((s) => `${s.joint.name.toLowerCase()} ${sgn(s.angle)}°`).join(', ');
+    const body = dock
+      ? `Now: ${now}. After saving, this exact position reads ${sts.map((s) => `${s.joint.name.toLowerCase()} ${sgn(DOCK_POSE[s.joint.key], 0)}°`).join(', ')}.\n`
+        + 'Only do this with the arm resting in the calibration dock, the gripper servo in the fork, facing down.\n'
+      : `Now: ${now}. After saving, this exact position becomes 0° for all three.\n`
+        + 'Only do this with the centre bracket on and the arm straight up.\n';
     if (await ask('Save the centre of the base, shoulder and elbow?',
-      `Now: ${now}. After saving, this exact position becomes 0° for all three.\n`
-      + 'Only do this with the centre bracket on and the arm straight up.\n'
-      + 'Their motors switch off. The settings are stored inside the servos. The gripper is not changed.', 'Centre ALL')) {
-      await run(ui.arm.centerAllHere());
+      `${body}Their motors switch off. The settings are stored inside the servos. The gripper is not changed.`, 'Centre ALL')) {
+      await run(ui.arm.centerAllHere(dock));
     }
-  });
+  };
+  $('#cbracket').addEventListener('click', () => centreAll(false));
+  $('#cdock').addEventListener('click', () => centreAll(true));
   for (const which of ['closed', 'open']) {
     $(`#cgrip-${which}`).addEventListener('click', async () => {
       if (!ui.arm) return;
@@ -646,7 +651,7 @@ function wireEvents() {
   }
   $('#cgo-all').addEventListener('click', async () => {
     if (await ask('Move every joint to its centre?',
-      'All four motors switch on and move slowly to 0°, so the arm stands straight up.\nMake sure nothing is in the way.', 'Move them')) {
+      'All four motors switch on and move slowly to 0°, so the arm stands straight up.\nMake sure nothing is in the way: lift the arm out of the dock first.', 'Move them')) {
       await run(ui.arm.centerAll());
     }
   });
