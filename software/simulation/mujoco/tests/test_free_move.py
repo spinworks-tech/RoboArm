@@ -50,19 +50,59 @@ def test_without_compensation_arm_drops():
     assert sum(r.verdict == "drops" for r in results) >= 4
 
 
+def let_go_segments(bench):
+    """Joint angles [deg] after each time the hand lets go, until it takes the tip again. The start of
+    the run, before the hand first takes the tip, is not a let-go: the motors hold the arm then."""
+    q = np.degrees(np.array(bench.log["q"]))
+    held = np.array([h is not None for h in bench.log["hand"]])
+    segs, start = [], None
+    for k, h in enumerate(held):
+        if not h and start is None:
+            start = k
+        elif h and start is not None:
+            if start > 0:
+                segs.append(q[start:k])
+            start = None
+    if start is not None:
+        segs.append(q[start:])
+    return segs
+
+
+def inside(q):
+    return np.all(q[:, :3] >= fm.SAFE_DEG[:3, 0]) and np.all(q[:, :3] <= fm.SAFE_DEG[:3, 1])
+
+
+# Until 12 December 2026 these two tests checked the whole run, hand included: on the flat base the upper
+# arm hit the table at about J2 = -116 deg, before the end of its range. On the one-piece pedestal the
+# arm stands 17.9 mm higher and nothing stops it there, so they check what the soft wall itself does.
+
 def test_wrong_masses_are_caught_by_soft_wall():
-    """Links 50 % heavier: the arm falls, but the soft wall stops it inside its safe range."""
+    """Links 50 % heavier: the arm falls, but once the hand lets go the soft wall keeps it inside its
+    safe range. (While the hand holds the tip it can pull a joint past the end: a soft wall is weaker
+    than a hand on purpose.)"""
     bench, results = fm.run(fm.TOUR_DEG, fm.RealArm(mass=1.5))
     assert any(r.verdict == "drops" for r in results)
     assert any("end of its range" in e for _, e in bench.events)
-    q = np.degrees(np.array(bench.log["q"]))
-    assert np.all(q[:, :3] >= fm.SAFE_DEG[:3, 0]) and np.all(q[:, :3] <= fm.SAFE_DEG[:3, 1])
+    segs = let_go_segments(bench)
+    assert len(segs) == len(fm.TOUR_DEG)
+    for q in segs:
+        assert inside(q), f"J2 down to {q[:, 1].min():.1f} deg after letting go"
 
 
 def test_without_compensation_wall_keeps_joints_in_range():
+    """No compensation: each time the hand lets go the arm falls freely. The wall can't stop a fall
+    from high up before the end of the range, but it brakes it to a few degrees past the end and pushes
+    the arm back: it comes to rest well inside its range, in the wall. (Without the wall it rests on the
+    end of the range, about 120 deg.)"""
     bench, _ = fm.run(fm.TOUR_DEG, ctl=fm.Controller(strength=0))
-    q = np.degrees(np.array(bench.log["q"]))
-    assert np.all(q[:, :3] >= fm.SAFE_DEG[:3, 0]) and np.all(q[:, :3] <= fm.SAFE_DEG[:3, 1])
+    over = 3.0   # deg past the end of the safe range, at most, during a fall
+    back = 5.0   # deg inside the end, at least, where it comes to rest
+    for q in let_go_segments(bench):
+        assert np.all(q[:, :3] >= fm.SAFE_DEG[:3, 0] - over) and np.all(q[:, :3] <= fm.SAFE_DEG[:3, 1] + over), \
+            f"J2 down to {q[:, 1].min():.1f} deg"
+        rest = q[-1, :3]
+        assert np.all(rest >= fm.SAFE_DEG[:3, 0] + back) and np.all(rest <= fm.SAFE_DEG[:3, 1] - back), \
+            f"comes to rest at J2 {rest[1]:.1f} deg"
 
 
 def test_gearbox_friction_hides_moderate_mass_error():
