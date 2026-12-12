@@ -15,6 +15,10 @@
 | `HD1910`, `HD1910_scarichi` | The HD1910 servo model and the cut-outs for its horns |
 | `Viteria` | M2 screws and washer |
 | `Collisioni` | Collision shapes for the MuJoCo model (`*_collision` objects) |
+| `Base_unica_Waveshare_board` | One-piece base for the Waveshare Bus Servo Adapter (A), with the dovetail for the calibration dock (`base_unica_refined`; `base_unica_rough` is the earlier draft, `maschera per stampa test dovetail` a test cut for printing the dovetail) |
+| `Dock_station_removeable` | Quick-release calibration dock (`DOCK`), see [`docs/calibration_dock.md`](../../docs/calibration_dock.md) |
+| `Base_unica_URT2_board` | One-piece base for the Feetech URT-2 (work in progress), with a copy of the board in place |
+| `Waveshare Bus Servo Adapter (A)`, `URT-2 (scheda bus servo)` | Simplified models of the two servo bus boards (board outline, holes, connectors), from the makers' dimension drawings |
 
 Objects named "da scalare in stampa" or "scalato" are boolean cutters; they are not printed.
 

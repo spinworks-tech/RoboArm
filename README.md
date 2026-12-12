@@ -48,6 +48,7 @@ Each servo has two bus connectors, so one cable runs from the URT-2 adapter to t
 | [`software/console`](software/console) | Terminal console: set servo IDs, centre the joints, move the arm, live readings, servo settings |
 | [`software`](software) | Host-side control software |
 | [`firmware`](firmware) | Controller firmware |
+| [`docs/calibration_dock.md`](docs/calibration_dock.md) | Calibration dock: where it holds the arm, DH table, joint angles in the dock |
 | [`docs/images`](docs/images) | Pictures used in the documentation |
 
 ## Getting started
