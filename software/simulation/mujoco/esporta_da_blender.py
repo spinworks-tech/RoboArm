@@ -14,7 +14,7 @@ Forme di collisione
 -------------------
 Ogni oggetto il cui nome finisce con "_collision" e' una forma di collisione del corpo a cui e'
 imparentato: l'empty di riferimento del corpo (es. rot_J2 per il braccio) oppure uno dei suoi pezzi
-(la base, che non ha empty, usa J1_base). Il tipo si sceglie con la
+(la base, che non ha empty, usa base_unica_refined). Il tipo si sceglie con la
 proprieta' personalizzata "mj_tipo" (box, cylinder, capsule, sphere; default box) e la misura si legge
 dalle dimensioni dell'oggetto, con l'asse lungo di cilindri e capsule sull'asse z locale:
     box       mezze dimensioni = dimensioni / 2
@@ -22,6 +22,9 @@ dalle dimensioni dell'oggetto, con l'asse lungo di cilindri e capsule sull'asse 
     capsule   raggio = x / 2, mezza lunghezza del tratto cilindrico = z / 2 - raggio
     sphere    raggio = x / 2
 Le forme toccano il piano e quelle degli altri corpi; le esclusioni sono in braccio_hd1910_light.py.
+
+Origine del mondo MuJoCo: sull'asse di J1, all'altezza del tavolo, cioe' sotto il punto piu' basso
+della base (le pareti del piedistallo). Gli altri corpi hanno l'origine nel loro empty.
 """
 import json
 import math
@@ -46,9 +49,13 @@ def cartella_script():
     raise RuntimeError("Apri esporta_da_blender.py dalla cartella del repo nell'editor di testo di Blender")
 
 
+# base del braccio: il piedistallo in un pezzo per la scheda Waveshare (collezione Base_fissa).
+# La piastra piatta J1_base (hardware/print/Base.stl) e' nella collezione Base_piatta e non si esporta.
+BASE = "base_unica_refined"
+
 # corpo MuJoCo: (empty di riferimento, pezzi)
 CORPI = {
-    "base": (None, ["J1_base", "J1_HD1910_motore"]),
+    "base": (None, [BASE, "J1_HD1910_motore"]),
     "spalla": ("rot_J1", ["J2_base", "J2_HD1910_motore", "vite_M2x6"]),
     "braccio": ("rot_J2", ["link_L2.001", "J3_HD1910_motore"]),
     "avambraccio": ("rot_J3", ["link_L2.002", "placca j3", "J4_HD1910_motore", "main frame Right",
@@ -149,6 +156,14 @@ def forma(ob, s, M):
             "quat": [round(x, 6) for x in (q.w, q.x, q.y, q.z)], "size": [round(x, 6) for x in size]}
 
 
+def origine_base(pezzi, dg):
+    """Origine della base, e del mondo MuJoCo: sull'asse di J1 (x = y = 0) all'altezza del tavolo,
+    cioe' alla quota del punto piu' basso dei pezzi della base."""
+    z = min((o.matrix_world @ Vector(c)).z
+            for o in (bpy.data.objects[p].evaluated_get(dg) for p in pezzi) for c in o.bound_box)
+    return Matrix.Translation((0.0, 0.0, z))
+
+
 def esporta(uscita=None):
     uscita = Path(uscita) if uscita else cartella_script()
     s = MM
@@ -160,7 +175,7 @@ def esporta(uscita=None):
     rif_corpo = {}
     pezzo_corpo = {}
     for corpo, (rif, pezzi) in CORPI.items():
-        E = bpy.data.objects[rif].matrix_world if rif else Matrix.Identity(4)
+        E = bpy.data.objects[rif].matrix_world if rif else origine_base(pezzi, dg)
         # sistema del corpo: origine nell'empty, assi paralleli a quelli del mondo (braccio eretto)
         M = Matrix.Translation(-E.translation)
         rif_corpo[rif] = (corpo, M)
@@ -205,7 +220,7 @@ def esporta(uscita=None):
             p = p.parent
         if p is None:
             raise ValueError(f"{ob.name}: va imparentato all'empty di un corpo ({[r for r in rif_corpo if r]}) "
-                             f"o a un suo pezzo (es. J1_base per la base)")
+                             f"o a un suo pezzo (es. {BASE} per la base)")
         corpo, M = rif_corpo[p.name] if p.name in rif_corpo else pezzo_corpo[p.name]
         collisioni.append({"corpo": corpo, **forma(ob, s, M)})
 

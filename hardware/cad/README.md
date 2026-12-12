@@ -4,7 +4,8 @@
 
 | Collection | What it holds |
 |---|---|
-| `Base_fissa` | Base plate (`J1_base`) and J1 servo |
+| `Base_fissa` | Base of the MuJoCo model: the one-piece pedestal `base_unica_refined` (also in `Base_unica_Waveshare_board`) and the J1 servo |
+| `Base_piatta` | Flat base plate (`J1_base`, printed as `print/Base.stl`); not exported to MuJoCo |
 | `Giunto_J1` | Shoulder: J2 servo and cable hole |
 | `Giunto_J2` | Shoulder bracket (`J2_base`), upper arm link and J3 servo |
 | `Giunto_J3` | Forearm link, plate under the J4 servo, J4 servo and flange |

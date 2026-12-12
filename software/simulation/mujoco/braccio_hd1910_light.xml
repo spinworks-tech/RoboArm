@@ -21,8 +21,8 @@
   <asset>
     <texture name="griglia" type="2d" builtin="checker" rgb1="0.92 0.92 0.92" rgb2="0.85 0.85 0.85" width="300" height="300"/>
     <material name="piano" texture="griglia" texrepeat="8 8"/>
-    <mesh name="base__J1_base" file="base__J1_base.stl"/>
-    <mesh name="base__J1_base_contorno" file="base__J1_base.stl"/>
+    <mesh name="base__base_unica_refined" file="base__base_unica_refined.stl"/>
+    <mesh name="base__base_unica_refined_contorno" file="base__base_unica_refined.stl"/>
     <mesh name="base__J1_HD1910_motore" file="base__J1_HD1910_motore.stl"/>
     <mesh name="base__J1_HD1910_motore_contorno" file="base__J1_HD1910_motore.stl"/>
     <mesh name="spalla__J2_base" file="spalla__J2_base.stl"/>
@@ -59,13 +59,13 @@
   <worldbody>
     <light pos="0.3 -0.6 1.0" dir="-0.3 0.6 -1"/>
     <geom name="piano" type="plane" size="0.4 0.4 0.01" material="piano" group="0" contype="1" conaffinity="0"/>
-    <geom type="mesh" mesh="base__J1_base" rgba="0.80 0.55 0.25 1"/>
+    <geom type="mesh" mesh="base__base_unica_refined" rgba="0.80 0.55 0.25 1"/>
 <geom type="mesh" mesh="base__J1_HD1910_motore" rgba="0.20 0.20 0.22 1"/>
-<geom name="base_piastra_collision" class="collisione" type="box" pos="0 0.005 0.0032" quat="1 0 0 0" size="0.045 0.045 0.00325"/>
-<geom name="base_servo_J1_collision" class="collisione" type="box" pos="0 0.0075 0.01795" quat="1 0 0 0" size="0.01 0.017 0.0145"/>
-<geom name="base__J1_base_contorno" class="contorno" type="mesh" mesh="base__J1_base_contorno"/>
+<geom name="base_collision" class="collisione" type="box" pos="0 0.005 0.012178" quat="1 0 0 0" size="0.046 0.045 0.012177"/>
+<geom name="base_servo_J1_collision" class="collisione" type="box" pos="0 0.0075 0.035855" quat="1 0 0 0" size="0.01 0.017 0.0145"/>
+<geom name="base__base_unica_refined_contorno" class="contorno" type="mesh" mesh="base__base_unica_refined_contorno"/>
 <geom name="base__J1_HD1910_motore_contorno" class="contorno" type="mesh" mesh="base__J1_HD1910_motore_contorno"/>
-    <body name="spalla" pos="-4.92725e-17 2.26494e-10 0.031">
+    <body name="spalla" pos="-4.92725e-17 2.26494e-10 0.0489052">
       <inertial pos="-1.7e-05 0.007495 0.018986" mass="0.034158" fullinertia="8.22063e-06 6.28905e-06 4.98836e-06 -1.22934e-08 -3.37477e-08 8.74102e-07"/>
       <joint name="J1" type="hinge" axis="0 0 1" range="-3.14 3.14" armature="0.002" damping="0.005" frictionloss="0.02"/>
       <geom type="mesh" mesh="spalla__J2_base" rgba="0.80 0.55 0.25 1"/>
@@ -83,7 +83,7 @@
 <geom name="braccio__link_L2_001_contorno" class="contorno" type="mesh" mesh="braccio__link_L2_001_contorno"/>
 <geom name="braccio__J3_HD1910_motore_contorno" class="contorno" type="mesh" mesh="braccio__J3_HD1910_motore_contorno"/>
         <body name="avambraccio" pos="1.11461e-05 0.0263 0.104">
-          <inertial pos="0.005718 0.002305 0.076815" mass="0.03537" fullinertia="2.68209e-05 2.89422e-05 4.48528e-06 -3.50642e-08 -2.18855e-06 -8.01737e-09"/>
+          <inertial pos="0.005722 0.002305 0.076822" mass="0.035378" fullinertia="2.68286e-05 2.89511e-05 4.4882e-06 -3.50985e-08 -2.19236e-06 -8.09065e-09"/>
           <joint name="J3" type="hinge" axis="0 1 0" range="-2.6 2.6" armature="0.002" damping="0.005" frictionloss="0.02"/>
           <geom type="mesh" mesh="avambraccio__link_L2_002" rgba="0.80 0.55 0.25 1"/>
 <geom type="mesh" mesh="avambraccio__placca_j3" rgba="0.80 0.55 0.25 1"/>

@@ -149,7 +149,7 @@ The real volumes come from the meshes; the space taken by the shapes is counted 
 2. In the Scripting tab, open `esporta_da_blender.py` from this folder and run it. It rewrites `modello_light.json` and `meshes/` here and doesn't change the `.blend` file.
 3. Run `python braccio_hd1910_light.py` to rebuild `braccio_hd1910_light.xml`.
 
-To add or change a collision shape, add a mesh in Blender whose name ends in `_collision` (for example `avambraccio_testa_collision`) and parent it to the body's reference empty: `rot_J1` for the shoulder, `rot_J2` for the upper arm, `rot_J3` for the forearm, `slitta_dx` / `slitta_sx` for the fingers. The base has no empty: parent its shapes to `J1_base`. The custom property `mj_tipo` sets the shape (`box`, `cylinder`, `capsule` or `sphere`; default `box`), and the size comes from the object's dimensions, with cylinders and capsules along their local z axis. The existing shapes are in the `Collisioni` collection. The `_collision` suffix is the same convention LinkForge uses, so the shapes would carry over if the arm is later exported as URDF.
+To add or change a collision shape, add a mesh in Blender whose name ends in `_collision` (for example `avambraccio_testa_collision`) and parent it to the body's reference empty: `rot_J1` for the shoulder, `rot_J2` for the upper arm, `rot_J3` for the forearm, `slitta_dx` / `slitta_sx` for the fingers. The base has no empty: parent its shapes to `base_unica_refined`. The custom property `mj_tipo` sets the shape (`box`, `cylinder`, `capsule` or `sphere`; default `box`), and the size comes from the object's dimensions, with cylinders and capsules along their local z axis. The existing shapes are in the `Collisioni` collection. The `_collision` suffix is the same convention LinkForge uses, so the shapes would carry over if the arm is later exported as URDF.
 
 ### Free move: gravity compensation with a pretend hand
 
@@ -204,6 +204,8 @@ The Feetech HD1910 values are starting values from the datasheet, not measuremen
 | Position control: Kp / Kd | 30 V/rad / 0.5 V·s/rad |
 
 ## Changelog
+
+**12 December 2026**: the arm now stands on the one-piece pedestal for the Waveshare board (`base_unica_refined` in `HD1910_light.blend`, issue #24) instead of the flat 6.5 mm plate, which stays in the CAD (collection `Base_piatta`) but is no longer exported. The pedestal's walls stand on the table, so the world origin is now on J1's axis at table level, 17.9 mm below the plate (`esporta_da_blender.py` puts the base's origin under its lowest point), and the whole arm sits 17.9 mm higher. The base goes from 82.0 to 109.5 g: mesh `base__J1_base.stl` replaced by `base__base_unica_refined.stl`, and collision box `base_piastra_collision` (90 × 90 × 6.5 mm) replaced by `base_collision` (92 × 90 × 24.4 mm). The forearm also picks up the gripper frame fix from #18 (35.37 → 35.38 g). `gravity_table.py` re-run; the gravity numbers only change in the last digits.
 
 **9 December 2026 (2)**: `gravity_table.py` and `gravity_cases.json` for the consoles' *Free move* (tab 7 of the web console). The bench's range edge is now a soft wall, the same as in the consoles.
 

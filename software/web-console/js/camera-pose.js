@@ -26,8 +26,8 @@ export const SHEET = {
     { id: 4, x: 12, y: 148 },
     { id: 5, x: 235, y: 148 },
   ],
-  // the base plate's footprint in world mm: braccio_hd1910_light.xml, base_piastra_collision
-  base: { x0: -45, x1: 45, y0: -40, y1: 50 },
+  // the base's footprint in world mm: braccio_hd1910_light.xml, base_collision
+  base: { x0: -46, x1: 46, y0: -40, y1: 50 },
 };
 
 /** Page mm -> world metres (on the table, z = 0). */
