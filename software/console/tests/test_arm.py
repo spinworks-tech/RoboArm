@@ -87,7 +87,7 @@ def test_center_here_to_a_target_angle():
     arm, _ = make_arm([SimServo(4, start_pos=1000)])
     ok, msg = arm.center_here(arm.state("J4"), 71.4)
     assert ok, msg
-    assert abs(deg_from_pos(arm.bus.feedback(4).pos) - 71.4) <= 0.2
+    assert abs(-deg_from_pos(arm.bus.feedback(4).pos) - 71.4) <= 0.2       # the gripper counts the other way
 
 
 def test_centre_all_with_the_bracket():
@@ -138,18 +138,18 @@ def test_gripper_closed_then_open():
     g = t.servos[0]
     ok, msg = arm.gripper_closed_here()
     assert ok, msg
-    assert abs(deg_from_pos(arm.bus.feedback(4).pos) - GRIPPER_CLOSED_DEG) <= 0.2
-    assert g.r2(ADDR_MAX_ANGLE) == pos_from_deg(GRIPPER_CLOSED_DEG)
+    assert abs(-deg_from_pos(arm.bus.feedback(4).pos) - GRIPPER_CLOSED_DEG) <= 0.2   # it counts the other way
+    assert g.r2(ADDR_MIN_ANGLE) == pos_from_deg(-GRIPPER_CLOSED_DEG)       # so closed is the servo's lowest angle
     # too little travel: not opened yet
     ok, msg = arm.gripper_open_here()
     assert not ok and "Open it fully" in msg
-    # opened by hand to the other end, about 150 deg away
-    g.raw -= 150 / 360 * 4096
+    # opened by hand to the other end, about 123 deg away as on the first arm (the servo counts up)
+    g.raw += 123 / 360 * 4096
     ok, msg = arm.gripper_open_here()
     assert ok, msg
-    open_deg = deg_from_pos(arm.bus.feedback(4).pos)
-    assert abs(open_deg - (GRIPPER_CLOSED_DEG - 150)) <= 0.2
-    assert g.r2(ADDR_MIN_ANGLE) == pos_from_deg(round(open_deg + GRIPPER_OPEN_MARGIN_DEG, 1))
+    open_deg = arm.state("J4").angle
+    assert abs(open_deg - (GRIPPER_CLOSED_DEG - 123)) <= 0.2
+    assert g.r2(ADDR_MAX_ANGLE) == pos_from_deg(-round(open_deg + GRIPPER_OPEN_MARGIN_DEG, 1))
     assert g.mem[ADDR_LOCK] == 1 and not arm.state("J4").torque
 
 
@@ -254,12 +254,12 @@ def test_duplicate_ids_are_invisible():
 
 
 def test_settings_roundtrip():
-    arm, t = make_arm([SimServo(4)])
-    s = arm.read_settings(4)
+    arm, t = make_arm([SimServo(9)])                     # not an arm joint: angles as the servo counts them
+    s = arm.read_settings(9)
     assert s["kp"] == 32 and s["min_angle"] == -180 and s["max_angle"] >= 179.9
-    ok, _ = arm.write_settings(4, {"kp": 40, "max_angle": 90, "prot_current": 1300})
+    ok, _ = arm.write_settings(9, {"kp": 40, "max_angle": 90, "prot_current": 1300})
     assert ok
-    s = arm.read_settings(4)
+    s = arm.read_settings(9)
     assert s["kp"] == 40 and s["max_angle"] == 90 and s["prot_current"] == 1300
     assert t.servos[0].mem[ADDR_KP_LIVE] == 40           # applied at once, not only after power-off
 

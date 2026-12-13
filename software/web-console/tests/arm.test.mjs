@@ -144,7 +144,7 @@ for (const [stackName, makeTransport] of Object.entries(STACKS)) {
       const { arm } = await makeArm([new SimServo(4, { startPos: 1000 })]);
       const [ok, msg] = await arm.centerHere(arm.state('J4'), 71.4);
       assert.ok(ok, msg);
-      assert.ok(Math.abs(degFromPos((await arm.bus.feedback(4)).pos) - 71.4) <= 0.2);
+      assert.ok(Math.abs(-degFromPos((await arm.bus.feedback(4)).pos) - 71.4) <= 0.2);   // the gripper counts the other way
     });
 
     test('centre ALL with the bracket', async () => {
@@ -208,16 +208,16 @@ for (const [stackName, makeTransport] of Object.entries(STACKS)) {
       const g = t.servos[0];
       let [ok, msg] = await arm.gripperClosedHere();
       assert.ok(ok, msg);
-      assert.ok(Math.abs(degFromPos((await arm.bus.feedback(4)).pos) - GRIPPER_CLOSED_DEG) <= 0.2);
-      assert.equal(g.r2(ADDR_MAX_ANGLE), posFromDeg(GRIPPER_CLOSED_DEG));
+      assert.ok(Math.abs(-degFromPos((await arm.bus.feedback(4)).pos) - GRIPPER_CLOSED_DEG) <= 0.2);  // counts the other way
+      assert.equal(g.r2(ADDR_MIN_ANGLE), posFromDeg(-GRIPPER_CLOSED_DEG));   // so closed is the servo's lowest angle
       [ok, msg] = await arm.gripperOpenHere();                   // not opened yet
       assert.ok(!ok && msg.includes('Open it fully'), msg);
-      g.raw -= (150 / 360) * 4096;                               // opened by hand, about 150° away
+      g.raw += (123 / 360) * 4096;                               // opened by hand, about 123° away (the servo counts up)
       [ok, msg] = await arm.gripperOpenHere();
       assert.ok(ok, msg);
-      const openDeg = degFromPos((await arm.bus.feedback(4)).pos);
-      assert.ok(Math.abs(openDeg - (GRIPPER_CLOSED_DEG - 150)) <= 0.2);
-      assert.equal(g.r2(ADDR_MIN_ANGLE), posFromDeg(Math.round((openDeg + GRIPPER_OPEN_MARGIN_DEG) * 10) / 10));
+      const openDeg = -degFromPos((await arm.bus.feedback(4)).pos);
+      assert.ok(Math.abs(openDeg - (GRIPPER_CLOSED_DEG - 123)) <= 0.2);
+      assert.equal(g.r2(ADDR_MAX_ANGLE), posFromDeg(-Math.round((openDeg + GRIPPER_OPEN_MARGIN_DEG) * 10) / 10));
       assert.equal(g.mem[ADDR_LOCK], 1);
       assert.ok(!arm.state('J4').torque);
     });
@@ -316,12 +316,12 @@ for (const [stackName, makeTransport] of Object.entries(STACKS)) {
     });
 
     test('settings round trip', async () => {
-      const { arm, t } = await makeArm([new SimServo(4)]);
-      let s = await arm.readSettings(4);
+      const { arm, t } = await makeArm([new SimServo(9)]);   // not an arm joint: angles as the servo counts them
+      let s = await arm.readSettings(9);
       assert.ok(s.kp === 32 && s.min_angle === -180 && s.max_angle >= 179.9);
-      const [ok] = await arm.writeSettings(4, { kp: 40, max_angle: 90, prot_current: 1300 });
+      const [ok] = await arm.writeSettings(9, { kp: 40, max_angle: 90, prot_current: 1300 });
       assert.ok(ok);
-      s = await arm.readSettings(4);
+      s = await arm.readSettings(9);
       assert.ok(s.kp === 40 && s.max_angle === 90 && s.prot_current === 1300, JSON.stringify(s));
       assert.equal(t.servos[0].mem[ADDR_KP_LIVE], 40);      // applied at once, not only after power-off
     });

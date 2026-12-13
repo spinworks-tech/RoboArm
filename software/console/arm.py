@@ -38,12 +38,13 @@ class Joint:
 # the way + turns it in the simulator. The shoulder and elbow servos are mounted so that they count the
 # other way (measured on the arm in the calibration dock, 2026-12-13: shoulder +46, elbow -133 deg where
 # the model has -50 and +130), so Joint.sign = -1 flips them at the servo. Nothing in the servo changes.
-# The base counts the other way too (seen against the simulator in the web console, 2026-12-13).
+# The base and the gripper count the other way too (seen against the simulator in the web console, 2026-12-13:
+# opening the gripper by hand made the simulated fingers snap shut, the reading having wrapped past -180 deg).
 JOINTS = [
     Joint("J1", "Base", "turns the whole arm left and right", 1, -180.0, 180.0, sign=-1),
     Joint("J2", "Shoulder", "tilts the upper arm forward and back", 2, -120.0, 120.0, sign=-1),
     Joint("J3", "Elbow", "bends the forearm", 3, -149.0, 149.0, sign=-1),
-    Joint("J4", "Gripper", "opens and closes the fingers", 4, -79.8, 71.4),
+    Joint("J4", "Gripper", "opens and closes the fingers", 4, -79.8, 71.4, sign=-1),
 ]
 
 MODE_LABELS = {
