@@ -2,7 +2,7 @@
 
 The calibration dock (issue #20) holds the arm in one known pose, whatever tool is mounted on J4. Once the arm is resting in the dock with the torque off, the angles of J1, J2 and J3 are known from the CAD, so each servo can be told what it reads there. This page gives the dock's position, the arm's DH table, and the joint angles in the dock, worked out with the inverse kinematics.
 
-The calibration code itself is not in the repo yet: it hasn't been tested on the real arm.
+**To calibrate with it:** both consoles have **Calibrate in the dock** on tab **2 · Centre**. Slide the dock onto the base, switch the motors off, lay the arm in it (gripper servo in the fork, facing down) and press the button: the base, shoulder and elbow servos learn that they read +90°, −50° and +130°. The gripper is set separately, from its two ends (*Save closed*, *Save open*). The dock's angles are part of the arm profile (tab 5), so a dock printed or mounted differently can be given its own angles there. See the [web console README](../software/web-console/README.md#the-centre-tab).
 
 ![The arm resting in the dock, on the one-piece base for the Waveshare board](images/calibration_dock/dock_render.png)
 

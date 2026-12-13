@@ -39,6 +39,66 @@ uv run python roboarm_console.py
 - The servos must have their own power supply (6 V) to move. Powered only through the USB board they answer at about 4 V: enough to read them and set their IDs, but not to drive the arm.
 
 
+## What changed recently
+
+| Date | Tab | Change |
+|---|---|---|
+| 13 Dec 2026 | **6 · Teach** (new) | Teach a sequence of poses and play it back, once or in a loop; save it to a file (issue #25) |
+| 13 Dec 2026 | **3 · Move** | **Lowest = here**, **Highest = here** and **No limits**: set a joint's limits where it is |
+| 13 Dec 2026 | **5 · Settings** | New **arm profile**: each joint's direction and the dock's angles, kept in `~/.config/roboarm/profile.json` and saved to a file with every servo's calibration. Angle limits work on every joint |
+| 13 Dec 2026 | **2 · Centre** | Clearer names: *Calibrate in the dock*, *Calibrate with the bracket*, *Save this as 0°*, *Stand the arm straight up* |
+| 13 Dec 2026 | all | All four servos count the other way to the simulator; the console now flips them, so + on screen is + in the simulator. If you calibrated in the dock, saved the gripper's ends or set limits before this, do it again (a centre set at 0° stays right) |
+| 12 Dec 2026 | **2 · Centre** | **Calibrate in the dock** with the [calibration dock](../../docs/calibration_dock.md) |
+| 11 Dec 2026 | **2 · Centre** | **Calibrate with the bracket**, and the gripper's two ends (*Save closed*, *Save open*) |
+| 11 Dec 2026 | **3 · Move** | Force mode pushes the right way (the HD1910M turns against the current's sign) |
+
+The web console has two more tabs, **Camera** and **Free move**, and calls Teach tab 8: see [its README](../web-console/README.md).
+
+## The tabs, one by one
+
+Use the mouse, or <kbd>Tab</kbd> and <kbd>Enter</kbd>. **Space** stops every motor from anywhere; **q** quits (it asks whether to relax the motors or keep them holding). Everything that saves into a servo asks first.
+
+### 1 · Servo IDs
+
+New servos all come with ID 1, and two servos with the same ID hide each other, so set them up **one at a time**: connect one servo (6 V on), press **Scan** (tick *Search every ID 0-253* if it doesn't show up), select it, pick its joint or type an ID, and press **Give it this ID**. Unplug it, label it, repeat. Then chain them from the base up: Base 1 → Shoulder 2 → Elbow 3 → Gripper 4.
+
+### 2 · Centre
+
+Calibrating tells each servo where its 0° (straight up, as in the simulator) is. It doesn't move the arm, and the servos keep it after power-off.
+
+- **Calibrate in the dock** (recommended): motors off, the arm resting in the [calibration dock](../../docs/calibration_dock.md), gripper servo in the fork facing down. The base, shoulder and elbow learn they are at +90°, −50°, +130° (the dock's angles, in the arm profile).
+- **Calibrate with the bracket**: the arm straight up with the [centre bracket](../../hardware/print/README.md#centre-bracket) on; the three joints learn this is 0°.
+- **One joint at a time**: nudge it (**−5° −1° +1° +5°**) until it points straight up, then **Save this as 0°**. **Relax** switches its motor off.
+- **Go to 0°** before fitting the printed parts, then attach each part pointing straight up.
+- **Stand the arm straight up** checks the result: the arm should stand upright and match the simulator.
+- **The gripper**, by hand with its motor off: close it tight, **Save closed**; open it all the way, **Save open**. The servo and the console then keep to those two ends.
+
+### 3 · Move
+
+On the left pick the **joint** and **how to move it** (*Go to an angle*, *Spin at a steady speed*, *Push with a set force*; changing it switches the motor off), then **Hold (motor on)** or **Relax**. Holding never makes the joint jump. On the right:
+
+- the joint's angle, target, speed, current, temperature, allowed range and health;
+- **−10 −1 +1 +10** (or <kbd>←</kbd> <kbd>→</kbd>, <kbd>PgDn</kbd> <kbd>PgUp</kbd>), a value field with **Go**, and **Stop here**;
+- **slower / faster** (move speed) and **weaker / stronger** (current limit);
+- **Lowest = here**, **Highest = here**, **No limits**: limits for a short cable or something in the way (not the gripper: its ends come from tab 2);
+- **Whole arm**: every joint on a bar, with where it is (●), its target (◇) and upright (┼).
+
+In speed and force modes the joint stops by itself before the end of its range.
+
+### 4 · Readings
+
+Every servo's motor state, mode, angle, speed, current, effort, voltage, temperature and health, the total current with a chart of the last 6 s, **Start recording to a file** (a CSV for a spreadsheet, in the folder you started the console from) and **Reset peaks**.
+
+### 5 · Settings
+
+Pick a servo, **Read from servo**, change values, **Save to servo** (it shows old → new and asks). Each setting has a one-line explanation and its factory value; **Fill in factory values** fills them in, *Show advanced settings* shows the rarer ones. Further down, the **arm profile** (each joint's direction, the dock's angles) with **Use these values**, **Back to the built-in values**, and **Save to file** / **Load from file** for the path in the box (see below).
+
+### 6 · Teach
+
+On tab **6 · Teach**, put the arm in a pose (by hand with the motors off, or with tab 3) and press **Add this pose**; repeat for each step. Select a row to move it up or down, replace it with the pose now, go there slowly, set what the gripper does there (open, close, or leave it) and how long to wait there. **Play once** or **Play in a loop** asks first, switches every motor on holding where it is, goes **slowly** to waypoint 1, then moves from waypoint to waypoint with all joints starting and arriving together. **Stop** ends it with the joints holding; STOP (Space) switches every motor off. **slower / faster** sets the fastest joint's top speed (5–60°/s).
+
+Waypoints are angles in the simulator's direction, so a sequence works on any calibrated arm. A pose outside a joint's allowed range can't be added, and a sequence with a waypoint outside it (marked **!**) won't play. The replay ends with the joints holding if a joint loses contact, switches its motor off, changes mode, or doesn't reach a waypoint. The sequence is kept in `~/.config/roboarm/sequence.json`; **Save sequence to file** / **Load from file** use the same format as the web console. The web console's README explains the details: [The Teach tab](../web-console/README.md#the-teach-tab).
+
 ## Arm profile, and limits for short cables
 
 **Where things are kept.** Centres, the gripper's two ends, angle limits and every other setting on tab 5 are stored **inside the servos**: they stay after power-off, whichever computer or console you use. The **arm profile** holds what the servos can't: which way each joint turns compared with the simulator, and the dock's angles. The terminal console keeps it in `~/.config/roboarm/profile.json`, so a new version of the console keeps it. With no profile, the console uses its built-in values.
@@ -47,17 +107,14 @@ uv run python roboarm_console.py
 
 **Limits.** If a cable is short, or a joint must keep away from something, set limits on the **Move** tab: select the joint, move it to the furthest it may go and press **Lowest = here** or **Highest = here** (**No limits** removes them). To type exact angles, use **Lowest / Highest angle allowed** on tab 5. Each save asks first, and is refused if the joint is outside the new range. The console keeps to them as well as the servo: moves are clamped, speed and force modes stop before them, free move pushes back near them, and tab 3's slider ends there. They can only narrow the simulator's safe range. On the gripper they are its two ends, set by *Save closed* / *Save open*: tab 3 then shows the gripper from **open** to **closed**.
 
-## Teach and replay
-
-On tab **6 · Teach**, put the arm in a pose (by hand with the motors off, or with tab 3) and press **Add this pose**; repeat for each step. Select a row to move it up or down, replace it with the pose now, go there slowly, set what the gripper does there (open, close, or leave it) and how long to wait there. **Play once** or **Play in a loop** asks first, switches every motor on holding where it is, goes **slowly** to waypoint 1, then moves from waypoint to waypoint with all joints starting and arriving together. **Stop** ends it with the joints holding; STOP (Space) switches every motor off. **slower / faster** sets the fastest joint's top speed (5–60°/s).
-
-Waypoints are angles in the simulator's direction, so a sequence works on any calibrated arm. A pose outside a joint's allowed range can't be added, and a sequence with a waypoint outside it (marked **!**) won't play. The replay ends with the joints holding if a joint loses contact, switches its motor off, changes mode, or doesn't reach a waypoint. The sequence is kept in `~/.config/roboarm/sequence.json`; **Save sequence to file** / **Load from file** use the same format as the web console. The web console's README explains the details: [The Teach tab](../web-console/README.md#the-teach-tab).
-
 ## First time with a new arm
 
 1. **IDs.** All new servos come with the same ID. Connect them **one at a time**, open *Servo IDs*, press *Scan*, pick the joint and press *Give it this ID*. Label each servo, then chain them: Base → Shoulder → Elbow → Gripper.
 2. **Centre.** Before fitting the printed parts, press *Go to 0°* on each servo and attach the part so that the arm points straight up. If the arm is already assembled, nudge each joint until it points straight up and press *Save this as 0°*. With the [centre bracket](../../hardware/print/README.md#centre-bracket) on, press *Calibrate with the bracket* instead: it saves the base, shoulder and elbow at once. With the [calibration dock](../../docs/calibration_dock.md) on the one-piece base, lay the arm in it with the motors off and press *Calibrate in the dock*: the dock holds the base at +90°, the shoulder at −50° and the elbow at +130°, whatever tool is mounted. Calibrating doesn't move the arm: take it out of the dock (or the bracket off) and press *Stand the arm straight up* to check it. For the gripper, close it tight and press *Save closed*, then open it all the way and press *Save open*: closed reads +71.4° (as in the simulator), and the two ends become the servo's angle limits.
-3. **Move.** Pick a joint, keep *Go to an angle*, press *Hold* and type an angle. 0° is upright.
+3. **Limits** (optional). If a cable is short, set the joint's limits on *Move* (*Lowest = here*, *Highest = here*).
+4. **Move.** Pick a joint, keep *Go to an angle*, press *Hold* and type an angle. 0° is upright.
+5. **Save the profile.** On *Settings*, press *Save to file* under the arm profile, to keep a copy of the calibration.
+6. **Teach.** On *Teach*, add a few poses and play them back slowly.
 
 ## How it works
 
@@ -71,8 +128,9 @@ Waypoints are angles in the simulator's direction, so a sequence works on any ca
 **Safety built in:**
 - Switching a motor on holds the joint where it is, so nothing jumps.
 - Changing mode switches the motor off first.
-- Target angles are kept inside each joint's safe range, the same range as the MuJoCo model.
+- Target angles are kept inside each joint's allowed range: the MuJoCo model's safe range, narrowed by the joint's limits (the gripper: its two calibrated ends).
 - In speed and force modes the console stops the joint before it reaches the end of its range.
+- A replay (Teach) refuses waypoints outside the allowed range, goes slowly to its first waypoint, and stops with the joints holding if a joint is lost, switches off or doesn't arrive.
 - On quit you choose between relaxing the motors and keeping them holding. Relaxing also restores the servo's original mode.
 
 **Units:** angles are degrees from upright (servo step 2048 = 0°, 4096 steps per turn). One speed unit is about 50 steps/s (4.4°/s). Current is in mA (6.5 mA per unit).
