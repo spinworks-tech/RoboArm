@@ -6,7 +6,7 @@ import { describe, test } from 'node:test';
 
 import {
   TEACH, TEACH_FORMAT, TeachSequence, checkSequence, moveTime, smoothStep, waypointProblems,
-  Arm, BRACKET_JOINTS, DOCK_POSE, FREE_MOVE, PROFILE_FORMAT, checkProfile, defaultProfile, GRIPPER_CLOSED_DEG, GRIPPER_OPEN_MARGIN_DEG, JOINTS, addSimGravity, degFromPos, freeMoveCurrents, gravityTorques, posFromDeg,
+  Arm, DOCK_JOINTS, DOCK_POSE, FREE_MOVE, PROFILE_FORMAT, checkProfile, defaultProfile, GRIPPER_CLOSED_DEG, GRIPPER_OPEN_MARGIN_DEG, JOINTS, addSimGravity, degFromPos, freeMoveCurrents, gravityTorques, posFromDeg,
 } from '../js/arm.js';
 import { PacketLink, PacketTransport, SimWire } from '../js/feetech.js';
 import {
@@ -247,26 +247,11 @@ for (const [stackName, makeTransport] of Object.entries(STACKS)) {
       assert.ok(Math.abs(-degFromPos((await arm.bus.feedback(4)).pos) - 71.4) <= 0.2);   // the gripper counts the other way
     });
 
-    test('centre ALL with the bracket', async () => {
-      const starts = { 1: 2300, 2: 1800, 3: 2600, 4: 3000 };
-      const { arm, t } = await makeArm(Object.entries(starts).map(([i, p]) => new SimServo(Number(i), { startPos: p })));
-      await arm.hold(arm.state('J2'), true);
-      const [ok, msg] = await arm.centerAllHere();
-      assert.ok(ok, msg);
-      for (const k of BRACKET_JOINTS) {
-        const st = arm.state(k);
-        assert.ok(Math.abs((await arm.bus.feedback(st.id)).pos - CENTER) <= 1);
-        assert.ok(!st.torque);
-      }
-      assert.equal(t.servos[3].r2(ADDR_OFFSET), 0);              // the gripper is not changed
-      assert.equal((await arm.bus.feedback(4)).pos, 3000);
-    });
-
     test('centre ALL in the dock', async () => {
       const starts = { 1: 2300, 2: 1800, 3: 2600, 4: 3000 };
       const { arm, t } = await makeArm(Object.entries(starts).map(([i, p]) => new SimServo(Number(i), { startPos: p })));
       await arm.hold(arm.state('J3'), true);
-      let [ok, msg] = await arm.centerAllHere(true);
+      let [ok, msg] = await arm.centerAllHere();
       assert.ok(ok, msg);
       for (const [k, deg] of Object.entries(DOCK_POSE)) {
         const st = arm.state(k);
@@ -275,7 +260,7 @@ for (const [stackName, makeTransport] of Object.entries(STACKS)) {
       }
       assert.equal(t.servos[3].r2(ADDR_OFFSET), 0);              // the gripper is not changed
       assert.equal((await arm.bus.feedback(4)).pos, 3000);
-      [ok, msg] = await arm.centerAllHere(true);                  // pressed again in the same place
+      [ok, msg] = await arm.centerAllHere();                  // pressed again in the same place
       assert.ok(ok, msg);
       assert.ok(Math.abs(-degFromPos((await arm.bus.feedback(3)).pos) - DOCK_POSE.J3) <= 0.2);   // the elbow counts the other way
     });
@@ -530,7 +515,7 @@ for (const [stackName, makeTransport] of Object.entries(STACKS)) {
       const p = defaultProfile();
       p.dock_pose = { J1: 80, J2: -40, J3: 120 };
       assert.ok((await arm.applyProfile(p))[0]);
-      const [ok, msg] = await arm.centerAllHere(true);
+      const [ok, msg] = await arm.centerAllHere();
       assert.ok(ok && msg.includes('shoulder −40°'), msg);
       for (const [k, deg] of Object.entries(p.dock_pose)) assert.ok(Math.abs(arm.state(k).angle - deg) <= 0.2, k);
     });
@@ -875,6 +860,27 @@ for (const [stackName, makeTransport] of Object.entries(STACKS)) {
       const events = await playOut(arm, 6);
       assert.ok(events.includes("Arrived: the arm holds at the waypoint's pose."), events.join('; '));
       for (const st of arm.states) assert.ok(Math.abs(st.angle - target[st.joint.key]) < 1, st.label);
+    });
+
+    test('the shoulder starts with a higher strength limit', async () => {
+      const { arm } = await makeArm();
+      assert.equal(arm.state('J2').strengthMa, 1300);
+      assert.ok(['J1', 'J3', 'J4'].every((k) => arm.state(k).strengthMa === 800));
+    });
+
+    test('a joint that cannot reach its target says so once', async () => {
+      const { arm } = await makeArm();
+      const st = arm.state('J1');
+      await arm.hold(st, true);
+      await arm.setStrength(st, 100);                            // too weak to turn the gears
+      await arm.goTo(st, st.angle + 20);
+      const events = await settle(arm, 1.2);
+      const said = events.filter((e) => e.startsWith("J1 Base can't reach"));
+      assert.ok(said.length === 1 && said[0].includes('100 mA'), events.join('; '));
+      assert.ok(st.stuck);
+      await arm.setStrength(st, 800);                            // strong enough again: it gets there, and the warning clears
+      await settle(arm, 1);
+      assert.ok(!st.stuck && Math.abs(st.angle - st.goalDeg) < 1, `${st.angle} vs ${st.goalDeg}`);
     });
 
     test('recording', async () => {

@@ -63,7 +63,7 @@ Each servo has two bus connectors, so one cable runs from the URT-2 adapter to t
    ```
 4. **Set the servo IDs** (tab *1 · Servo IDs*). They all ship with the same ID, so connect one servo at a time to the USB board and give them IDs 1–4 (base, shoulder, elbow, gripper), before chaining them.
 5. **Assemble and wire.** Daisy-chain the servos from the base up, leaving a loop at each joint so the cable doesn't pull when the joint turns. Suggested cable lengths are in the BOM. (To fit the parts at a known angle, press *Go to 0°* on tab *2 · Centre* first and attach each part pointing straight up.)
-6. **Calibrate** (tab *2 · Centre*). Lay the arm in the [calibration dock](docs/calibration_dock.md) with the motors off and press *Calibrate in the dock*, or use the centre bracket. Then close the gripper tight (*Save closed*) and open it fully (*Save open*). *Stand the arm straight up* checks the result against the simulator.
+6. **Calibrate** (tab *2 · Centre*). Lay the arm in the [calibration dock](docs/calibration_dock.md) with the motors off and press *Calibrate in the dock*. Then close the gripper tight (*Save closed*) and open it fully (*Save open*). *Stand the arm straight up* checks the result against the simulator.
 7. **Move it.** Tab *3 · Move* drives each joint (and sets limits for short cables), *4 · Readings* shows voltage, current and temperature, *5 · Settings* holds the servo settings and saves the arm profile to a file. In the web console, *7 · Free move* lets you push the arm around by hand, and *8 · Teach* (tab 6 in the terminal console) records poses and plays them back.
 8. **Try it in simulation.** See the [MuJoCo README](software/simulation/mujoco/README.md):
    ```

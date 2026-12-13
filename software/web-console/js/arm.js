@@ -14,6 +14,12 @@ import {
 } from './hd1910.js';
 import { GRAVITY_MODEL } from './gravity-model.js';
 
+// The shoulder lifts the whole arm: straight out (+87.6°, elbow +62.8°) it stalled at the usual 800 mA and lifted
+// well at 1300-1350 mA, 1300 being the sweet spot (first arm, 2026-12-13), far more than the model's weight needs: the motor gives less force
+// per mA than KT_NM_PER_A says, or the gears are stiffer there. So it starts with more (strengthMa; the other
+// joints start with DEFAULT_STRENGTH_MA).
+export const SHOULDER_STRENGTH_MA = 1300;
+
 // Every angle, speed and current here is in the MuJoCo model's direction: + on screen turns a joint the way +
 // turns it in the simulator. The shoulder and elbow servos are mounted so that they count the other way
 // (measured on the arm in the calibration dock, 2026-12-13: shoulder +46, elbow -133° where the model has
@@ -22,7 +28,7 @@ import { GRAVITY_MODEL } from './gravity-model.js';
 // opening the gripper by hand made the simulated fingers snap shut, the reading having wrapped past -180°).
 export const JOINTS = [
   { key: 'J1', name: 'Base', role: 'turns the whole arm left and right', id: 1, minDeg: -180, maxDeg: 180, sign: -1 },
-  { key: 'J2', name: 'Shoulder', role: 'tilts the upper arm forward and back', id: 2, minDeg: -120, maxDeg: 120, sign: -1 },
+  { key: 'J2', name: 'Shoulder', role: 'tilts the upper arm forward and back', id: 2, minDeg: -120, maxDeg: 120, sign: -1, strengthMa: SHOULDER_STRENGTH_MA },
   { key: 'J3', name: 'Elbow', role: 'bends the forearm', id: 3, minDeg: -149, maxDeg: 149, sign: -1 },
   { key: 'J4', name: 'Gripper', role: 'opens and closes the fingers', id: 4, minDeg: -79.8, maxDeg: 71.4, sign: -1 },
 ];
@@ -39,12 +45,15 @@ export const MAX_FORCE_MA = 1500;          // force-mode cap (the servo's own cu
 export const DEFAULT_STRENGTH_MA = 800;    // current limit while moving; below ~500 mA the gears may not turn
 export const DEFAULT_MOVE_DPS = 30;
 export const LOOKAHEAD_S = 0.15;           // speed/force watchdog: stop this far before a limit
+// A joint holding at an angle "can't reach its target" when it is this far from it, not moving, and using at
+// least this share of its strength limit, for this long: the console says so once
+export const STUCK = { deg: 1.5, share: 0.75, s: 0.5 };   // the current reading wobbles: 793 of 800 mA on the stalled shoulder
 
 // ---- free move (issue #15): the motors carry the arm's weight ------------------------------
 // Tested in software/simulation/mujoco/free_move.py before it came here: keep the numbers in step.
 export const KT_NM_PER_A = 0.65;           // motor torque per amp (estimate from the nameplate)
 export const FREE_JOINTS = ['J2', 'J3'];   // shoulder and elbow carry the arm; the base and gripper don't
-export const BRACKET_JOINTS = ['J1', 'J2', 'J3'];  // the centre bracket holds these at 0°; the gripper stays free
+export const DOCK_JOINTS = ['J1', 'J2', 'J3'];  // the calibration dock holds these (DOCK_POSE); the gripper stays free
 // The calibration dock (docs/calibration_dock.md, issue #20) holds the same three joints at these angles,
 // whatever tool is on the gripper servo. Checked against the MuJoCo model: J4's face at (-16.70, 79.67,
 // 25.73) mm, pointing straight down. The dock slides onto the +y side of the one-piece Waveshare base.
@@ -172,7 +181,9 @@ export class JointState {
     this.speedDps = 0;
     this.forceMa = 0;
     this.moveDps = DEFAULT_MOVE_DPS;
-    this.strengthMa = DEFAULT_STRENGTH_MA;
+    this.strengthMa = joint.strengthMa ?? DEFAULT_STRENGTH_MA;
+    this.stuckSince = null;      // when it started pushing at its strength limit without reaching its target
+    this.stuck = false;          // ...and it has been said
     this.misses = 0;
     this.lastTry = 0;
     this.peakMa = 0;
@@ -455,7 +466,7 @@ export class Arm {
     const prot = await this.bus.r2(st.id, ADDR_PROT_CURRENT);
     if (prot) {
       st.protMa = prot * MA_PER_UNIT;
-      st.strengthMa = Math.min(DEFAULT_STRENGTH_MA, st.protMa);
+      st.strengthMa = Math.min(st.joint.strengthMa ?? DEFAULT_STRENGTH_MA, st.protMa);
     }
     st.fb = await this.bus.feedback(st.id);
     st.online = st.fb !== null;
@@ -532,6 +543,7 @@ export class Arm {
           st.torque = Boolean(tq);
         }
         events.push(...(await this._watchdog(st)));
+        events.push(...this._stuckCheck(st, t));
       }
       if (this.free) events.push(...(await this._freeMoveStep()));
       if (this.play) events.push(...(await this._playStep()));
@@ -554,6 +566,27 @@ export class Arm {
       return [`${st.label} stopped: it reached its safe limit (${sgn(edge, 0)}°).`];
     }
     return [];
+  }
+
+  /** A joint holding at an angle that can't reach its target because it already uses all the current it is
+   *  allowed (its strength limit): say so once, with what to do. */
+  _stuckCheck(st, t) {
+    const f = st.fb;
+    const heldShort = st.torque && st.mode === MODE_POSITION && f !== null
+      && Math.abs(st.angle - st.goalDeg) > STUCK.deg && Math.abs(st.speedDpsNow ?? 0) < 2;
+    if (!heldShort) {                    // it got there, it moves, or its motor is off: all clear
+      st.stuckSince = null;
+      st.stuck = false;
+      return [];
+    }
+    if (Math.abs(f.current) < STUCK.share * st.strengthMa) {
+      if (!st.stuck) st.stuckSince = null;   // not at its limit (a dip in the reading doesn't clear a warning)
+      return [];
+    }
+    if (st.stuckSince === null) st.stuckSince = t;
+    if (st.stuck || t - st.stuckSince < STUCK.s) return [];
+    st.stuck = true;
+    return [`${st.label} can't reach ${sgn(st.goalDeg)}°: it is pushing as hard as it is allowed (${st.strengthMa.toFixed(0)} mA). Raise its strength limit on the Move tab, or check that nothing is in its way.`];
   }
 
   // ---- free move ----
@@ -912,22 +945,19 @@ export class Arm {
   }
 
   /**
-   * Centre ALL: the base, shoulder and elbow are held in a known pose, and each servo is told the angle
-   * it is at. With the centre bracket (hardware/print/Centre_bracket.stl) that is 0° for all three, the
-   * upright arm; with dock = true it is DOCK_POSE, the arm resting in the calibration dock.
-   * Resolves to [ok, message].
+   * Calibrate in the dock: the base, shoulder and elbow rest in the calibration dock, and each servo is
+   * told the angle it is at there (this.dockPose: DOCK_POSE, or the arm profile's). Resolves to [ok, message].
    *
-   * All three must answer, or nothing is saved. Free move ends and the three motors switch off (the
-   * bracket or dock holds the arm; a motor holding would push against it). The joints are saved one by
-   * one with _centerHere, stopping at the first that fails or at a STOP, then read back: each must read
-   * its angle. The gripper is not changed: neither the bracket nor the dock sets it.
+   * All three must answer, or nothing is saved. Free move and a replay end and the three motors switch off
+   * (the dock holds the arm; a motor holding would push against it). The joints are saved one by one with
+   * _centerHere, stopping at the first that fails or at a STOP, then read back: each must read its angle.
+   * The gripper is not changed: it is set from its two ends.
    */
-  centerAllHere(dock = false) {
+  centerAllHere() {
     const stops = this.stops;
-    const pose = dock ? this.dockPose : Object.fromEntries(BRACKET_JOINTS.map((k) => [k, 0]));
-    const holder = dock ? 'the arm rests in the dock' : 'the bracket is on';
+    const pose = this.dockPose;
     return this.lock.run(async () => {
-      const sts = BRACKET_JOINTS.map((k) => this.state(k));
+      const sts = DOCK_JOINTS.map((k) => this.state(k));
       const missing = sts.filter((s) => !s.online).map((s) => s.label);
       if (missing.length) return [false, `Nothing saved: ${missing.join(', ')} not connected.`];
       this.free = this.play = null;
@@ -950,13 +980,10 @@ export class Arm {
         else s.fb = fb;
       }
       if (bad.length) {
-        return [false, `Saved, but ${bad.join(', ')} do not read the right angle now. Check that ${holder} and the arm didn't move, then calibrate again.`];
+        return [false, `Saved, but ${bad.join(', ')} do not read the right angle now. Check that the arm rests in the dock and didn't move, then calibrate again.`];
       }
-      if (dock) {
-        const poseTxt = sts.map((s) => `${s.joint.name.toLowerCase()} ${sgn(pose[s.joint.key], 0)}°`).join(', ');
-        return [true, `Calibrated in the dock (${poseTxt}), saved in the servos. Their motors are off. To check: lift the arm out of the dock, then press Stand the arm straight up. The gripper was not changed.`];
-      }
-      return [true, 'Calibrated with the bracket: this position is now 0° for the base, shoulder and elbow, saved in the servos. Their motors are off. To check: take the bracket off, then press Stand the arm straight up. The gripper was not changed.'];
+      const poseTxt = sts.map((s) => `${s.joint.name.toLowerCase()} ${sgn(pose[s.joint.key], 0)}°`).join(', ');
+      return [true, `Calibrated in the dock (${poseTxt}), saved in the servos. Their motors are off. To check: lift the arm out of the dock, then press Stand the arm straight up. The gripper was not changed.`];
     });
   }
 
@@ -1180,7 +1207,7 @@ export class Arm {
     for (const st of this.states) {
       const a = st.angle, lo = st.minDeg, hi = st.maxDeg;
       if (!(a >= lo - TEACH.edgeDeg && a <= hi + TEACH.edgeDeg)) {
-        return [null, `Not added: the ${st.joint.name.toLowerCase()} is at ${sgn(a)}°, outside its range ${sgn(lo)}..${sgn(hi)}°. Move it inside first.`];
+        return [null, `Not added: the ${st.joint.name.toLowerCase()} is at ${sgn(a)}°, outside its range ${sgn(lo)}..${sgn(hi)}°. Move it inside first, or change its limits on the Move tab.`];
       }
       out[st.joint.key] = r1dp(clamp(a, lo, hi)) + 0;
     }

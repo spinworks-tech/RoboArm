@@ -9,7 +9,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from arm import (  # noqa: E402
     TEACH_FORMAT, TEACH_MAX_DPS, TEACH_MAX_PAUSE_S, TEACH_MIN_MOVE_S, TeachSequence, check_sequence, move_time,
     read_sequence_file, smooth_step, waypoint_problems,
-    BRACKET_JOINTS, DOCK_POSE, GRIPPER_CLOSED_DEG, GRIPPER_OPEN_MARGIN_DEG, JOINTS, Arm, deg_from_pos, pos_from_deg,
+    DOCK_JOINTS, DOCK_POSE, GRIPPER_CLOSED_DEG, GRIPPER_OPEN_MARGIN_DEG, JOINTS, Arm, deg_from_pos, pos_from_deg,
 )
 from hd1910 import (  # noqa: E402
     ADDR_KP_LIVE, ADDR_LOCK, ADDR_MAX_ANGLE, ADDR_MIN_ANGLE, ADDR_OFFSET, CENTER, MODE_CURRENT, MODE_POSITION, MODE_SPEED, Bus, Feedback,
@@ -92,24 +92,11 @@ def test_center_here_to_a_target_angle():
     assert abs(-deg_from_pos(arm.bus.feedback(4).pos) - 71.4) <= 0.2       # the gripper counts the other way
 
 
-def test_centre_all_with_the_bracket():
-    starts = {1: 2300, 2: 1800, 3: 2600, 4: 3000}
-    arm, t = make_arm([SimServo(i, start_pos=p) for i, p in starts.items()])
-    arm.hold(arm.state("J2"), True)
-    ok, msg = arm.center_all_here()
-    assert ok, msg
-    for k in BRACKET_JOINTS:
-        st = arm.state(k)
-        assert abs(arm.bus.feedback(st.id).pos - CENTER) <= 1 and not st.torque
-    assert t.servos[3].r2(ADDR_OFFSET) == 0                     # the gripper is not changed
-    assert arm.bus.feedback(4).pos == 3000
-
-
 def test_centre_all_in_the_dock():
     starts = {1: 2300, 2: 1800, 3: 2600, 4: 3000}
     arm, t = make_arm([SimServo(i, start_pos=p) for i, p in starts.items()])
     arm.hold(arm.state("J3"), True)
-    ok, msg = arm.center_all_here(dock=True)
+    ok, msg = arm.center_all_here()
     assert ok, msg
     for k, deg in DOCK_POSE.items():
         st = arm.state(k)
@@ -117,7 +104,7 @@ def test_centre_all_in_the_dock():
     assert t.servos[3].r2(ADDR_OFFSET) == 0                     # the gripper is not changed
     assert arm.bus.feedback(4).pos == 3000
     # pressed again in the same place, nothing moves
-    ok, msg = arm.center_all_here(dock=True)
+    ok, msg = arm.center_all_here()
     assert ok, msg
     assert abs(arm.state("J3").joint.sign * deg_from_pos(arm.bus.feedback(3).pos) - DOCK_POSE["J3"]) <= 0.2
 
@@ -513,7 +500,7 @@ def test_calibrate_in_the_dock_uses_the_profile():
     p = default_profile()
     p["dock_pose"] = {"J1": 80.0, "J2": -40.0, "J3": 120.0}
     assert arm.apply_profile(p)[0]
-    ok, msg = arm.center_all_here(dock=True)
+    ok, msg = arm.center_all_here()
     assert ok and "shoulder -40°" in msg, msg
     for k, deg in p["dock_pose"].items():
         assert abs(arm.state(k).angle - deg) <= 0.2
@@ -849,3 +836,25 @@ def test_teach_go_to_a_pose():
     assert "Arrived: the arm holds at the waypoint's pose." in events, events
     for st in arm.states:
         assert abs(st.angle - target[st.joint.key]) < 1, st.label
+
+
+# ---- strength limits ----
+def test_the_shoulder_starts_with_a_higher_strength_limit():
+    arm, _ = make_arm()
+    assert arm.state("J2").strength_ma == 1300
+    assert all(arm.state(k).strength_ma == 800 for k in ("J1", "J3", "J4"))
+
+
+def test_a_joint_that_cannot_reach_its_target_says_so_once():
+    arm, _ = make_arm()
+    st = arm.state("J1")
+    arm.hold(st, True)
+    arm.set_strength(st, 100)                  # too weak to turn the gears
+    arm.go_to(st, st.angle + 20)
+    events = settle_events(arm, 1.2)
+    said = [e for e in events if e.startswith("J1 Base can't reach")]
+    assert len(said) == 1 and "100 mA" in said[0], events
+    assert st.stuck
+    arm.set_strength(st, 800)                  # strong enough again: it gets there, and the warning clears
+    settle(arm, 1.0)
+    assert not st.stuck and abs(st.angle - st.goal_deg) < 1

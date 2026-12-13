@@ -33,7 +33,13 @@ class Joint:
     min_deg: float    # safe range, from the MuJoCo model
     max_deg: float
     sign: int = 1     # -1: the servo counts its angle the other way round to the MuJoCo model (see below)
+    strength_ma: float = 800.0   # current limit for moves it starts with (DEFAULT_STRENGTH_MA; the shoulder more)
 
+
+# The shoulder lifts the whole arm: straight out (+87.6 deg, elbow +62.8 deg) it stalled at the usual 800 mA
+# and lifted well at 1300-1350 mA, 1300 being the sweet spot (first arm, 2026-12-13), far more than the model's weight needs: the motor gives
+# less force per mA than KT_NM_PER_A says, or the gears are stiffer there. So it starts with more.
+SHOULDER_STRENGTH_MA = 1300.0
 
 # Every angle, speed and current in this file is in the MuJoCo model's direction: + on screen turns a joint
 # the way + turns it in the simulator. The shoulder and elbow servos are mounted so that they count the
@@ -43,7 +49,7 @@ class Joint:
 # opening the gripper by hand made the simulated fingers snap shut, the reading having wrapped past -180 deg).
 JOINTS = [
     Joint("J1", "Base", "turns the whole arm left and right", 1, -180.0, 180.0, sign=-1),
-    Joint("J2", "Shoulder", "tilts the upper arm forward and back", 2, -120.0, 120.0, sign=-1),
+    Joint("J2", "Shoulder", "tilts the upper arm forward and back", 2, -120.0, 120.0, sign=-1, strength_ma=SHOULDER_STRENGTH_MA),
     Joint("J3", "Elbow", "bends the forearm", 3, -149.0, 149.0, sign=-1),
     Joint("J4", "Gripper", "opens and closes the fingers", 4, -79.8, 71.4, sign=-1),
 ]
@@ -60,12 +66,17 @@ MAX_FORCE_MA = 1500.0        # force-mode cap (the servo's own current limit may
 DEFAULT_STRENGTH_MA = 800.0  # current limit while moving; below ~500 mA the gears may not turn
 DEFAULT_MOVE_DPS = 30.0
 LOOKAHEAD_S = 0.15           # speed/force watchdog: stop this far before a limit
+# A joint holding at an angle "can't reach its target" when it is this far from it, not moving, and using at
+# least this share of its strength limit, for this long: the console says so once
+STUCK_DEG = 1.5
+STUCK_SHARE = 0.75           # the current reading wobbles: 793 of 800 mA on the stalled shoulder
+STUCK_S = 0.5
 
 # ---- free move (issue #15): the motors carry the arm's weight ------------------------------
 # Tested in software/simulation/mujoco/free_move.py before it came here: keep the numbers in step.
 KT_NM_PER_A = 0.65           # motor torque per amp (estimate from the nameplate)
 FREE_JOINTS = ("J2", "J3")   # shoulder and elbow carry the arm; the base and gripper don't
-BRACKET_JOINTS = ("J1", "J2", "J3")  # the centre bracket holds these at 0 deg; the gripper stays free
+DOCK_JOINTS = ("J1", "J2", "J3")  # the calibration dock holds these (DOCK_POSE); the gripper stays free
 # The calibration dock (docs/calibration_dock.md, issue #20) holds the same three joints at these angles,
 # whatever tool is on the gripper servo. Checked against the MuJoCo model: J4's face at (-16.70, 79.67,
 # 25.73) mm, pointing straight down. The dock slides onto the +y side of the one-piece Waveshare base.
@@ -196,6 +207,8 @@ class JointState:
     force_ma: float = 0.0
     move_dps: float = DEFAULT_MOVE_DPS
     strength_ma: float = DEFAULT_STRENGTH_MA
+    stuck_since: float | None = None   # when it started pushing at its strength limit without reaching its target
+    stuck: bool = False                # ...and it has been said
     misses: int = 0
     last_try: float = 0.0
     peak_ma: float = 0.0
@@ -515,7 +528,7 @@ class Arm:
     def __init__(self, bus: Bus, joints: list[Joint] = JOINTS):
         self.bus = bus
         self.joints = joints
-        self.states = [JointState(j, j.id) for j in joints]
+        self.states = [JointState(j, j.id, strength_ma=j.strength_ma) for j in joints]
         self.lock = threading.RLock()
         self.rec_file = None
         self.rec_writer = None
@@ -551,7 +564,7 @@ class Arm:
         prot = self.bus.r2(st.id, ADDR_PROT_CURRENT)
         if prot:
             st.prot_ma = prot * MA_PER_UNIT
-            st.strength_ma = min(DEFAULT_STRENGTH_MA, st.prot_ma)
+            st.strength_ma = min(st.joint.strength_ma, st.prot_ma)
         st.fb = self.bus.feedback(st.id)
         st.online = st.fb is not None
         st.misses = 0
@@ -613,6 +626,7 @@ class Arm:
                         events.append(f"{st.label} switched its motor off by itself ({why}).")
                     st.torque = bool(tq)
                 events += self._watchdog(st)
+                events += self._stuck_check(st, now)
             if self.free:
                 events += self._free_move_step()
             if self.play:
@@ -637,6 +651,28 @@ class Arm:
             edge = st.max_deg if cmd > 0 else st.min_deg
             return [f"{st.label} stopped: it reached its safe limit ({edge:+.0f} deg)."]
         return []
+
+    def _stuck_check(self, st: JointState, now: float) -> list[str]:
+        """A joint holding at an angle that can't reach its target because it already uses all the current it
+        is allowed (its strength limit): say so once, with what to do."""
+        f = st.fb
+        held_short = (st.torque and st.mode == MODE_POSITION and f is not None
+                      and abs(st.angle - st.goal_deg) > STUCK_DEG and abs(st.speed_dps_now or 0.0) < 2.0)
+        if not held_short:                    # it got there, it moves, or its motor is off: all clear
+            st.stuck_since, st.stuck = None, False
+            return []
+        if abs(f.current) < STUCK_SHARE * st.strength_ma:
+            if not st.stuck:                  # not at its limit (a dip in the reading doesn't clear a warning)
+                st.stuck_since = None
+            return []
+        if st.stuck_since is None:
+            st.stuck_since = now
+        if st.stuck or now - st.stuck_since < STUCK_S:
+            return []
+        st.stuck = True
+        return [f"{st.label} can't reach {st.goal_deg:+.1f}°: it is pushing as hard as it is allowed "
+                f"({st.strength_ma:.0f} mA). Raise its strength limit on the Move tab, or check that nothing "
+                "is in its way."]
 
     # ---- free move ----
     def _free_joint(self, st: JointState) -> bool:
@@ -918,20 +954,18 @@ class Arm:
             return True, (f"{st.label}: this position is now {now}. "
                           f"Moved the zero by {steps_to_deg(d):+.1f} deg ({found[1]}).")
 
-    def center_all_here(self, dock: bool = False) -> tuple[bool, str]:
-        """Centre ALL: the base, shoulder and elbow are held in a known pose, and each servo is told the
-        angle it is at. With the centre bracket (hardware/print/Centre_bracket.stl) that is 0 deg for all
-        three, the upright arm; with dock=True it is DOCK_POSE, the arm resting in the calibration dock.
+    def center_all_here(self) -> tuple[bool, str]:
+        """Calibrate in the dock: the base, shoulder and elbow rest in the calibration dock, and each servo
+        is told the angle it is at there (self.dock_pose: DOCK_POSE, or the arm profile's).
 
-        All three must answer, or nothing is saved. Free move ends and the three motors switch off (the
-        bracket or dock holds the arm; a motor holding would push against it). The joints are saved one
-        by one with center_here, stopping at the first that fails, then read back: each must read its
-        angle. The gripper is not changed: neither the bracket nor the dock sets it.
+        All three must answer, or nothing is saved. Free move and a replay end and the three motors switch
+        off (the dock holds the arm; a motor holding would push against it). The joints are saved one by
+        one with center_here, stopping at the first that fails, then read back: each must read its angle.
+        The gripper is not changed: it is set from its two ends.
         """
-        pose = self.dock_pose if dock else {k: 0.0 for k in BRACKET_JOINTS}
-        holder = "the arm rests in the dock" if dock else "the bracket is on"
+        pose = self.dock_pose
         with self.lock:
-            sts = [self.state(k) for k in BRACKET_JOINTS]
+            sts = [self.state(k) for k in DOCK_JOINTS]
             missing = [s.label for s in sts if not s.online]
             if missing:
                 return False, f"Nothing saved: {', '.join(missing)} not connected."
@@ -955,15 +989,11 @@ class Arm:
                     s.fb = fb
             if bad:
                 return False, (f"Saved, but {', '.join(bad)} do not read the right angle now. Check that "
-                               f"{holder} and the arm didn't move, then calibrate again.")
-            if dock:
-                pose_txt = ", ".join(f"{s.joint.name.lower()} {pose[s.joint.key]:+.0f}°" for s in sts)
-                return True, (f"Calibrated in the dock ({pose_txt}), saved in the servos. Their motors are off. "
-                              "To check: lift the arm out of the dock, then press Stand the arm straight up. "
-                              "The gripper was not changed.")
-            return True, ("Calibrated with the bracket: this position is now 0° for the base, shoulder and "
-                          "elbow, saved in the servos. Their motors are off. To check: take the bracket off, then "
-                          "press Stand the arm straight up. The gripper was not changed.")
+                               "the arm rests in the dock and didn't move, then calibrate again.")
+            pose_txt = ", ".join(f"{s.joint.name.lower()} {pose[s.joint.key]:+.0f}°" for s in sts)
+            return True, (f"Calibrated in the dock ({pose_txt}), saved in the servos. Their motors are off. "
+                          "To check: lift the arm out of the dock, then press Stand the arm straight up. "
+                          "The gripper was not changed.")
 
     def gripper_closed_here(self) -> tuple[bool, str]:
         """Gripper calibration, step 1: the gripper is closed tight (by hand, motor off). This position
@@ -1191,7 +1221,7 @@ class Arm:
             a, lo, hi = st.angle, st.min_deg, st.max_deg
             if not lo - TEACH_EDGE_DEG <= a <= hi + TEACH_EDGE_DEG:
                 return None, (f"Not added: the {st.joint.name.lower()} is at {a:+.1f}°, outside its range "
-                              f"{lo:+.1f}..{hi:+.1f}°. Move it inside first.")
+                              f"{lo:+.1f}..{hi:+.1f}°. Move it inside first, or change its limits on the Move tab.")
             out[st.joint.key] = round(max(lo, min(hi, a)), 1)
         return out, ""
 

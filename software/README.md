@@ -14,7 +14,7 @@ Both consoles share the same logic and file formats (arm profile, taught sequenc
 | What | Web console | Terminal console |
 |---|---|---|
 | Give each servo its ID | 1 · Servo IDs | 1 · Servo IDs |
-| Calibrate: in the dock, with the bracket, one joint at a time; the gripper's two ends | 2 · Centre | 2 · Centre |
+| Calibrate: in the dock, or one joint at a time; the gripper's two ends | 2 · Centre | 2 · Centre |
 | Drive the joints (angle, speed, force); limits for short cables | 3 · Move | 3 · Move |
 | Live readings, current chart, recording to CSV | 4 · Readings | 4 · Readings |
 | Servo settings; the arm profile | 5 · Settings | 5 · Settings |

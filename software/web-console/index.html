@@ -117,20 +117,17 @@
             in it, the gripper servo in the fork, facing down. Press <strong>Calibrate in the dock</strong>: the servos
             learn that the dock holds the base at <span data-dock="J1">+90</span>°, the shoulder at
             <span data-dock="J2">−50</span>° and the elbow at <span data-dock="J3">+130</span>°.</li>
-          <li><strong>With the centre bracket:</strong> stand the arm straight up and fit the bracket. Press
-            <strong>Calibrate with the bracket</strong>: the base, shoulder and elbow learn that this is 0°.</li>
           <li><strong>One joint at a time:</strong> nudge the joint until it points straight up, then press
             <strong>Save this as 0°</strong>.</li>
           <li><strong>Before fitting the printed parts:</strong> press <strong>Go to 0°</strong>, then attach the part
             so that it points straight up.</li>
         </ul>
-        <p class="intro"><strong>To check:</strong> take the arm out of the dock (or take the bracket off) and press
+        <p class="intro"><strong>To check:</strong> take the arm out of the dock and press
           <strong>Stand the arm straight up</strong>. It should stand upright and match the simulator. The gripper is
           set further down, from its two ends.</p>
         <p class="intro">The nudge buttons switch the motor on. Press <strong>Relax</strong> (or Space) to switch it off.</p>
         <div role="group" style="max-width: 34rem">
           <button id="cdock" class="warning">Calibrate in the dock</button>
-          <button id="cbracket" class="warning">Calibrate with the bracket</button>
         </div>
         <div id="center-rows"></div>
         <button id="cgo-all">Stand the arm straight up (all joints to 0°)</button>

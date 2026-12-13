@@ -239,6 +239,7 @@ class SimServo:
         limit_ma = self.r2(ADDR_GOAL_CURRENT) * MA_PER_UNIT
         friction_ma = 120.0
         v = 0.0
+        stalled = False
         if on and mode in (MODE_POSITION, 4):
             goal = dec_sm(self.r2(ADDR_GOAL_POS))
             vmax = abs(dec_sm(self.r2(ADDR_GOAL_SPEED))) * STEPS_PER_SPEED_UNIT
@@ -247,6 +248,8 @@ class SimServo:
                 v = max(-vmax, min(vmax, err * 12.0))
                 if abs(v * dt) > abs(err):
                     v = err / dt if dt else 0.0
+            elif vmax and abs(err) > 2:
+                stalled = True           # too weak to move: it pushes with all the current it is allowed
         elif on and mode == MODE_SPEED:
             if limit_ma > friction_ma:
                 v = dec_sm(self.r2(ADDR_GOAL_SPEED)) * STEPS_PER_SPEED_UNIT
@@ -260,6 +263,8 @@ class SimServo:
         self.raw = (self.raw + v * dt) % STEPS_PER_REV
         hold = self.gravity_ma if on else 0.0
         self.current = (15.0 + (friction_ma + abs(v) * 0.15 if v else 0.0) + hold) if on else 4.0
+        if stalled:
+            self.current = limit_ma
         self.current += random.gauss(0, 8)
         self.temp += dt * (self.current / 1000.0 * 0.4 - (self.temp - 27.0) * 0.01)
         # feedback registers

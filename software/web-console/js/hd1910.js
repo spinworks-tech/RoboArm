@@ -162,7 +162,7 @@ export class SimServo {
     const m = this.mem, mode = m[ADDR_MODE], on = m[ADDR_TORQUE] === 1;
     const limitMa = this.r2(ADDR_GOAL_CURRENT) * MA_PER_UNIT;
     const frictionMa = 120;
-    let v = 0;
+    let v = 0, stalled = false;
     if (on && (mode === MODE_POSITION || mode === 4)) {
       const goal = decSm(this.r2(ADDR_GOAL_POS));
       const vmax = Math.abs(decSm(this.r2(ADDR_GOAL_SPEED))) * STEPS_PER_SPEED_UNIT;
@@ -170,6 +170,8 @@ export class SimServo {
       if (vmax && limitMa > frictionMa) {
         v = Math.max(-vmax, Math.min(vmax, err * 12));
         if (Math.abs(v * dt) > Math.abs(err)) v = dt ? err / dt : 0;
+      } else if (vmax && Math.abs(err) > 2) {
+        stalled = true;            // too weak to move: it pushes with all the current it is allowed
       }
     } else if (on && mode === MODE_SPEED) {
       if (limitMa > frictionMa) v = decSm(this.r2(ADDR_GOAL_SPEED)) * STEPS_PER_SPEED_UNIT;
@@ -184,6 +186,7 @@ export class SimServo {
     this.raw = mod(this.raw + v * dt, STEPS_PER_REV);
     const hold = on ? this.gravityMa : 0;
     this.current = on ? 15 + (v ? frictionMa + Math.abs(v) * 0.15 : 0) + hold : 4;
+    if (stalled) this.current = limitMa;
     this.current += gauss(8);
     this.temp += dt * (this.current / 1000 * 0.4 - (this.temp - 27) * 0.01);
     // feedback registers

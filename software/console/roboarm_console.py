@@ -28,7 +28,7 @@ from textual.widgets import (
 from textual.worker import get_current_worker
 
 from arm import (
-    BRACKET_JOINTS, GRIPPER_CLOSED_DEG, JOINTS, MAX_SPEED_DPS, MODE_LABELS, PROFILE_PATH, SEQUENCE_PATH, SETTINGS,
+    DOCK_JOINTS, GRIPPER_CLOSED_DEG, JOINTS, MAX_SPEED_DPS, MODE_LABELS, PROFILE_PATH, SEQUENCE_PATH, SETTINGS,
     TEACH_MAX_DPS, TEACH_MIN_DPS, Arm, JointState, TeachSequence, check_profile, default_profile, deg_from_pos,
     profile_changes, read_profile_file, read_sequence_file, waypoint_problems, write_profile_file,
 )
@@ -244,20 +244,17 @@ class RoboArmConsole(App):
                 "  • [b]With the calibration dock:[/b] slide it onto the base, switch the motors off and lay the "
                 "arm in it, the gripper servo in the fork, facing down. Press [b]Calibrate in the dock[/b]: the "
                 "servos learn the dock's angles (see Settings, arm profile).\n"
-                "  • [b]With the centre bracket:[/b] stand the arm straight up and fit the bracket. Press "
-                "[b]Calibrate with the bracket[/b]: the base, shoulder and elbow learn that this is 0°.\n"
                 "  • [b]One joint at a time:[/b] nudge the joint until it points straight up, then press "
                 "[b]Save this as 0°[/b].\n"
                 "  • [b]Before fitting the printed parts:[/b] press [b]Go to 0°[/b], then attach the part so "
                 "that it points straight up.\n"
-                "[b]To check:[/b] take the arm out of the dock (or the bracket off) and press [b]Stand the arm "
+                "[b]To check:[/b] take the arm out of the dock and press [b]Stand the arm "
                 "straight up[/b]. It should stand upright and match the simulator. The gripper is set further "
                 "down, from its two ends.\n"
                 "The nudge buttons switch the motor on. Press [b]Relax[/b] (or Space) to switch it off.",
                 classes="intro")
             with Horizontal(classes="row"):
                 yield Button("Calibrate in the dock", variant="warning", id="cdock")
-                yield Button("Calibrate with the bracket", variant="warning", id="cbracket")
             for j in JOINTS:
                 with Horizontal(classes="row"):
                     yield Label(f"{j.key} {j.name}", classes="name")
@@ -365,7 +362,7 @@ class RoboArmConsole(App):
             with Horizontal(classes="row"):
                 yield Label("Dock angles", classes="name")
                 for j in JOINTS:
-                    if j.key in BRACKET_JOINTS:
+                    if j.key in DOCK_JOINTS:
                         yield Label(j.name.lower())
                         yield Input(id=f"prof-dock-{j.key}", type="number", classes="dock")
             with Horizontal(classes="row"):
@@ -664,7 +661,11 @@ class RoboArmConsole(App):
             MODE_CURRENT: "Type a force as motor current in mA (minus = other way). The joint pushes until "
                           "something stops it. It stops by itself at the end of its safe range.",
         }
-        self.query_one("#move-hint", Static).update(hints.get(st.mode, ""))
+        hint = escape(hints.get(st.mode, ""))
+        if st.online and st.stuck:
+            hint = (f"[b yellow]It can't reach {st.goal_deg:+.1f}°: it is pushing as hard as it is allowed "
+                    f"({st.strength_ma:.0f} mA). Press stronger, or check that nothing is in its way.[/]")
+        self.query_one("#move-hint", Static).update(hint)
         lines = ["[b]Whole arm[/b]  (● now, ◇ target, ┼ upright)"]
         for s in self.arm.states:
             goal = s.goal_deg if (s.torque and s.mode == MODE_POSITION) else None
@@ -812,26 +813,21 @@ class RoboArmConsole(App):
                      "To type exact angles, use Settings: Lowest / Highest angle allowed.",
                      lambda: self.run_bus(self.arm.set_limits, st, lo, hi), "Save")
         # centre tab
-        elif bid in ("cbracket", "cdock"):
-            dock = bid == "cdock"
-            sts = [self.arm.state(k) for k in BRACKET_JOINTS]
+        elif bid == "cdock":
+            sts = [self.arm.state(k) for k in DOCK_JOINTS]
             missing = [s.label for s in sts if not s.online]
             if missing:
                 self.say(f"{', '.join(missing)} not connected: calibrating needs the base, shoulder and elbow.")
                 return
             now = ", ".join(f"{s.joint.name.lower()} {s.angle:+.1f}°" for s in sts)
-            if dock:
-                then = ", ".join(f"{s.joint.name.lower()} {self.arm.dock_pose[s.joint.key]:+.0f}°" for s in sts)
-                body = (f"Now: {now}. After saving, this exact position reads {then}.\n"
-                        "Only do this with the arm [b]resting in the calibration dock[/b], the gripper servo "
-                        "in the fork, facing down.\n")
-            else:
-                body = (f"Now: {now}. After saving, this exact position becomes 0° for all three.\n"
-                        "Only do this with the [b]centre bracket on[/b] and the arm straight up.\n")
-            self.ask("Calibrate in the dock?" if dock else "Calibrate with the bracket?",
+            then = ", ".join(f"{s.joint.name.lower()} {self.arm.dock_pose[s.joint.key]:+.0f}°" for s in sts)
+            body = (f"Now: {now}. After saving, this exact position reads {then}.\n"
+                    "Only do this with the arm [b]resting in the calibration dock[/b], the gripper servo "
+                    "in the fork, facing down.\n")
+            self.ask("Calibrate in the dock?",
                      body + "The arm does not move: their motors switch off. The settings are stored inside "
                      "the servos. The gripper is not changed.",
-                     lambda: self.run_bus(self.arm.center_all_here, dock), "Calibrate")
+                     lambda: self.run_bus(self.arm.center_all_here), "Calibrate")
         elif bid in ("cgrip-closed", "cgrip-open"):
             s = self.arm.state("J4")
             if not s.online:

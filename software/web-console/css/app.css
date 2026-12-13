@@ -162,6 +162,7 @@ kbd { font-size: .75em; padding: .1rem .35rem; }
 .tune label { display: inline-flex; align-items: center; gap: .6rem; margin: .4rem 2rem .2rem 0; }
 .tune input[type="range"] { width: 12rem; margin: 0; }
 .jrow .hint { font-size: .8em; color: var(--pico-muted-color); margin: .2rem 0 0; }
+.jrow .hint.stuck { color: var(--warn); font-weight: 600; }
 .jrow.offline .hint { display: none; }
 
 table.keys th { padding-top: 1rem; font-size: .85em; color: var(--pico-muted-color); }

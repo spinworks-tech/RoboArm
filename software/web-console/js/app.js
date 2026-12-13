@@ -1,6 +1,6 @@
 // RoboArm console in the browser: the page. Port of the screens in software/console/roboarm_console.py.
 import {
-  Arm, BRACKET_JOINTS, GRIPPER_CLOSED_DEG, JOINTS, checkProfile, defaultProfile, profileChanges, MODE_LABELS, SETTINGS, SETTINGS_BY_KEY, addSimGravity, degFromPos,
+  Arm, DOCK_JOINTS, GRIPPER_CLOSED_DEG, JOINTS, checkProfile, defaultProfile, profileChanges, MODE_LABELS, SETTINGS, SETTINGS_BY_KEY, addSimGravity, degFromPos,
 } from './arm.js';
 import { WebSerialTransport, choosePort, webSerialSupported } from './feetech.js';
 import { createCameraPanel } from './camera-panel.js';
@@ -248,7 +248,7 @@ async function boardLost() {
 
 // ---- refresh (after every reading) ---------------------------------------------------------
 function refresh(events) {
-  for (const e of events) say(e, /stopped|Lost|switched its motor off|error|Free move ended|Replay ended|did not reach|end of its safe range/i.test(e) ? 'warn' : '');
+  for (const e of events) say(e, /stopped|Lost|switched its motor off|error|Free move ended|Replay ended|did not reach|can't reach|end of its safe range/i.test(e) ? 'warn' : '');
   const states = ui.arm.states;
   const on = states.filter((s) => s.online && s.fb);
   const total = on.reduce((a, s) => a + Math.abs(s.fb.current), 0);
@@ -725,8 +725,8 @@ function wireEvents() {
 
   // centre
   $('#center-rows').addEventListener('click', onCenterClick);
-  const centreAll = async (dock) => {
-    const sts = BRACKET_JOINTS.map((k) => ui.arm?.state(k));
+  const centreAll = async () => {
+    const sts = DOCK_JOINTS.map((k) => ui.arm?.state(k));
     if (!ui.arm) return;
     const missing = sts.filter((s) => !s.online).map((s) => s.label);
     if (missing.length) {
@@ -734,18 +734,14 @@ function wireEvents() {
       return;
     }
     const now = sts.map((s) => `${s.joint.name.toLowerCase()} ${sgn(s.angle)}°`).join(', ');
-    const body = dock
-      ? `Now: ${now}. After saving, this exact position reads ${sts.map((s) => `${s.joint.name.toLowerCase()} ${sgn(ui.arm.dockPose[s.joint.key], 0)}°`).join(', ')}.\n`
-        + 'Only do this with the arm resting in the calibration dock, the gripper servo in the fork, facing down.\n'
-      : `Now: ${now}. After saving, this exact position becomes 0° for all three.\n`
-        + 'Only do this with the centre bracket on and the arm straight up.\n';
-    if (await ask(dock ? 'Calibrate in the dock?' : 'Calibrate with the bracket?',
+    const body = `Now: ${now}. After saving, this exact position reads ${sts.map((s) => `${s.joint.name.toLowerCase()} ${sgn(ui.arm.dockPose[s.joint.key], 0)}°`).join(', ')}.\n`
+      + 'Only do this with the arm resting in the calibration dock, the gripper servo in the fork, facing down.\n';
+    if (await ask('Calibrate in the dock?',
       `${body}The arm does not move: their motors switch off. The settings are stored inside the servos. The gripper is not changed.`, 'Calibrate')) {
-      await run(ui.arm.centerAllHere(dock));
+      await run(ui.arm.centerAllHere());
     }
   };
-  $('#cbracket').addEventListener('click', () => centreAll(false));
-  $('#cdock').addEventListener('click', () => centreAll(true));
+  $('#cdock').addEventListener('click', centreAll);
   for (const which of ['closed', 'open']) {
     $(`#cgrip-${which}`).addEventListener('click', async () => {
       if (!ui.arm) return;

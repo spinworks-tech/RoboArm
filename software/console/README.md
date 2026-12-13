@@ -5,7 +5,7 @@ A program that runs in the terminal to set up and drive the arm's four Feetech H
 | Tab | What it does |
 |---|---|
 | **1 · Servo IDs** | Finds the servos on the cable and gives each one its ID (Base 1, Shoulder 2, Elbow 3, Gripper 4) |
-| **2 · Centre** | Calibrates the arm: tells each servo where its 0° (straight up) is. **Calibrate in the dock** with the arm resting in the [calibration dock](../../docs/calibration_dock.md) (base +90°, shoulder −50°, elbow +130° by default: see the arm profile), **Calibrate with the bracket** with the [centre bracket](../../hardware/print/README.md#centre-bracket) on, or *Save this as 0°* one joint at a time. Calibrating doesn't move the arm; **Stand the arm straight up** then checks it. The gripper is set from its two ends: *Save closed*, then *Save open* |
+| **2 · Centre** | Calibrates the arm: tells each servo where its 0° (straight up) is. **Calibrate in the dock** with the arm resting in the [calibration dock](../../docs/calibration_dock.md) (base +90°, shoulder −50°, elbow +130° by default: see the arm profile), or *Save this as 0°* one joint at a time. Calibrating doesn't move the arm; **Stand the arm straight up** then checks it. The gripper is set from its two ends: *Save closed*, then *Save open* |
 | **3 · Move** | Drives one joint to an angle, at a steady speed, or with a set force, and shows the whole arm |
 | **4 · Readings** | Live angle, speed, current, effort, voltage, temperature and health of every servo; records them to a CSV file |
 | **5 · Settings** | Stiffness and damping (P, D, I), angle limits, current and power limits, temperature and voltage limits. The **arm profile**: each joint's direction and the dock's angles, saved to and loaded from a file with every servo's calibration |
@@ -43,13 +43,14 @@ uv run python roboarm_console.py
 
 | Date | Tab | Change |
 |---|---|---|
+| 13 Dec 2026 | **3 · Move** | The shoulder starts with a 1300 mA strength limit (800 mA stalled it with the arm straight out). A joint that can't reach its target because it uses all the current it is allowed now says so, with what to do |
 | 13 Dec 2026 | **6 · Teach** (new) | Teach a sequence of poses and play it back, once or in a loop; save it to a file (issue #25) |
 | 13 Dec 2026 | **3 · Move** | **Lowest = here**, **Highest = here** and **No limits**: set a joint's limits where it is |
 | 13 Dec 2026 | **5 · Settings** | New **arm profile**: each joint's direction and the dock's angles, kept in `~/.config/roboarm/profile.json` and saved to a file with every servo's calibration. Angle limits work on every joint |
-| 13 Dec 2026 | **2 · Centre** | Clearer names: *Calibrate in the dock*, *Calibrate with the bracket*, *Save this as 0°*, *Stand the arm straight up* |
+| 13 Dec 2026 | **2 · Centre** | Clearer names: *Calibrate in the dock*, *Save this as 0°*, *Stand the arm straight up*. Calibrating with the centre bracket is gone: the dock replaces it |
 | 13 Dec 2026 | all | All four servos count the other way to the simulator; the console now flips them, so + on screen is + in the simulator. If you calibrated in the dock, saved the gripper's ends or set limits before this, do it again (a centre set at 0° stays right) |
 | 12 Dec 2026 | **2 · Centre** | **Calibrate in the dock** with the [calibration dock](../../docs/calibration_dock.md) |
-| 11 Dec 2026 | **2 · Centre** | **Calibrate with the bracket**, and the gripper's two ends (*Save closed*, *Save open*) |
+| 11 Dec 2026 | **2 · Centre** | The gripper's two ends (*Save closed*, *Save open*) |
 | 11 Dec 2026 | **3 · Move** | Force mode pushes the right way (the HD1910M turns against the current's sign) |
 
 The web console has two more tabs, **Camera** and **Free move**, and calls Teach tab 8: see [its README](../web-console/README.md).
@@ -67,7 +68,6 @@ New servos all come with ID 1, and two servos with the same ID hide each other, 
 Calibrating tells each servo where its 0° (straight up, as in the simulator) is. It doesn't move the arm, and the servos keep it after power-off.
 
 - **Calibrate in the dock** (recommended): motors off, the arm resting in the [calibration dock](../../docs/calibration_dock.md), gripper servo in the fork facing down. The base, shoulder and elbow learn they are at +90°, −50°, +130° (the dock's angles, in the arm profile).
-- **Calibrate with the bracket**: the arm straight up with the [centre bracket](../../hardware/print/README.md#centre-bracket) on; the three joints learn this is 0°.
 - **One joint at a time**: nudge it (**−5° −1° +1° +5°**) until it points straight up, then **Save this as 0°**. **Relax** switches its motor off.
 - **Go to 0°** before fitting the printed parts, then attach each part pointing straight up.
 - **Stand the arm straight up** checks the result: the arm should stand upright and match the simulator.
@@ -79,7 +79,7 @@ On the left pick the **joint** and **how to move it** (*Go to an angle*, *Spin a
 
 - the joint's angle, target, speed, current, temperature, allowed range and health;
 - **−10 −1 +1 +10** (or <kbd>←</kbd> <kbd>→</kbd>, <kbd>PgDn</kbd> <kbd>PgUp</kbd>), a value field with **Go**, and **Stop here**;
-- **slower / faster** (move speed) and **weaker / stronger** (current limit);
+- **slower / faster** (move speed) and **weaker / stronger** (current limit: the shoulder starts at 1300 mA, the others at 800 mA; if a joint can't reach its target because it uses all of it, the hint line says so);
 - **Lowest = here**, **Highest = here**, **No limits**: limits for a short cable or something in the way (not the gripper: its ends come from tab 2);
 - **Whole arm**: every joint on a bar, with where it is (●), its target (◇) and upright (┼).
 
@@ -110,7 +110,7 @@ Waypoints are angles in the simulator's direction, so a sequence works on any ca
 ## First time with a new arm
 
 1. **IDs.** All new servos come with the same ID. Connect them **one at a time**, open *Servo IDs*, press *Scan*, pick the joint and press *Give it this ID*. Label each servo, then chain them: Base → Shoulder → Elbow → Gripper.
-2. **Centre.** Before fitting the printed parts, press *Go to 0°* on each servo and attach the part so that the arm points straight up. If the arm is already assembled, nudge each joint until it points straight up and press *Save this as 0°*. With the [centre bracket](../../hardware/print/README.md#centre-bracket) on, press *Calibrate with the bracket* instead: it saves the base, shoulder and elbow at once. With the [calibration dock](../../docs/calibration_dock.md) on the one-piece base, lay the arm in it with the motors off and press *Calibrate in the dock*: the dock holds the base at +90°, the shoulder at −50° and the elbow at +130°, whatever tool is mounted. Calibrating doesn't move the arm: take it out of the dock (or the bracket off) and press *Stand the arm straight up* to check it. For the gripper, close it tight and press *Save closed*, then open it all the way and press *Save open*: closed reads +71.4° (as in the simulator), and the two ends become the servo's angle limits.
+2. **Centre.** Before fitting the printed parts, press *Go to 0°* on each servo and attach the part so that the arm points straight up. If the arm is already assembled, nudge each joint until it points straight up and press *Save this as 0°*. Better: with the [calibration dock](../../docs/calibration_dock.md) on the one-piece base, lay the arm in it with the motors off and press *Calibrate in the dock*: the dock holds the base at +90°, the shoulder at −50° and the elbow at +130°, whatever tool is mounted, and the three are saved at once. Calibrating doesn't move the arm: take it out of the dock and press *Stand the arm straight up* to check it. For the gripper, close it tight and press *Save closed*, then open it all the way and press *Save open*: closed reads +71.4° (as in the simulator), and the two ends become the servo's angle limits.
 3. **Limits** (optional). If a cable is short, set the joint's limits on *Move* (*Lowest = here*, *Highest = here*).
 4. **Move.** Pick a joint, keep *Go to an angle*, press *Hold* and type an angle. 0° is upright.
 5. **Save the profile.** On *Settings*, press *Save to file* under the arm profile, to keep a copy of the calibration.

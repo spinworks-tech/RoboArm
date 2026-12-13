@@ -243,7 +243,10 @@ export function createMovePanel({ root, getArm, run, say, ask, showKeys }) {
         $('.facts', el).innerHTML = `speed ${sgn(st.speedDpsNow, 0)}°/s · ${f.current.toFixed(0)} mA · effort ${sgn(f.load, 0)} % · ${f.temp} °C`
           + (problems.length ? ` · <span class="h-warn">${problems.join(', ')}</span>` : '');
       }
-      if (st.mode !== null && !(st.mode in MODE_BY_ID) && online) {
+      $('.hint', el).classList.toggle('stuck', online && st.stuck);
+      if (online && st.stuck) {
+        $('.hint', el).textContent = `It can't reach ${sgn(st.goalDeg, 1)}°: it is pushing as hard as it is allowed (${st.strengthMa.toFixed(0)} mA). Raise its strength limit under Move speed & strength, or check that nothing is in its way.`;
+      } else if (st.mode !== null && !(st.mode in MODE_BY_ID) && online) {
         $('.hint', el).textContent = 'This servo is in its factory mode. Pick Angle, Speed or Force, or just switch the motor on (that picks Angle).';
       } else if (online && st.mode === MODE_POSITION && !st.torque) {
         $('.hint', el).textContent = 'Switch the motor on to move this joint. The slider follows the joint while the motor is off.';

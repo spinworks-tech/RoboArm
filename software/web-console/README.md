@@ -5,7 +5,7 @@ The [terminal console](../console) as a web page. Set up, centre, move and monit
 | Tab | What it does |
 |---|---|
 | **1 · Servo IDs** | Finds the servos on the cable and gives each one its ID (Base 1, Shoulder 2, Elbow 3, Gripper 4) |
-| **2 · Centre** | Calibrates the arm: tells each servo where its 0° (straight up) is. **Calibrate in the dock** with the arm resting in the [calibration dock](../../docs/calibration_dock.md) (base +90°, shoulder −50°, elbow +130° by default: see the arm profile), **Calibrate with the bracket** with the [centre bracket](../../hardware/print/README.md#centre-bracket) on, or *Save this as 0°* one joint at a time. Calibrating doesn't move the arm; **Stand the arm straight up** then checks it. The gripper is set from its two ends: *Save closed*, then *Save open* |
+| **2 · Centre** | Calibrates the arm: tells each servo where its 0° (straight up) is. **Calibrate in the dock** with the arm resting in the [calibration dock](../../docs/calibration_dock.md) (base +90°, shoulder −50°, elbow +130° by default: see the arm profile), or *Save this as 0°* one joint at a time. Calibrating doesn't move the arm; **Stand the arm straight up** then checks it. The gripper is set from its two ends: *Save closed*, then *Save open* |
 | **3 · Move** | All four joints at once, each with a motor switch, *Angle / Speed / Force* buttons and a slider |
 | **4 · Readings** | Live angle, speed, current, effort, voltage, temperature and health of every servo, a chart of the total current, and recording to a CSV file |
 | **5 · Settings** | Stiffness and damping (P, D, I), angle limits, current and power limits, temperature and voltage limits. The **arm profile**: each joint's direction and the dock's angles, saved to and loaded from a file with every servo's calibration |
@@ -19,14 +19,15 @@ The [terminal console](../console) as a web page. Set up, centre, move and monit
 
 | Date | Tab | Change |
 |---|---|---|
+| 13 Dec 2026 | **3 · Move** | The shoulder starts with a 1300 mA strength limit (800 mA stalled it with the arm straight out). A joint that can't reach its target because it uses all the current it is allowed now says so, with what to do |
 | 13 Dec 2026 | **8 · Teach** (new) | Teach a sequence of poses and play it back, once or in a loop; save it to a file (issue #25) |
 | 13 Dec 2026 | **3 · Move** | Each joint has a **Limits** panel: *Lowest = here*, *Highest = here*, or type the two angles. The joint's slider then ends at its limits |
 | 13 Dec 2026 | **5 · Settings** | New **arm profile**: each joint's direction and the dock's angles, kept in the browser and saved to a file with every servo's calibration. Angle limits now work on every joint, not just the gripper |
-| 13 Dec 2026 | **2 · Centre** | Clearer names: *Calibrate in the dock*, *Calibrate with the bracket*, *Save this as 0°*, *Stand the arm straight up* |
+| 13 Dec 2026 | **2 · Centre** | Clearer names: *Calibrate in the dock*, *Save this as 0°*, *Stand the arm straight up*. Calibrating with the centre bracket is gone: the dock replaces it |
 | 13 Dec 2026 | all | All four servos count the other way to the simulator; the console now flips them, so + on screen is + in the simulator. If you calibrated in the dock, saved the gripper's ends or set limits before this, do it again (a centre set at 0° stays right) |
 | 13 Dec 2026 | **7 · Free move** | The weight setting starts at 155 % |
 | 12 Dec 2026 | **2 · Centre** | **Calibrate in the dock**: the arm resting in the [calibration dock](../../docs/calibration_dock.md) sets the base, shoulder and elbow in one go |
-| 11 Dec 2026 | **2 · Centre** | **Calibrate with the bracket**, and the gripper's two ends (*Save closed*, *Save open*) |
+| 11 Dec 2026 | **2 · Centre** | The gripper's two ends (*Save closed*, *Save open*) |
 | 11 Dec 2026 | **3 · Move**, **7 · Free move** | Force mode pushes the right way (the HD1910M turns against the current's sign) |
 | 9 Dec 2026 | **6 · Camera**, **7 · Free move** (new) | The MuJoCo arm over a webcam picture; gravity compensation |
 | 9 Dec 2026 | **3 · Move** | Rebuilt: one row per joint, all visible at once, with sliders and keys |
@@ -46,11 +47,10 @@ Every servo needs its own ID on the cable: Base 1, Shoulder 2, Elbow 3, Gripper 
 Calibrating tells each servo where its 0° is (0° = the joint points straight up, as in the simulator). It never moves the arm, and the servos keep it after power-off. Every button asks first. Pick one way:
 
 - **Calibrate in the dock** (recommended): slide the [calibration dock](../../docs/calibration_dock.md) onto the base, switch the motors off, and lay the arm in it with the gripper servo in the fork, facing down. The base, shoulder and elbow learn that they are at +90°, −50° and +130° (the dock's angles, in the arm profile on tab 5).
-- **Calibrate with the bracket**: stand the arm straight up with the [centre bracket](../../hardware/print/README.md#centre-bracket) fitted; the three joints learn that this is 0°.
 - **One joint at a time**: nudge it with **−5° −1° +1° +5°** until it points straight up, then **Save this as 0°**. **Relax** switches its motor off again.
 - **Go to 0°** before the printed parts are fitted: then attach each part pointing straight up.
 
-To check, take the arm out of the dock (or the bracket off) and press **Stand the arm straight up**: it should stand upright and match the simulator.
+To check, take the arm out of the dock and press **Stand the arm straight up**: it should stand upright and match the simulator.
 
 **The gripper** has no "straight up", so it is set from its two ends, by hand with its motor off: close it tight and press **Save closed**, then open it all the way and press **Save open**. The servo then never drives it past these ends (open stops 2° short, so the motor never stalls on it), and the console keeps to them too.
 
@@ -65,7 +65,7 @@ Every joint has its own row, so there is nothing to switch between. The toolbar 
   - **Force**: the slider sets how hard the joint pushes. It keeps pushing until you press **Stop**.
   - In speed and force modes the joint stops by itself before the end of its range.
 - **− / +**, the number field, **Stop** and **0°** next to each slider.
-- **Move speed & strength**: how fast the joint moves to a new angle, and the most current it may use (lower = gentler).
+- **Move speed & strength**: how fast the joint moves to a new angle, and the most current it may use (lower = gentler). The shoulder starts at 1300 mA, because it lifts the whole arm; the others at 800 mA. It goes back to these when you reconnect. If a joint can't reach its target because it already uses all of it, its row says so in orange (and the message box too): raise the strength limit, or check that nothing is in the way.
 - **Limits** (base, shoulder, elbow): for a short cable or something in the way. Move the joint to the furthest it may go and press **Lowest = here** or **Highest = here**, or type both angles and press **Save**. **No limits** gives back the full range. Each save asks first and is stored in the servo; the slider then ends at the limits. The gripper's ends come from tab 2.
 
 Keys: <kbd>1</kbd>–<kbd>4</kbd> select a joint, <kbd>←</kbd> <kbd>→</kbd> move it, <kbd>A</kbd> <kbd>S</kbd> <kbd>F</kbd> pick the mode, <kbd>H</kbd> / <kbd>R</kbd> hold / relax. The full list is under [Shortcuts](#shortcuts).
