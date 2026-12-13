@@ -102,7 +102,7 @@ WALL_MAX_MA = 300.0          # ...and at most this much
 # curve at every reading (~20 a second); one speed unit of the servo (~4.4 deg/s) is too coarse to give
 # each joint its own speed instead.
 TEACH_FORMAT = "roboarm-sequence"
-TEACH_VERSION = 1
+TEACH_VERSION = 2            # 2: the gripper can also grab, or go to an opening; grab_ma. Version 1 files still load
 TEACH_DEFAULT_DPS = 30.0     # fastest joint's top speed on a move
 TEACH_MIN_DPS = 5.0
 TEACH_MAX_DPS = 60.0
@@ -116,7 +116,14 @@ TEACH_GRIP_TIMEOUT_S = 3.0   # the gripper's open / close is done after this eve
 TEACH_EDGE_DEG = 0.5         # a pose this little past the end of a range is taken as the end
 TEACH_MAX_PAUSE_S = 60.0
 TEACH_MAX_WAYPOINTS = 100
-GRIPPER_ACTIONS = (None, "open", "close")
+# Grab: the gripper closes with at most this current and keeps squeezing with it (not tried on the arm yet)
+TEACH_GRAB_MA = 500.0
+TEACH_GRAB_MIN_MA = 200.0
+TEACH_GRAB_MAX_MA = 1000.0
+TEACH_HELD_DEG = 3.0         # a grab that stops this far short of the closed end has something in it
+# At a waypoint the gripper: stays (None); goes to its open or closed end; grabs (closes until it holds
+# something, at grab_ma); or goes "to" the opening stored with the waypoint (its deg["J4"])
+GRIPPER_ACTIONS = (None, "open", "close", "grab", "to")
 
 
 def gravity_torques(deg: list[float]) -> list[float]:
@@ -427,11 +434,14 @@ def waypoint_problems(waypoints: list, ranges: dict) -> list[str]:
 
 class TeachSequence:
     """The waypoints of the Teach tab, and the changes made to them there. Each waypoint:
-    {"deg": {J1..J4: angle}, "pause_s": seconds to wait there, "gripper": None, "open" or "close"}."""
+    {"deg": {J1..J4: angle}, "pause_s": seconds to wait there, "gripper": one of GRIPPER_ACTIONS}.
+    grab_ma: the most current a grab squeezes with."""
 
-    def __init__(self, waypoints: list | None = None, speed_dps: float = TEACH_DEFAULT_DPS):
+    def __init__(self, waypoints: list | None = None, speed_dps: float = TEACH_DEFAULT_DPS,
+                 grab_ma: float = TEACH_GRAB_MA):
         self.waypoints = waypoints or []
         self.speed_dps = speed_dps
+        self.grab_ma = grab_ma
 
     def __len__(self) -> int:
         return len(self.waypoints)
@@ -465,20 +475,29 @@ class TeachSequence:
 
     def set_gripper(self, i: int, action: str | None) -> None:
         if action not in GRIPPER_ACTIONS:
-            raise ValueError(f"Gripper action must be open, close or none, not {action!r}.")
+            raise ValueError(f"Gripper action must be open, close, grab, to or none, not {action!r}.")
         self.waypoints[i]["gripper"] = action
+
+    def set_opening(self, i: int, deg: float) -> None:
+        """The gripper angle waypoint i goes to with the "to" action (its stored gripper angle)."""
+        j = next(j for j in JOINTS if j.key == "J4")
+        self.waypoints[i]["deg"]["J4"] = round(max(j.min_deg, min(j.max_deg, float(deg))), 1)
+
+    def set_grab_ma(self, ma: float) -> None:
+        self.grab_ma = round(max(TEACH_GRAB_MIN_MA, min(TEACH_GRAB_MAX_MA, float(ma))))
 
     def clear(self) -> None:
         self.waypoints = []
 
     @property
     def uses_gripper_actions(self) -> bool:
-        """If any waypoint opens or closes the gripper, the gripper moves only there."""
+        """If any waypoint has a gripper action, the gripper moves only there."""
         return any(w["gripper"] for w in self.waypoints)
 
     def to_file(self) -> dict:
         return {"format": TEACH_FORMAT, "version": TEACH_VERSION, "saved": time.strftime("%Y-%m-%d %H:%M:%S"),
-                "speed_dps": self.speed_dps, "waypoints": [dict(w, deg=dict(w["deg"])) for w in self.waypoints]}
+                "speed_dps": self.speed_dps, "grab_ma": self.grab_ma,
+                "waypoints": [dict(w, deg=dict(w["deg"])) for w in self.waypoints]}
 
 
 def check_sequence(p) -> tuple[TeachSequence | None, str]:
@@ -507,11 +526,13 @@ def check_sequence(p) -> tuple[TeachSequence | None, str]:
             return None, f"Waypoint {n}: the pause must be 0 to {TEACH_MAX_PAUSE_S:.0f} s, not {pause!r}."
         grip = w.get("gripper")
         if grip not in GRIPPER_ACTIONS:
-            return None, f"Waypoint {n}: the gripper action must be open, close or none, not {grip!r}."
+            return None, f"Waypoint {n}: the gripper action must be open, close, grab, to or none, not {grip!r}."
         out.append({"deg": {j.key: float(deg[j.key]) for j in JOINTS}, "pause_s": float(pause), "gripper": grip})
     speed = p.get("speed_dps", TEACH_DEFAULT_DPS)
     speed = max(TEACH_MIN_DPS, min(TEACH_MAX_DPS, float(speed))) if num(speed) else TEACH_DEFAULT_DPS
-    return TeachSequence(out, speed), ""
+    grab = p.get("grab_ma", TEACH_GRAB_MA)
+    grab = round(max(TEACH_GRAB_MIN_MA, min(TEACH_GRAB_MAX_MA, float(grab)))) if num(grab) else TEACH_GRAB_MA
+    return TeachSequence(out, speed, grab), ""
 
 
 def read_sequence_file(path: str) -> tuple[TeachSequence | None, str]:
@@ -654,7 +675,10 @@ class Arm:
 
     def _stuck_check(self, st: JointState, now: float) -> list[str]:
         """A joint holding at an angle that can't reach its target because it already uses all the current it
-        is allowed (its strength limit): say so once, with what to do."""
+        is allowed (its strength limit): say so once, with what to do. Not the gripper: for it, pushing
+        without getting there is holding something."""
+        if st.joint.key == "J4":
+            return []
         f = st.fb
         held_short = (st.torque and st.mode == MODE_POSITION and f is not None
                       and abs(st.angle - st.goal_deg) > STUCK_DEG and abs(st.speed_dps_now or 0.0) < 2.0)
@@ -1249,15 +1273,22 @@ class Arm:
         if p["phase"] == "move":
             return f"Moving to waypoint {i} of {n}{lap}."
         if p["phase"] == "grip":
-            return f"{'Closing' if p['grip'] == 'close' else 'Opening'} the gripper at waypoint {i}{lap}."
+            what = {"open": "Opening the gripper", "close": "Closing the gripper", "grab": "Grabbing",
+                    "to": f"Moving the gripper to {p['grip_to']:+.0f}°"}[p["grip"]]
+            return f"{what} at waypoint {i}{lap}."
         left = p["wps"][p["i"]]["pause_s"] - (time.monotonic() - p["t"])
         return f"Pausing at waypoint {i} ({max(0.0, left):.1f} s left){lap}."
 
-    def start_play(self, waypoints: list, speed_dps: float = TEACH_DEFAULT_DPS, loop: bool = False) -> tuple[bool, str]:
+    def start_play(self, waypoints: list, speed_dps: float = TEACH_DEFAULT_DPS, loop: bool = False,
+                   grab_ma: float = TEACH_GRAB_MA) -> tuple[bool, str]:
         """Play a taught sequence: free move ends, every motor switches on holding where it is, the arm goes
-        slowly to waypoint 1, then from waypoint to waypoint at up to speed_dps. Refused if a joint is missing
-        or a waypoint is outside a joint's range. Pressed again while playing: starts again from waypoint 1."""
-        return self._start_play([dict(w, deg=dict(w["deg"])) for w in waypoints], speed_dps, loop, "play")
+        slowly to waypoint 1, then from waypoint to waypoint at up to speed_dps. A grab squeezes with at most
+        grab_ma. Refused if a joint is missing or a waypoint is outside a joint's range. Pressed again while
+        playing: starts again from waypoint 1."""
+        ok = self._start_play([dict(w, deg=dict(w["deg"])) for w in waypoints], speed_dps, loop, "play")
+        if self.play is not None:
+            self.play["grab_ma"] = max(TEACH_GRAB_MIN_MA, min(TEACH_GRAB_MAX_MA, grab_ma))
+        return ok
 
     def go_to_pose(self, deg: dict) -> tuple[bool, str]:
         """Go to one pose (a waypoint's), slowly, the gripper included; then hold there."""
@@ -1299,7 +1330,8 @@ class Arm:
                     return False, f"Not started: {msg}"
             speed = max(TEACH_MIN_DPS, min(TEACH_MAX_DPS, speed))
             p = {"kind": kind, "wps": wps, "speed": speed, "loop": loop, "lap": 1, "i": 0, "phase": "approach",
-                 "grips": kind == "play" and any(w["gripper"] for w in wps), "t": time.monotonic(), "grip": None}
+                 "grips": kind == "play" and any(w["gripper"] for w in wps), "t": time.monotonic(), "grip": None,
+                 "grab_ma": TEACH_GRAB_MA}
             p["seg"] = self._segment(p, min(speed, TEACH_APPROACH_DPS))
             self.play = p
         if kind == "goto":
@@ -1372,12 +1404,13 @@ class Arm:
                     "The joints hold where they are.")]
             wp = p["wps"][p["i"]]
             if p["kind"] == "play" and wp["gripper"]:
-                st = self.state("J4")
-                p.update(phase="grip", grip=wp["gripper"], t=t,
-                         grip_to=st.max_deg if wp["gripper"] == "close" else st.min_deg)
-                st.goal_deg = p["grip_to"]
-                self.bus.move_block(st.id, ACC, st.pos_for(p["grip_to"]), self._units(st.strength_ma),
-                                    dps_to_speed_units(TEACH_GRIP_DPS))
+                st, act = self.state("J4"), wp["gripper"]
+                to = {"open": st.min_deg, "close": st.max_deg, "grab": st.max_deg,
+                      "to": max(st.min_deg, min(st.max_deg, wp["deg"]["J4"]))}[act]
+                ma = min(p["grab_ma"], st.prot_ma) if act == "grab" else st.strength_ma
+                p.update(phase="grip", grip=act, t=t, grip_to=to)
+                st.goal_deg = to
+                self.bus.move_block(st.id, ACC, st.pos_for(to), self._units(ma), dps_to_speed_units(TEACH_GRIP_DPS))
                 return []
             p.update(phase="pause", t=t)
         if p["phase"] == "grip":
@@ -1387,6 +1420,14 @@ class Arm:
             if abs(st.angle - p["grip_to"]) > TEACH_ARRIVE_DEG and not stuck and el < TEACH_GRIP_TIMEOUT_S:
                 return []
             p.update(phase="pause", t=t)
+            if p["grip"] == "grab":
+                n = p["i"] + 1
+                if p["grip_to"] - st.angle > TEACH_HELD_DEG:
+                    if p["lap"] == 1:
+                        return [f"Waypoint {n}: the gripper holds something (it stopped at {st.angle:+.0f}°)."]
+                else:
+                    return [f"Waypoint {n}: the gripper closed without holding anything."]
+                return []
         if p["phase"] == "pause":
             if t - p["t"] < p["wps"][p["i"]]["pause_s"]:
                 return []

@@ -7,7 +7,7 @@ const STORE = 'roboarm-teach-v1';     // the sequence kept in this browser (same
 
 const $ = (sel, root) => root.querySelector(sel);
 const sgn = (x, d = 1) => `${x >= 0 ? '+' : '−'}${Math.abs(x).toFixed(d)}`;
-const GRIP_LABEL = { '': 'leave it', open: 'Open it', close: 'Close it' };
+const GRIP_LABEL = { '': 'leave it', open: 'Open it', close: 'Close it', grab: 'Grab (gentle)', to: 'Open to…' };
 
 function load() {
   try {
@@ -41,11 +41,17 @@ export function createTeachPanel({ root, getArm, run, say, ask }) {
         <tbody></tbody>
       </table>
     </div>
-    <p class="muted teach-grip-note" hidden><small>Some waypoints open or close the gripper, so the gripper moves
-      only there: the gripper angles in the list (greyed out) are not used.</small></p>
+    <p class="muted teach-grip-note" hidden><small>Some waypoints set the gripper, so the gripper moves only there:
+      the gripper angles in the list (greyed out) are not used. <strong>Open it</strong> / <strong>Close it</strong>:
+      all the way. <strong>Grab</strong>: it closes until it holds something, then keeps squeezing gently.
+      <strong>Open to…</strong>: to the opening you type (or press <em>now</em> to take the gripper's angle).</small></p>
     <article class="teach-play">
       <label class="teach-speed">Speed: the fastest joint moves at up to <strong data-speed></strong>
         <input type="range" data-act="speed" min="${TEACH.minDps}" max="${TEACH.maxDps}" step="5">
+      </label>
+      <label class="teach-speed" data-grab-row hidden>Grab strength: a grab squeezes with up to <strong data-grab></strong>
+        (less for soft or fragile things)
+        <input type="range" data-act="grab" min="${TEACH.grabMinMa}" max="${TEACH.grabMaxMa}" step="50">
       </label>
       <div class="row">
         <button data-act="play" title="key P">▶ Play once</button>
@@ -76,9 +82,14 @@ export function createTeachPanel({ root, getArm, run, say, ask }) {
   const slider = $('[data-act=speed]', root);
   const fileIn = $('[data-act=file]', root);
 
+  const grabSlider = $('[data-act=grab]', root);
+
   function showSpeed() {
     slider.value = String(seq.speedDps);
     $('[data-speed]', root).textContent = `${seq.speedDps.toFixed(0)}°/s`;
+    grabSlider.value = String(seq.grabMa);
+    $('[data-grab]', root).textContent = `${seq.grabMa.toFixed(0)} mA`;
+    $('[data-grab-row]', root).hidden = !seq.waypoints.some((w) => w.gripper === 'grab');
   }
 
   /** Rebuild the list (only when the sequence changes, so a field being typed in keeps its focus). */
@@ -90,10 +101,12 @@ export function createTeachPanel({ root, getArm, run, say, ask }) {
       body.innerHTML = seq.waypoints.map((w, i) => `
         <tr data-i="${i}">
           <td><strong>${i + 1}</strong></td>
-          ${JOINTS.map((j) => `<td class="num${j.key === 'J4' ? ' grip' : ''}">${sgn(w.deg[j.key])}°</td>`).join('')}
-          <td><select data-field="gripper" aria-label="gripper at waypoint ${i + 1}">
+          ${JOINTS.map((j) => `<td class="num${j.key === 'J4' ? ` grip${w.gripper === 'to' ? ' used' : ''}` : ''}">${sgn(w.deg[j.key])}°</td>`).join('')}
+          <td class="teach-grip"><select data-field="gripper" aria-label="gripper at waypoint ${i + 1}">
             ${Object.entries(GRIP_LABEL).map(([v, t]) => `<option value="${v}" ${(w.gripper ?? '') === v ? 'selected' : ''}>${t}</option>`).join('')}
-          </select></td>
+          </select>${w.gripper === 'to' ? `
+            <input type="number" data-field="opening" step="1" value="${w.deg.J4}" aria-label="gripper opening at waypoint ${i + 1}, degrees">°
+            <button class="secondary outline" data-act="opening-now" title="Use the gripper's angle now">now</button>` : ''}</td>
           <td><input type="number" data-field="pause" min="0" max="${TEACH.maxPauseS}" step="0.5" value="${w.pause_s}" aria-label="wait at waypoint ${i + 1}, seconds"> s</td>
           <td class="teach-btns">
             <button class="secondary outline" data-act="up" title="Move up" ${i === 0 ? 'disabled' : ''}>↑</button>
@@ -137,7 +150,7 @@ export function createTeachPanel({ root, getArm, run, say, ask }) {
       + 'Keep the space around the arm clear. STOP (Space) switches every motor off: the arm drops.', loop ? 'Play in a loop' : 'Play');
     if (!ok) return;
     last = { loop };
-    await run(a.startPlay(seq.waypoints, { speedDps: seq.speedDps, loop }));
+    await run(a.startPlay(seq.waypoints, { speedDps: seq.speedDps, loop, grabMa: seq.grabMa }));
     refresh();
   }
 
@@ -199,7 +212,7 @@ export function createTeachPanel({ root, getArm, run, say, ask }) {
     else if (act === 'stop') stop();
     else if (act === 'restart') {
       if (!last) { say('Press Play first.', 'warn'); return; }
-      await run(arm()?.startPlay(seq.waypoints, { speedDps: seq.speedDps, loop: last.loop }));
+      await run(arm()?.startPlay(seq.waypoints, { speedDps: seq.speedDps, loop: last.loop, grabMa: seq.grabMa }));
       refresh();
     } else if (act === 'save') saveFile();
     else if (act === 'load') fileIn.click();
@@ -208,6 +221,12 @@ export function createTeachPanel({ root, getArm, run, say, ask }) {
         seq.clear();
         render();
       }
+    } else if (act === 'opening-now') {
+      const g = arm()?.state('J4');
+      if (!g?.online || !g.fb) { say('The gripper is not connected.', 'warn'); return; }
+      seq.setOpening(i, g.angle);
+      say(`Waypoint ${i + 1}: the gripper opens to ${sgn(seq.waypoints[i].deg.J4)}°, its angle now.`, 'ok');
+      render();
     } else if (act === 'up' || act === 'down') {
       seq.move(i, act === 'up' ? -1 : 1);
       render();
@@ -230,11 +249,20 @@ export function createTeachPanel({ root, getArm, run, say, ask }) {
     if (field === 'gripper') {
       seq.setGripper(i, e.target.value || null);
       render();
+    } else if (field === 'opening') {
+      seq.setOpening(i, e.target.value);
+      render();
     } else if (field === 'pause') {
       seq.setPause(i, e.target.value);
       e.target.value = String(seq.waypoints[i].pause_s);
       keep();
     }
+  });
+
+  grabSlider.addEventListener('input', () => {
+    seq.setGrabMa(grabSlider.value);
+    showSpeed();
+    keep();
   });
 
   slider.addEventListener('input', () => {

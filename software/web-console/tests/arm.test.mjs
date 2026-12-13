@@ -5,12 +5,12 @@ import { readFileSync } from 'node:fs';
 import { describe, test } from 'node:test';
 
 import {
-  TEACH, TEACH_FORMAT, TeachSequence, checkSequence, moveTime, smoothStep, waypointProblems,
+  GRIPPER_ACTIONS, TEACH, TEACH_FORMAT, TEACH_VERSION, TeachSequence, checkSequence, moveTime, smoothStep, waypointProblems,
   Arm, DOCK_JOINTS, DOCK_POSE, FREE_MOVE, PROFILE_FORMAT, checkProfile, defaultProfile, GRIPPER_CLOSED_DEG, GRIPPER_OPEN_MARGIN_DEG, JOINTS, addSimGravity, degFromPos, freeMoveCurrents, gravityTorques, posFromDeg,
 } from '../js/arm.js';
 import { PacketLink, PacketTransport, SimWire } from '../js/feetech.js';
 import {
-  ADDR_KP_LIVE, ADDR_LOCK, ADDR_MAX_ANGLE, ADDR_MIN_ANGLE, ADDR_OFFSET, Bus, CENTER, Feedback, MODE_CURRENT, MODE_POSITION, MODE_SPEED,
+  ADDR_GOAL_CURRENT, MA_PER_UNIT, ADDR_KP_LIVE, ADDR_LOCK, ADDR_MAX_ANGLE, ADDR_MIN_ANGLE, ADDR_OFFSET, Bus, CENTER, Feedback, MODE_CURRENT, MODE_POSITION, MODE_SPEED,
   SimServo, SimTransport, decSm, encSm, le16, now, sleep,
 } from '../js/hd1910.js';
 
@@ -183,6 +183,20 @@ test('teach: waypoints outside a joint\'s range', () => {
   assert.ok(probs[0].startsWith('Waypoint 2: the shoulder'), probs[0]);
 });
 
+test('teach: version 1 files still load; the grab strength is kept', () => {
+  const [s, err] = checkSequence({ format: TEACH_FORMAT, version: 1, waypoints: [{ deg: POSE, gripper: 'close' }] });
+  assert.ok(s && !err && s.grabMa === TEACH.grabMa, err);
+  s.setGrabMa(5000);
+  assert.equal(s.grabMa, TEACH.grabMaxMa);
+  const f = s.toFile();
+  assert.ok(f.version === 2 && f.grab_ma === TEACH.grabMaxMa);
+  assert.equal(checkSequence({ ...f, grab_ma: 50 })[0].grabMa, TEACH.grabMinMa);
+  const [bad, why] = checkSequence({ ...f, waypoints: [{ deg: POSE, gripper: 'squeeze' }] });
+  assert.ok(bad === null && why.includes('grab'), why);
+  s.setOpening(0, -500);                                     // kept inside the model's range
+  assert.equal(s.waypoints[0].deg.J4, JOINTS[3].minDeg);
+});
+
 test('teach: same numbers and file format as the terminal console', () => {
   const src = readFileSync(new URL('../../console/arm.py', import.meta.url), 'utf8');
   assert.ok(src.includes(`TEACH_FORMAT = "${TEACH_FORMAT}"`));
@@ -192,7 +206,9 @@ test('teach: same numbers and file format as the terminal console', () => {
     assert.ok(m, `${name} is missing in arm.py`);
     assert.equal(Number(m[1]), v, name);
   }
-  assert.ok(src.includes('"speed_dps": self.speed_dps, "waypoints"'));
+  assert.ok(src.includes('"speed_dps": self.speed_dps, "grab_ma": self.grab_ma,'));
+  assert.ok(src.includes(`TEACH_VERSION = ${TEACH_VERSION} `));
+  assert.ok(src.includes(`GRIPPER_ACTIONS = (None, ${GRIPPER_ACTIONS.slice(1).map((a) => `"${a}"`).join(', ')})`));
 });
 
 for (const [stackName, makeTransport] of Object.entries(STACKS)) {
@@ -822,6 +838,43 @@ for (const [stackName, makeTransport] of Object.entries(STACKS)) {
       assert.ok(events.some((e) => e.startsWith('Replay finished')), events.join('; '));
       assert.ok(moved < 1, `the gripper moved ${moved}° with the arm`);
       assert.ok(Math.abs(arm.state('J4').angle - arm.state('J4').maxDeg) < 2.5, `${arm.state('J4').angle}`);
+    });
+
+    const wallAt = (arm, t, deg) => {             // the gripper's simulated servo can't close past deg
+      const g = arm.state('J4');
+      const at = g.posFor(deg), closed = g.posFor(g.maxDeg);
+      t.servos[3].wall = closed < at ? [at, 4095] : [0, at];
+    };
+
+    test('teach: a grab holds something, with the grab current', async () => {
+      const { arm, t } = await makeArm();
+      wallAt(arm, t, 20);
+      const start = here(arm);
+      await arm.startPlay([{ deg: start, pause_s: 0, gripper: null }, { deg: start, pause_s: 0.3, gripper: 'grab' }], { speedDps: 60, grabMa: 400 });
+      const events = await playOut(arm, 10);
+      assert.ok(events.some((e) => e.startsWith('Replay finished')), events.join('; '));
+      assert.ok(events.some((e) => e.includes('Waypoint 2: the gripper holds something')), events.join('; '));
+      assert.ok(!events.some((e) => e.includes("can't reach")), events.join('; '));
+      assert.ok(Math.abs(t.servos[3].r2(ADDR_GOAL_CURRENT) * MA_PER_UNIT - 400) < MA_PER_UNIT);   // it squeezes with the grab current
+      assert.ok(Math.abs(arm.state('J4').angle - 20) < 2, `${arm.state('J4').angle}`);
+    });
+
+    test('teach: a grab with nothing in the gripper says so', async () => {
+      const { arm } = await makeArm();
+      const start = here(arm);
+      await arm.startPlay([{ deg: start, pause_s: 0, gripper: null }, { deg: start, pause_s: 0, gripper: 'grab' }], { speedDps: 60 });
+      const events = await playOut(arm, 10);
+      assert.ok(events.some((e) => e.includes('Waypoint 2: the gripper closed without holding anything')), events.join('; '));
+    });
+
+    test('teach: the gripper goes to a set opening', async () => {
+      const { arm } = await makeArm();
+      const s = new TeachSequence([{ deg: here(arm), pause_s: 0, gripper: 'to' }]);
+      s.setOpening(0, -30);
+      await arm.startPlay(s.waypoints, { speedDps: 60 });
+      const events = await playOut(arm, 10);
+      assert.ok(events.some((e) => e.startsWith('Replay finished')), events.join('; '));
+      assert.ok(Math.abs(arm.state('J4').angle + 30) < 2.5, `${arm.state('J4').angle}`);
     });
 
     test('teach: free move ends before a replay starts', async () => {

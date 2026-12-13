@@ -188,6 +188,7 @@ class SimServo:
     def __init__(self, sid: int, start_pos: int = CENTER, gravity_ma: float = 0.0,
                  ofs_bit: int = 15, ofs_sense: int = 1, mode: int = 4):
         self.mem = bytearray(90)
+        self.wall: tuple[int, int] | None = None   # positions it can't leave (something in the way), for tests
         self.mem[0], self.mem[1], self.mem[3], self.mem[4] = 3, 46, 10, 31   # firmware / servo version
         self.mem[ADDR_ID] = sid
         self.mem[8] = 1
@@ -261,6 +262,12 @@ class SimServo:
             v = dec_sm(self.r2(ADDR_GOAL_CURRENT), 10) / 1000.0 * 3000.0
         self.vel = v
         self.raw = (self.raw + v * dt) % STEPS_PER_REV
+        if self.wall:
+            p = self.present()
+            q = max(self.wall[0], min(self.wall[1], p))
+            if q != p:                   # it ran into something: it stops there, pushing as hard as it may
+                self.raw = (self.raw + q - p) % STEPS_PER_REV
+                self.vel, v, stalled = 0.0, 0.0, on
         hold = self.gravity_ma if on else 0.0
         self.current = (15.0 + (friction_ma + abs(v) * 0.15 if v else 0.0) + hold) if on else 4.0
         if stalled:

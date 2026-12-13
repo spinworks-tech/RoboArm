@@ -82,7 +82,7 @@ export const FREE_MOVE = {
 // curve at every reading (~20 a second); one speed unit of the servo (~4.4°/s) is too coarse to give each
 // joint its own speed instead. Same numbers as arm.py.
 export const TEACH_FORMAT = 'roboarm-sequence';
-export const TEACH_VERSION = 1;
+export const TEACH_VERSION = 2;   // 2: the gripper can also grab, or go to an opening; grab_ma. Version 1 files still load
 export const TEACH = {
   defaultDps: 30,      // fastest joint's top speed on a move
   minDps: 5,
@@ -97,8 +97,14 @@ export const TEACH = {
   edgeDeg: 0.5,        // a pose this little past the end of a range is taken as the end
   maxPauseS: 60,
   maxWaypoints: 100,
+  grabMa: 500,         // grab: the gripper closes with at most this current and keeps squeezing with it (not tried on the arm yet)
+  grabMinMa: 200,
+  grabMaxMa: 1000,
+  heldDeg: 3,          // a grab that stops this far short of the closed end has something in it
 };
-export const GRIPPER_ACTIONS = [null, 'open', 'close'];
+// At a waypoint the gripper: stays (null); goes to its open or closed end; grabs (closes until it holds
+// something, at grab_ma); or goes 'to' the opening stored with the waypoint (its deg.J4)
+export const GRIPPER_ACTIONS = [null, 'open', 'close', 'grab', 'to'];
 
 /**
  * Torque gravity puts on each joint [N*m] in a pose (degrees, J1..J4). The torque the motor must
@@ -340,11 +346,13 @@ export function waypointProblems(waypoints, ranges) {
 }
 
 /** The waypoints of the Teach tab, and the changes made to them there. Each waypoint:
- *  { deg: { J1..J4: angle }, pause_s: seconds to wait there, gripper: null, 'open' or 'close' }. */
+ *  { deg: { J1..J4: angle }, pause_s: seconds to wait there, gripper: one of GRIPPER_ACTIONS }.
+ *  grabMa: the most current a grab squeezes with. */
 export class TeachSequence {
-  constructor(waypoints = [], speedDps = TEACH.defaultDps) {
+  constructor(waypoints = [], speedDps = TEACH.defaultDps, grabMa = TEACH.grabMa) {
     this.waypoints = waypoints;
     this.speedDps = speedDps;
+    this.grabMa = grabMa;
   }
 
   get length() { return this.waypoints.length; }
@@ -373,17 +381,25 @@ export class TeachSequence {
   setPause(i, s) { this.waypoints[i].pause_s = r1dp(clamp(Number(s) || 0, 0, TEACH.maxPauseS)) + 0; }
 
   setGripper(i, action) {
-    if (!GRIPPER_ACTIONS.includes(action)) throw new Error(`Gripper action must be open, close or none, not ${JSON.stringify(action)}.`);
+    if (!GRIPPER_ACTIONS.includes(action)) throw new Error(`Gripper action must be open, close, grab, to or none, not ${JSON.stringify(action)}.`);
     this.waypoints[i].gripper = action;
   }
 
+  /** The gripper angle waypoint i goes to with the 'to' action (its stored gripper angle). */
+  setOpening(i, deg) {
+    const j = JOINTS.find((x) => x.key === 'J4');
+    this.waypoints[i].deg.J4 = r1dp(clamp(Number(deg) || 0, j.minDeg, j.maxDeg)) + 0;
+  }
+
+  setGrabMa(ma) { this.grabMa = Math.round(clamp(Number(ma) || TEACH.grabMa, TEACH.grabMinMa, TEACH.grabMaxMa)); }
+
   clear() { this.waypoints = []; }
 
-  /** If any waypoint opens or closes the gripper, the gripper moves only there. */
+  /** If any waypoint has a gripper action, the gripper moves only there. */
   get usesGripperActions() { return this.waypoints.some((w) => w.gripper); }
 
   toFile() {
-    return { format: TEACH_FORMAT, version: TEACH_VERSION, saved: timestamp(), speed_dps: this.speedDps, waypoints: this.waypoints.map(copyWaypoint) };
+    return { format: TEACH_FORMAT, version: TEACH_VERSION, saved: timestamp(), speed_dps: this.speedDps, grab_ma: this.grabMa, waypoints: this.waypoints.map(copyWaypoint) };
   }
 }
 
@@ -411,11 +427,12 @@ export function checkSequence(p) {
     const pause = w.pause_s ?? 0;
     if (!num(pause) || pause < 0 || pause > TEACH.maxPauseS) return [null, `Waypoint ${n}: the pause must be 0 to ${TEACH.maxPauseS} s, not ${JSON.stringify(pause)}.`];
     const grip = w.gripper ?? null;
-    if (!GRIPPER_ACTIONS.includes(grip)) return [null, `Waypoint ${n}: the gripper action must be open, close or none, not ${JSON.stringify(grip)}.`];
+    if (!GRIPPER_ACTIONS.includes(grip)) return [null, `Waypoint ${n}: the gripper action must be open, close, grab, to or none, not ${JSON.stringify(grip)}.`];
     out.push({ deg: Object.fromEntries(JOINTS.map((j) => [j.key, deg[j.key]])), pause_s: pause, gripper: grip });
   }
   const speed = num(p.speed_dps) ? clamp(p.speed_dps, TEACH.minDps, TEACH.maxDps) : TEACH.defaultDps;
-  return [new TeachSequence(out, speed), ''];
+  const grab = num(p.grab_ma) ? Math.round(clamp(p.grab_ma, TEACH.grabMinMa, TEACH.grabMaxMa)) : TEACH.grabMa;
+  return [new TeachSequence(out, speed, grab), ''];
 }
 
 function timestamp() {
@@ -571,6 +588,7 @@ export class Arm {
   /** A joint holding at an angle that can't reach its target because it already uses all the current it is
    *  allowed (its strength limit): say so once, with what to do. */
   _stuckCheck(st, t) {
+    if (st.joint.key === 'J4') return [];   // the gripper: pushing without getting there is holding something
     const f = st.fb;
     const heldShort = st.torque && st.mode === MODE_POSITION && f !== null
       && Math.abs(st.angle - st.goalDeg) > STUCK.deg && Math.abs(st.speedDpsNow ?? 0) < 2;
@@ -1228,7 +1246,10 @@ export class Arm {
     const lap = p.loop ? ` (round ${p.lap})` : '';
     if (p.phase === 'approach') return `Going slowly to waypoint 1 of ${n}, to start from there.`;
     if (p.phase === 'move') return `Moving to waypoint ${i} of ${n}${lap}.`;
-    if (p.phase === 'grip') return `${p.grip === 'close' ? 'Closing' : 'Opening'} the gripper at waypoint ${i}${lap}.`;
+    if (p.phase === 'grip') {
+      const what = { open: 'Opening the gripper', close: 'Closing the gripper', grab: 'Grabbing', to: `Moving the gripper to ${sgn(p.gripTo, 0)}°` }[p.grip];
+      return `${what} at waypoint ${i}${lap}.`;
+    }
     const left = p.wps[p.i].pause_s - (now() - p.t);
     return `Pausing at waypoint ${i} (${Math.max(0, left).toFixed(1)} s left)${lap}.`;
   }
@@ -1239,8 +1260,8 @@ export class Arm {
    * waypoint is outside a joint's range. Pressed again while playing: starts again from waypoint 1.
    * -> [ok, message]
    */
-  startPlay(waypoints, { speedDps = TEACH.defaultDps, loop = false } = {}) {
-    return this._startPlay(waypoints.map(copyWaypoint), speedDps, loop, 'play');
+  startPlay(waypoints, { speedDps = TEACH.defaultDps, loop = false, grabMa = TEACH.grabMa } = {}) {
+    return this._startPlay(waypoints.map(copyWaypoint), speedDps, loop, 'play', clamp(grabMa, TEACH.grabMinMa, TEACH.grabMaxMa));
   }
 
   /** Go to one pose (a waypoint's), slowly, the gripper included; then hold there. -> [ok, message] */
@@ -1259,7 +1280,7 @@ export class Arm {
     });
   }
 
-  _startPlay(wps, speed, loop, kind) {
+  _startPlay(wps, speed, loop, kind, grabMa = TEACH.grabMa) {
     const stops = this.stops;
     if (!wps.length) return Promise.resolve([false, 'Add at least one waypoint first.']);
     const stopped = [false, 'Replay not started, because STOP was pressed.'];
@@ -1282,7 +1303,7 @@ export class Arm {
       }
       speed = clamp(speed, TEACH.minDps, TEACH.maxDps);
       const p = {
-        kind, wps, speed, loop, stops, lap: 1, i: 0, phase: 'approach', t: now(), grip: null,
+        kind, wps, speed, loop, stops, lap: 1, i: 0, phase: 'approach', t: now(), grip: null, grabMa,
         grips: kind === 'play' && wps.some((w) => w.gripper),
       };
       p.seg = this._segment(p, Math.min(speed, TEACH.approachDps));
@@ -1361,10 +1382,12 @@ export class Arm {
       }
       const wp = p.wps[p.i];
       if (p.kind === 'play' && wp.gripper) {
-        const st = this.state('J4');
-        Object.assign(p, { phase: 'grip', grip: wp.gripper, t, gripTo: wp.gripper === 'close' ? st.maxDeg : st.minDeg });
-        st.goalDeg = p.gripTo;
-        await this.bus.moveBlock(st.id, ACC, st.posFor(p.gripTo), this._units(st.strengthMa), dpsToSpeedUnits(TEACH.gripDps));
+        const st = this.state('J4'), act = wp.gripper;
+        const to = { open: st.minDeg, close: st.maxDeg, grab: st.maxDeg, to: clamp(wp.deg.J4, st.minDeg, st.maxDeg) }[act];
+        const ma = act === 'grab' ? Math.min(p.grabMa, st.protMa) : st.strengthMa;
+        Object.assign(p, { phase: 'grip', grip: act, t, gripTo: to });
+        st.goalDeg = to;
+        await this.bus.moveBlock(st.id, ACC, st.posFor(to), this._units(ma), dpsToSpeedUnits(TEACH.gripDps));
         return [];
       }
       Object.assign(p, { phase: 'pause', t });
@@ -1375,6 +1398,13 @@ export class Arm {
       const stuck = el > 0.5 && Math.abs(st.speedDpsNow ?? 0) < 1;     // closed on something
       if (Math.abs(st.angle - p.gripTo) > TEACH.arriveDeg && !stuck && el < TEACH.gripTimeoutS) return [];
       Object.assign(p, { phase: 'pause', t });
+      if (p.grip === 'grab') {
+        const n = p.i + 1;
+        if (p.gripTo - st.angle > TEACH.heldDeg) {
+          return p.lap === 1 ? [`Waypoint ${n}: the gripper holds something (it stopped at ${sgn(st.angle, 0)}°).`] : [];
+        }
+        return [`Waypoint ${n}: the gripper closed without holding anything.`];
+      }
     }
     if (p.phase === 'pause') {
       if (t - p.t < p.wps[p.i].pause_s) return [];

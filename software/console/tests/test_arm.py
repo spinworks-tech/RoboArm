@@ -7,12 +7,12 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from arm import (  # noqa: E402
-    TEACH_FORMAT, TEACH_MAX_DPS, TEACH_MAX_PAUSE_S, TEACH_MIN_MOVE_S, TeachSequence, check_sequence, move_time,
+    TEACH_FORMAT, TEACH_GRAB_MA, TEACH_GRAB_MAX_MA, TEACH_GRAB_MIN_MA, TEACH_MAX_DPS, TEACH_MAX_PAUSE_S, TEACH_MIN_MOVE_S, TeachSequence, check_sequence, move_time,
     read_sequence_file, smooth_step, waypoint_problems,
     DOCK_JOINTS, DOCK_POSE, GRIPPER_CLOSED_DEG, GRIPPER_OPEN_MARGIN_DEG, JOINTS, Arm, deg_from_pos, pos_from_deg,
 )
 from hd1910 import (  # noqa: E402
-    ADDR_KP_LIVE, ADDR_LOCK, ADDR_MAX_ANGLE, ADDR_MIN_ANGLE, ADDR_OFFSET, CENTER, MODE_CURRENT, MODE_POSITION, MODE_SPEED, Bus, Feedback,
+    ADDR_GOAL_CURRENT, MA_PER_UNIT, ADDR_KP_LIVE, ADDR_LOCK, ADDR_MAX_ANGLE, ADDR_MIN_ANGLE, ADDR_OFFSET, CENTER, MODE_CURRENT, MODE_POSITION, MODE_SPEED, Bus, Feedback,
     SimServo, SimTransport, dec_sm, enc_sm, le16,
 )
 
@@ -797,6 +797,62 @@ def test_teach_gripper_actions_close_and_move_only_there():
     assert moved[0] < 1
     g = arm.state("J4")
     assert abs(g.angle - g.max_deg) < 2.5
+
+
+def wall_at(arm, deg):
+    """The gripper's simulated servo can't close past deg: something is in the gripper."""
+    g = arm.state("J4")
+    at, closed = g.pos_for(deg), g.pos_for(g.max_deg)
+    arm.bus.t.servos[3].wall = (at, 4095) if closed < at else (0, at)
+
+
+def test_teach_grab_holds_something_with_the_grab_current():
+    arm, t = make_arm()
+    wall_at(arm, 20)
+    start = here(arm)
+    arm.start_play([wp(start), wp(start, 0.3, "grab")], 60, grab_ma=400)
+    events = play_out(arm, 10)
+    assert any(e.startswith("Replay finished") for e in events), events
+    assert any("Waypoint 2: the gripper holds something" in e for e in events), events
+    assert not any("can't reach" in e for e in events), events
+    g = t.servos[3]
+    assert abs(g.r2(ADDR_GOAL_CURRENT) * MA_PER_UNIT - 400) < MA_PER_UNIT    # it squeezes with the grab current
+    assert abs(arm.state("J4").angle - 20) < 2
+
+
+def test_teach_grab_with_nothing_in_the_gripper_says_so():
+    arm, _ = make_arm()
+    start = here(arm)
+    arm.start_play([wp(start), wp(start, 0, "grab")], 60)
+    events = play_out(arm, 10)
+    assert any("Waypoint 2: the gripper closed without holding anything" in e for e in events), events
+
+
+def test_teach_gripper_goes_to_a_set_opening():
+    arm, _ = make_arm()
+    start = here(arm)
+    s = TeachSequence([wp(start), wp(start, 0, "to")])
+    s.set_opening(1, -30)
+    s.set_opening(0, -500)                                      # kept inside the model's range
+    assert s.waypoints[0]["deg"]["J4"] == JOINTS[3].min_deg
+    arm.start_play(s.waypoints[1:], 60)
+    events = play_out(arm, 10)
+    assert any(e.startswith("Replay finished") for e in events), events
+    assert abs(arm.state("J4").angle + 30) < 2.5
+    assert "Moving the gripper" not in arm.play_status()
+
+
+def test_teach_file_version_1_still_loads_and_grab_strength_is_kept():
+    s, err = check_sequence({"format": TEACH_FORMAT, "version": 1, "waypoints": [wp(POSE, 0, "close")]})
+    assert s and not err and s.grab_ma == TEACH_GRAB_MA
+    s.set_grab_ma(5000)
+    assert s.grab_ma == TEACH_GRAB_MAX_MA
+    f = s.to_file()
+    assert f["version"] == 2 and f["grab_ma"] == TEACH_GRAB_MAX_MA
+    s2, _ = check_sequence(dict(f, grab_ma=50))
+    assert s2.grab_ma == TEACH_GRAB_MIN_MA
+    bad, err = check_sequence(dict(f, waypoints=[wp(POSE, 0, "squeeze")]))
+    assert bad is None and "grab" in err
 
 
 def test_teach_free_move_ends_before_a_replay():

@@ -273,6 +273,10 @@ dialog footer button { margin: 0; }
 .teach-table tr.bad td { background: color-mix(in srgb, var(--bad) 14%, transparent); }
 .teach-table tr.bad td.num { color: var(--bad); }
 #tab-teach.grip-actions .teach-table td.grip { opacity: .4; }
+#tab-teach.grip-actions .teach-table td.grip.used { opacity: 1; font-weight: 600; }
+.teach-grip { white-space: nowrap; }
+.teach-grip input[type="number"] { width: 4rem; margin-left: .3rem; }
+.teach-grip button { padding: .15rem .4rem; margin-left: .2rem; font-size: .8em; }
 .teach-play { display: grid; gap: .4rem; }
 .teach-play .row { margin: 0; }
 .teach-speed { margin: 0; }

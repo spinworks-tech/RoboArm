@@ -180,6 +180,11 @@ def test_teach_tab_add_play_and_keep(tmp_path):
             for _ in range(6):
                 app.query_one("#teach-faster", Button).press()
             assert await wait_for(pilot, lambda: app.seq.speed_dps == 60)
+            app.query_one("#teach-open-up", Button).press()          # waypoint 2: the gripper opens to -15
+            assert await wait_for(pilot, lambda: app.seq.waypoints[1]["gripper"] == "to")
+            assert abs(app.seq.waypoints[1]["deg"]["J4"] + 15) < 0.2
+            app.query_one("#teach-grab-up", Button).press()
+            assert await wait_for(pilot, lambda: app.seq.grab_ma == 550)
             app.query_one("#teach-play", Button).press()
             assert await wait_for(pilot, lambda: isinstance(app.screen, Confirm))
             await pilot.click("#yes")
@@ -188,8 +193,9 @@ def test_teach_tab_add_play_and_keep(tmp_path):
             assert await wait_for(pilot, lambda: not arm.play_on, 15)
             assert all(s.torque for s in arm.states)
             assert abs(arm.state("J1").angle - 30) < 1.5 and abs(arm.state("J3").angle - 45) < 1.5
+            assert abs(arm.state("J4").angle + 15) < 2.5
             await pilot.press("space")
             assert await wait_for(pilot, lambda: not any(s.torque for s in arm.states))
     asyncio.run(run())
     again = RoboArmConsole(Arm(Bus(SimTransport())), sequence_path=keep)
-    assert len(again.seq) == 2 and again.seq.speed_dps == 60
+    assert len(again.seq) == 2 and again.seq.speed_dps == 60 and again.seq.grab_ma == 550
