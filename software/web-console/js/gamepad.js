@@ -65,40 +65,51 @@ export class PadButtons {
  *  towards you), ly reaches out / in, ry raises / lowers. Table mode (you stand in front of the arm, on its
  *  +x side): ly = away from you (-x), lx = to your right (+y), ry = up. -> [{ x, y, z }, ...] */
 function axisMoves(tip, cmd, dt, mode, mul) {
+  // each move takes a share f (0..1) of its full step, so a step can be shortened near a straight arm
   const v = PAD.reachMm * mul * dt;
   const moves = [];
   if (mode === 'table') {
-    if (cmd.ly) moves.push((p) => ({ ...p, x: p.x - cmd.ly * v }));
-    if (cmd.lx) moves.push((p) => ({ ...p, y: p.y + cmd.lx * v }));
+    if (cmd.ly) moves.push((p, f) => ({ ...p, x: p.x - cmd.ly * v * f }));
+    if (cmd.lx) moves.push((p, f) => ({ ...p, y: p.y + cmd.lx * v * f }));
   } else {
     if (cmd.lx) {
       const w = cmd.lx * PAD.swingDps * mul * dt * Math.PI / 180;
-      moves.push((p) => ({ x: p.x * Math.cos(w) - p.y * Math.sin(w), y: p.x * Math.sin(w) + p.y * Math.cos(w), z: p.z }));
+      moves.push((p, f) => ({
+        x: p.x * Math.cos(w * f) - p.y * Math.sin(w * f), y: p.x * Math.sin(w * f) + p.y * Math.cos(w * f), z: p.z,
+      }));
     }
     if (cmd.ly) {
-      moves.push((p) => {
-        const r = Math.hypot(p.x, p.y), k = (r + cmd.ly * v) / r;
+      moves.push((p, f) => {
+        const r = Math.hypot(p.x, p.y), k = (r + cmd.ly * v * f) / r;
         return { x: p.x * k, y: p.y * k, z: p.z };
       });
     }
   }
-  if (cmd.ry) moves.push((p) => ({ ...p, z: p.z + cmd.ry * v }));
+  if (cmd.ry) moves.push((p, f) => ({ ...p, z: p.z + cmd.ry * v * f }));
   return moves;
 }
 
+const MIN_SHARE = 0.02;   // a step shortened below this share of its full length counts as refused
+
 /** One step of gamepad control. state = { tip, q, elbowUp }, cmd = { lx, ly, ry } (shaped), opts = { mode,
  *  mul, ranges }. A move is kept if the tip stays in reach and the pose breaks no rule (violation) or breaks
- *  them less than before (so a pose that starts outside the rules can come back in), and no joint has to turn
- *  faster than PAD.maxJointDps. -> { tip, q, elbowUp, edge }: edge = a move was refused. */
+ *  them no more than before (so a pose that starts outside the rules can move, and come back in). A step that
+ *  would turn a joint faster than PAD.maxJointDps is shortened (near a straight arm the tip slows down).
+ *  -> { tip, q, elbowUp, edge }: edge = a move was refused. */
 export function jogStep(state, cmd, dt, { mode = 'crane', mul = 1, ranges = {} } = {}) {
   let { tip, q } = state;
   let edge = false;
+  const maxDeg = PAD.maxJointDps * Math.max(dt, 1e-3);
+  const turn = (to) => Math.max(...['J1', 'J2', 'J3'].map((k) => Math.abs(to[k] - q[k])));
   for (const move of axisMoves(tip, cmd, dt, mode, mul)) {
-    const cand = move(tip);
-    const res = ik(cand, state.elbowUp);
-    const fast = res.q && ['J1', 'J2', 'J3'].some((k) => Math.abs(res.q[k] - q[k]) > PAD.maxJointDps * Math.max(dt, 1e-3));
+    let f = 1, cand = move(tip, 1), res = ik(cand, state.elbowUp);
+    for (let i = 0; i < 4 && res.reach && turn(res.q) > maxDeg; i++) {   // too fast: shorten the step
+      f *= 0.9 * maxDeg / turn(res.q);
+      cand = move(tip, f);
+      res = ik(cand, state.elbowUp);
+    }
     const now = violation(q, ranges);
-    if (!res.reach || fast || (violation(res.q, ranges) > 0 && violation(res.q, ranges) >= now - 1e-9)) {
+    if (!res.reach || f < MIN_SHARE || turn(res.q) > maxDeg || violation(res.q, ranges) > now + 1e-9) {
       edge = true;
       continue;
     }
@@ -107,6 +118,9 @@ export function jogStep(state, cmd, dt, { mode = 'crane', mul = 1, ranges = {} }
   }
   return { tip, q, elbowUp: state.elbowUp, edge };
 }
+
+/** Nearly straight (elbow within 8°): the sticks can hardly move the tip from here; Y (ready pose) helps. */
+export function nearlyStraight(q) { return Math.abs(q.J3) < 8; }
 
 /** The control state for the joints' present angles. */
 export function jogStart(q) {

@@ -159,6 +159,7 @@ Above the controls the tab shows the **simulated arm**, copying the real one as 
 
 - **Edges**: the tip keeps at least 15 mm above the table, 70 mm high near the base, and out of the base's axis; each joint keeps to its allowed range (tab 3's limits). At an edge the tip stops there (and still slides along it), and the pad bumps.
 - The arm has **no wrist**: the sticks place the tip, and the fingers always point along the forearm.
+- **Straight arm**: with the arm (nearly) straight, the sticks can't move the tip (it can't go further, and every other way needs the elbow to bend first). The tab says so: **press Y** to go to the ready pose, then drive. Close to straight the tip slows down, so no joint turns faster than 150°/s.
 - Control ends, with the joints holding where they are, when you press Menu again, unplug the pad, leave the tab, switch to another browser tab, or when a joint is lost or switches its motor off. A gripper that is squeezing something keeps squeezing. Free move and a replay end when control starts.
 - The 3D view is the Camera tab's own (`lend` / `giveBack` in `js/camera-panel.js`): it moves to this tab while it is open, with the same line-up and look settings.
 - How it works: `js/gamepad.js` reads the pad and moves the tip, `js/arm-ik.js` turns the tip into joint angles (the arm's sizes come from the MuJoCo model, checked by a test), and `Arm.startJog` / `setJogTarget` in `js/arm.js` send the target to the joints at every reading, like a replay. The terminal console has the same arm logic, but no gamepad tab.

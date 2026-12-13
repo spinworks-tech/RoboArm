@@ -4,7 +4,7 @@
 // poll() (Arm.startJog / setJogTarget / stopJog). Web only: the terminal console has no gamepad.
 import { TEACH } from './arm.js';
 import { fk } from './arm-ik.js';
-import { PAD, PadButtons, READY, jogStart, jogStep, readPad, shape, triggerMa } from './gamepad.js';
+import { PAD, PadButtons, READY, jogStart, jogStep, nearlyStraight, readPad, shape, triggerMa } from './gamepad.js';
 
 const $ = (sel, root) => root.querySelector(sel);
 const sgn = (x, d = 0) => `${x >= 0 ? '+' : '−'}${Math.abs(x).toFixed(d)}`;
@@ -28,13 +28,15 @@ const CONTROLS = [
   ['View ⧉', 'view', 'Crane mode / table mode'],
 ];
 
+const STRAIGHT = 'The arm is (nearly) straight, so the sticks can\'t move the tip from here. Press Y to go slowly to the ready pose first.';
+
 export function createGamepadPanel({ root, getArm, run, say, stopAll, teach, camera }) {
   const arm = () => getArm();
   const buttons = new PadButtons();
   const c = {
     visible: false, raf: 0, last: 0, shown: 0, mode: 'crane', level: 1, grabMa: TEACH.grabMa,
     state: null, glide: null, rt: false, latched: false, held: null, ma: 0, sent: 0, pending: false,
-    edgeAt: 0, buzzAt: 0, openedFull: false, pad: null, status: null,
+    edgeAt: 0, buzzAt: 0, openedFull: false, pad: null, status: null, stuckS: 0,
   };
 
   root.innerHTML = `
@@ -99,6 +101,8 @@ export function createGamepadPanel({ root, getArm, run, say, stopAll, teach, cam
       c.glide = null;
       c.latched = a.squeezing !== null;
       c.ma = a.squeezing ?? 0;
+      c.stuckS = 0;
+      if (nearlyStraight(c.state.q)) say(STRAIGHT, 'warn');
     }
   }
 
@@ -228,6 +232,8 @@ export function createGamepadPanel({ root, getArm, run, say, stopAll, teach, cam
           if (next.q !== c.state.q) a.setJogTarget(next.q);
           c.state = next;
           if (next.edge && t - c.edgeAt > 350) { c.edgeAt = t; buzz.edge(); }
+          c.stuckS = next.q === c.state.q ? c.stuckS + dt : 0;
+          if (c.stuckS > 1.5 && nearlyStraight(next.q)) { c.stuckS = -10; say(STRAIGHT, 'warn'); }
         }
       }
       grip(a, s, t, dt);
@@ -254,7 +260,7 @@ export function createGamepadPanel({ root, getArm, run, say, stopAll, teach, cam
     $('[data-rumble]', root).textContent = c.pad ? (c.pad.vibrationActuator ? '· rumble works' : '· no rumble on this computer (everything else works)') : '';
     const on = !!a?.jogOn;
     const ctrl = $('[data-ctrl]', root);
-    ctrl.textContent = on ? `Controlling: ${c.mode} mode.` : a?.playOn ? `Playing the Teach sequence: ${a.playStatus()}` : 'Not controlling. Press Menu ☰ on the pad (or the button) to start.';
+    ctrl.textContent = on ? `Controlling: ${c.mode} mode.${c.state && !c.glide && nearlyStraight(c.state.q) ? ' The arm is straight: press Y first.' : ''}` : a?.playOn ? `Playing the Teach sequence: ${a.playStatus()}` : 'Not controlling. Press Menu ☰ on the pad (or the button) to start.';
     ctrl.classList.toggle('playing', on);
     $('[data-act=toggle]', root).textContent = on ? 'Stop controlling (joints hold)' : 'Start controlling';
     $('[data-mode]', root).textContent = c.mode;

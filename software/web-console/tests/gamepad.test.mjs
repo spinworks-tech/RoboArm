@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 import { GEO, WORK, fk, ik, violation } from '../js/arm-ik.js';
-import { PAD, PadButtons, READY, jogStart, jogStep, readPad, shape, triggerMa } from '../js/gamepad.js';
+import { PAD, PadButtons, READY, jogStart, jogStep, nearlyStraight, readPad, shape, triggerMa } from '../js/gamepad.js';
 
 const near = (a, b, tol, what) => assert.ok(Math.abs(a - b) <= tol, `${what}: ${a} vs ${b}`);
 
@@ -118,4 +118,28 @@ test('jog: stops at the edges, and slides along them', () => {
   const low = jogStart(ik({ x: 150, y: 0, z: 5 }).q);
   assert.ok(!jogStep(low, { lx: 0, ly: 0, ry: 1 }, 0.1).edge);
   assert.ok(jogStep(low, { lx: 0, ly: 0, ry: -1 }, 0.1).edge);
+});
+
+test('jog: near a straight arm the tip slows down instead of stopping', () => {
+  const ranges = { J1: [-180, 180], J2: [-120, 120], J3: [-149, 149] };
+  for (const q0 of [{ J1: 0, J2: -10, J3: 20 }, { J1: 0, J2: 30, J3: 60 }]) {
+    for (const ry of [1, -1]) {
+      let s = jogStart(q0), moved = 0;
+      for (let i = 0; i < 10; i++) {
+        const n = jogStep(s, { lx: 0, ly: 0, ry }, 0.016, { ranges });
+        if (n.q !== s.q) moved++;
+        for (const k of ['J1', 'J2', 'J3']) assert.ok(Math.abs(n.q[k] - s.q[k]) <= PAD.maxJointDps * 0.016 + 1e-6, `${k} too fast`);
+        s = n;
+      }
+      assert.ok(moved >= 3, `from ${JSON.stringify(q0)} the right stick ${ry > 0 ? 'up' : 'down'} moved ${moved}/10 steps`);
+    }
+  }
+});
+
+test('jog: a pose over the base axis can move, but not further in', () => {
+  const ranges = { J1: [-180, 180], J2: [-120, 120], J3: [-149, 149] };
+  const s = jogStart({ J1: 0, J2: 30, J3: 60 });                 // tip near the base's axis: breaks the rule
+  const down = jogStep(s, { lx: 0, ly: 0, ry: -1 }, 0.016, { ranges });
+  assert.ok(down.q !== s.q, 'down is allowed: it keeps the same distance from the axis');
+  assert.ok(nearlyStraight({ J1: 0, J2: 0, J3: 0 }) && !nearlyStraight(READY));
 });
