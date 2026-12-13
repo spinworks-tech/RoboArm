@@ -244,11 +244,14 @@ export function createGamepadPanel({ root, getArm, run, say, stopAll, teach, cam
   }
 
   function showViewNote() {
+    const turn = 'Click a side of the cube (top left) to look from there, or drag the arm to turn it; + and − come closer or step back, ⌂ is the usual view.';
     $('.pad-view-note', root).innerHTML = camera.overlayOn
-      ? 'The blue arm is the simulator, drawn over the camera picture (lined up on tab 6 · Camera).'
-      : camera.linedUp
-        ? 'The simulated arm copies the real one. To see it over the camera picture here, start the camera once on tab 6 · Camera (the browser asks to allow it).'
-        : 'The simulated arm copies the real one. To see it over the camera picture, line up the camera once on tab 6 · Camera.';
+      ? 'The blue arm is the simulator, drawn over the camera picture (lined up on tab 6 · Camera). The cube (top left) and + / − show the simulated arm alone, from any side; 📷 brings the camera picture back.'
+      : camera.padOwn
+        ? `The simulated arm copies the real one. ${turn} 📷 brings back the camera picture.`
+        : camera.linedUp
+          ? `The simulated arm copies the real one. ${turn} To see it over the camera picture here, start the camera once on tab 6 · Camera (the browser asks to allow it).`
+          : `The simulated arm copies the real one. ${turn} To see it over the camera picture, line up the camera once on tab 6 · Camera.`;
   }
 
   // ---- drawing ----
@@ -293,7 +296,7 @@ export function createGamepadPanel({ root, getArm, run, say, stopAll, teach, cam
       c.visible = on;
       if (on && !c.raf) { c.last = 0; c.raf = requestAnimationFrame(frame); }
       if (!on && arm()?.jogOn) run(arm().stopJog('Gamepad control ended: you left the Gamepad tab. The joints hold where they are.'));
-      if (on) camera.lend($('.pad-view', root)).then(showViewNote);
+      if (on) camera.lend($('.pad-view', root), showViewNote).then(showViewNote);
       else camera.giveBack();
     },
     refresh() {},

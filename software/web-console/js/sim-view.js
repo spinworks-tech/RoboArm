@@ -204,9 +204,26 @@ export async function createSimView({ status = () => {}, onUserMove = () => {}, 
   const controls = new OrbitControls(camera, canvas);
   let roll = 0;
   let userMoving = false;
-  controls.addEventListener('start', () => { userMoving = true; });
+  controls.addEventListener('start', () => { userMoving = true; tween = null; });
   controls.addEventListener('end', () => { userMoving = false; onUserMove(); });
   controls.addEventListener('change', () => { if (userMoving) onUserMove(); });
+
+  // flyTo(): a short smooth move of the camera (the view cube's buttons)
+  let tween = null;
+  const hooks = new Set();
+  const ease = (t) => (t < 0.5 ? 2 * t * t : 1 - 2 * (1 - t) * (1 - t));
+  function stepTween(now) {
+    if (!tween) return;
+    const k = ease(Math.min(1, (now - tween.t0) / tween.ms));
+    const target = tween.target0.clone().lerp(tween.target1, k);
+    // turn the direction and change the distance separately, so the arm stays in the middle of the move
+    const d0 = tween.off0.length(), d1 = tween.off1.length();
+    const dir = tween.off0.clone().normalize().lerp(tween.off1.clone().normalize(), k);
+    if (dir.lengthSq() < 1e-6) dir.set(0, 0, 1);              // exactly opposite: go over the top
+    camera.position.copy(target).addScaledVector(dir.normalize(), d0 + (d1 - d0) * k);
+    controls.target.copy(target);
+    if (k >= 1) tween = null;
+  }
 
   const state = { mode: 'side', opacity: 1, bright: false, showSheet: true, running: false, raf: 0, width: 0, height: 0 };
 
@@ -229,9 +246,11 @@ export async function createSimView({ status = () => {}, onUserMove = () => {}, 
   function frame() {
     if (!state.running) return;
     state.raf = requestAnimationFrame(frame);
+    stepTween(performance.now());
     controls.update();
     camera.rotateZ(roll);
     renderer.render(scene, camera);
+    for (const fn of hooks) fn(camera);
   }
 
   const view = {
@@ -255,18 +274,34 @@ export async function createSimView({ status = () => {}, onUserMove = () => {}, 
     setBaseRaise(mm) { arm.position.z = mm / 1000; },
     setFov(deg) { camera.fov = deg; camera.updateProjectionMatrix(); },
     setRoll(deg) { roll = deg * DEG; },
+    /** Where the camera is (or, during a flyTo, where it is going). */
     getView() {
-      return {
-        position: camera.position.toArray(), target: controls.target.toArray(), fov: camera.fov, roll: roll / DEG,
-      };
+      const target = tween ? tween.target1 : controls.target;
+      const position = tween ? tween.target1.clone().add(tween.off1) : camera.position;
+      return { position: position.toArray(), target: target.toArray(), fov: camera.fov, roll: roll / DEG };
     },
     setView(v) {
+      tween = null;
       camera.position.fromArray(v.position);
       controls.target.fromArray(v.target);
       roll = (v.roll || 0) * DEG;
       view.setFov(v.fov);
       controls.update();
     },
+    /** Moves the camera smoothly to v ({position, target}, and fov / roll if given), in ms. */
+    flyTo(v, ms = 350) {
+      if (v.fov) view.setFov(v.fov);
+      if (v.roll !== undefined) roll = v.roll * DEG;
+      if (!state.running || ms <= 0) { view.setView({ ...view.getView(), ...v }); return; }
+      tween = {
+        t0: performance.now(), ms,
+        target0: controls.target.clone(), target1: new THREE.Vector3().fromArray(v.target),
+        off0: camera.position.clone().sub(controls.target),
+        off1: new THREE.Vector3().fromArray(v.position).sub(new THREE.Vector3().fromArray(v.target)),
+      };
+    },
+    /** fn(camera) after every picture drawn; returns a function that removes it. */
+    onFrame(fn) { hooks.add(fn); return () => hooks.delete(fn); },
     /** Places the 3D camera where the marker sheet says the webcam is. cam: see camera-pose.js. */
     setFromCamera(cam, imageHeight) {
       const v = cameraToView(cam, imageHeight);
@@ -301,7 +336,10 @@ export async function createSimView({ status = () => {}, onUserMove = () => {}, 
       const p = new THREE.Vector3(...X).project(camera);
       return [(p.x + 1) / 2 * state.width, (1 - p.y) / 2 * state.height];
     },
-    renderNow() { controls.update(); camera.rotateZ(roll); renderer.render(scene, camera); },
+    renderNow() {
+      controls.update(); camera.rotateZ(roll); renderer.render(scene, camera);
+      for (const fn of hooks) fn(camera);
+    },
   };
 
   view.setView(DEFAULT_VIEW);

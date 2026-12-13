@@ -280,7 +280,33 @@ dialog footer button { margin: 0; }
 .teach-grip .muted { margin-left: .3rem; font-size: .85em; }
 .pad-view .cam-stage { margin: 0 0 .3rem; }
 .pad-view .cam-stage.lent .cam-video-box, .pad-view .cam-stage.lent .cam-sim-box { max-width: 720px; }
-.pad-view .sim-canvas { pointer-events: none; }   /* dragging here would undo the camera line-up */
+.pad-view .cam-stage.overlay .sim-canvas { pointer-events: none; }   /* dragging would undo the camera line-up */
+
+/* view cube (top left) and zoom (right) over the 3D view: js/view-cube.js */
+.view-nav { position: absolute; inset: 0; pointer-events: none; z-index: 3; }
+.view-nav[hidden] { display: none; }
+.view-nav button {
+  pointer-events: auto; margin: 0; padding: 0; width: auto; border-radius: 6px; line-height: 1;
+  font-size: 13px; color: #2b3138; background: rgba(255, 255, 255, .82); border: 1px solid rgba(40, 50, 60, .35);
+  box-shadow: none; cursor: pointer;
+}
+.view-nav button:hover { background: #fff; border-color: var(--pico-primary); color: var(--pico-primary); }
+.view-nav button:focus-visible { outline: 2px solid var(--pico-primary); outline-offset: 1px; }
+.vc { position: absolute; top: 8px; left: 8px; display: grid; grid-template: 18px 76px 18px / 18px 76px 18px; gap: 2px; place-items: center; }
+.vc .up { grid-area: 1 / 2; } .vc .left { grid-area: 2 / 1; } .vc .right { grid-area: 2 / 3; } .vc .down { grid-area: 3 / 2; }
+.vc-arrow { position: relative; z-index: 1; width: 18px !important; height: 18px; font-size: 9px !important; opacity: .75; }
+.vc-box { grid-area: 2 / 2; position: relative; z-index: 0; width: 42px; height: 42px; }
+.vc-cube { position: relative; width: 42px; height: 42px; transform-style: preserve-3d; }
+.view-nav .vc-face {
+  position: absolute; left: 0; top: 0; width: 42px !important; height: 42px; border-radius: 3px;
+  font-size: 9.5px; letter-spacing: -.02em; font-weight: 600; backface-visibility: hidden; transform-origin: 50% 50%;
+  background: rgba(236, 240, 245, .93); border-color: rgba(40, 50, 60, .45);
+}
+.view-nav .vc-face[data-face="top"] { background: rgba(214, 228, 245, .95); }
+.vz { position: absolute; top: 50%; right: 8px; transform: translateY(-50%); display: flex; flex-direction: column; gap: 4px; }
+.vz button { width: 32px !important; height: 32px; font-size: 20px; }
+.vz [data-home], .vz [data-camera] { font-size: 16px; }
+.vz [hidden] { display: none; }
 .pad-view-note { font-size: .85em; margin-bottom: 1rem; }
 .pad-status { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
 .pad-status button { margin: 0; }

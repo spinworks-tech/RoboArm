@@ -7,6 +7,7 @@
 import { JOINTS } from './arm.js';
 import { SHEET, cameraFromMarkers, focalFromFov } from './camera-pose.js';
 import { loadAruco, printSheet, sheetSvg } from './marker-sheet.js';
+import { createViewNav } from './view-cube.js';
 
 const STORE = 'roboarm-camera';
 const SEARCH_MS = 1500;          // how long "Find the sheet" looks
@@ -31,6 +32,7 @@ export function createCameraPanel({ root, getArm, say }) {
     raise: saved.raise ?? 0,
     deviceId: saved.deviceId || '',
     view: saved.view || null,
+    padView: saved.padView || null,   // the Gamepad tab's own view (view cube, zoom, dragging)
   };
   let view = null;             // sim-view.js, once loaded
   let loading = null;
@@ -42,6 +44,12 @@ export function createCameraPanel({ root, getArm, say }) {
   let saveTimer = 0;
   let lent = null;             // the Gamepad tab's box, while the view is shown there
   let lentCamera = false;      // ...and the camera was started for it
+  let onLentChange = () => {};
+  let padOwn = false;          // the Gamepad tab shows its own view, not the camera picture (until 📷)
+  let padCam = null;           // which view the 3D camera has there: 'overlay' (the line-up) or 'own'
+  let tabView = null;          // this tab's view, put back when the Gamepad tab gives it back
+  let nav = null;              // view-cube.js, on the Gamepad tab only
+  let DEFAULT_VIEW = null;
   const lastDeg = [0, 0, 0, 0];
 
   root.innerHTML = `
@@ -112,7 +120,8 @@ export function createCameraPanel({ root, getArm, say }) {
   function save() {
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
-      if (view) opts.view = view.getView();
+      if (view && !lent) opts.view = view.getView();
+      if (view && lent && padCam === 'own') opts.padView = view.getView();
       localStorage.setItem(STORE, JSON.stringify(opts));
     }, 300);
   }
@@ -139,7 +148,7 @@ export function createCameraPanel({ root, getArm, say }) {
   /** Lined up with the camera on this tab (by the sheet or by hand, then "On top of the picture"). */
   const linedUp = () => Boolean(opts.view) && opts.layout === 'overlay';
   /** The arm on top of the picture: as chosen here; on the Gamepad tab only once lined up. */
-  const overlayOn = () => Boolean(stream) && (lent ? linedUp() : opts.layout === 'overlay');
+  const overlayOn = () => Boolean(stream) && (lent ? linedUp() && !padOwn : opts.layout === 'overlay');
 
   function applyOpts() {
     if (!view) return;
@@ -160,9 +169,51 @@ export function createCameraPanel({ root, getArm, say }) {
       const host = overlay ? videoBox : simBox;
       if (view.canvas.parentElement !== host) host.append(view.canvas);
       note.hidden = true;
+      placePadView(host);
     }
     applyOpts();
     resize();
+    if (lent) onLentChange();
+  }
+
+  /** On the Gamepad tab: the camera line-up over the picture, or the tab's own view with the view cube. */
+  function placePadView(host) {
+    if (!lent) {
+      if (nav) nav.el.hidden = true;
+      return;
+    }
+    const want = overlayOn() ? 'overlay' : 'own';
+    if (want !== padCam) {
+      if (padCam === null) tabView = view.getView();
+      else if (padCam === 'own') opts.padView = view.getView();
+      view.setView(want === 'overlay' ? tabView : opts.padView || DEFAULT_VIEW);
+      padCam = want;
+    }
+    if (!nav) {
+      nav = createViewNav(host, view, {
+        defaultView: DEFAULT_VIEW,
+        onUse() {
+          if (padCam !== 'overlay') return;
+          opts.padView = { ...tabView, roll: 0 };     // the own view starts where the line-up was
+          padOwn = true;
+          placeCanvas();
+        },
+        onCamera() { padOwn = false; placeCanvas(); },
+      });
+      // a move from the cube or zoom buttons is saved once it is done
+      nav.el.addEventListener('click', () => setTimeout(save, 400));
+    }
+    if (nav.el.parentElement !== host) host.append(nav.el);
+    nav.el.hidden = false;
+    nav.setCamera(padOwn && linedUp() && Boolean(stream));
+  }
+
+  /** Back to this tab's own view (the Gamepad tab gave the 3D view back). */
+  function leavePadView() {
+    if (padCam === 'own') opts.padView = view.getView();
+    if (padCam && tabView) view.setView(tabView);
+    padCam = null;
+    tabView = null;
   }
 
   function aspect() {
@@ -187,10 +238,12 @@ export function createCameraPanel({ root, getArm, say }) {
       note.hidden = false;
       loading = (async () => {
         AR = await loadAruco().catch((e) => { say(`Could not load the marker finder: ${e.message}`, 'warn'); return null; });
-        const { createSimView } = await import('./sim-view.js');
+        const sim = await import('./sim-view.js');
+        const { createSimView } = sim;
+        DEFAULT_VIEW = sim.DEFAULT_VIEW;
         view = await createSimView({
           status: (t) => { if (t) note.textContent = `${t} (about 8 MB the first time)`; },
-          onUserMove: () => { showValues(); save(); },
+          onUserMove: () => { if (!lent) showValues(); save(); },
           sheetSvg: AR ? sheetSvg(AR) : null,
         });
         if (opts.view) view.setView(opts.view);
@@ -397,8 +450,10 @@ export function createCameraPanel({ root, getArm, say }) {
   // ---- lending the view to the Gamepad tab ---------------------------------------------------------
   /** Show the 3D arm in host (the Gamepad tab): over the camera picture if this tab was lined up (the
    *  camera starts if the browser already allows it), or on its own. Dragging it does nothing there. */
-  async function lend(host) {
+  async function lend(host, onChange = () => {}) {
     lent = host;
+    onLentChange = onChange;
+    padOwn = false;                               // a lined-up camera picture comes first
     host.append(stage);
     ensureView();
     if (linedUp() && !stream && await cameraAllowed()) {
@@ -423,7 +478,10 @@ export function createCameraPanel({ root, getArm, say }) {
   /** The view comes back to this tab. A camera started only for the Gamepad tab stops. */
   function giveBack() {
     if (!lent) return;
+    if (view) leavePadView();
+    save();
     lent = null;
+    onLentChange = () => {};
     $('.cam-angles', root).before(stage);
     const started = lentCamera;
     lentCamera = false;
@@ -431,6 +489,7 @@ export function createCameraPanel({ root, getArm, say }) {
     setTimeout(() => { if (started && !visible && !lent) stopCamera(); }, 0);
     if (stream) video.play().catch(() => {});
     placeCanvas();
+    showValues();
     if (!visible) view?.stop();
   }
 
@@ -441,6 +500,8 @@ export function createCameraPanel({ root, getArm, say }) {
     /** For the Gamepad tab: is the arm drawn over the camera picture? */
     get overlayOn() { return overlayOn(); },
     get linedUp() { return linedUp(); },
+    /** For the Gamepad tab: it shows its own view although the camera picture could be shown (📷). */
+    get padOwn() { return padOwn && linedUp() && Boolean(stream); },
     show(on) {
       visible = on;
       if (on) {
