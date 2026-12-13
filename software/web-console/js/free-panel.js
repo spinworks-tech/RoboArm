@@ -1,12 +1,14 @@
 // The Free move tab (issue #15): the motors carry the arm's weight, so it can be moved by hand
 // and stays where it is left. The logic is in arm.js (startFreeMove, freeMoveCurrents); this file
 // only draws the tab. Strength and the "push the other way" choices are remembered in the browser.
-import { FREE_JOINTS, JOINTS, KT_NM_PER_A, gravityTorques } from './arm.js';
+import { FREE_DEFAULT_STRENGTH, FREE_JOINTS, JOINTS, KT_NM_PER_A, gravityTorques } from './arm.js';
 
 // v2: the servos' reversed current direction is now built in (CURRENT_SIGN), so ticks saved
-// before that (v1) would reverse it a second time: they are not read
-const STORE = 'roboarm-free-move-v2';
-const DEFAULTS = { strength: 0.25, flip: {} };
+// before that (v1) would reverse it a second time: they are not read.
+// v3: the joints' directions (joint.sign, 2026-12-13) are built in too, and the strength starts at
+// FREE_DEFAULT_STRENGTH: v2 ticks and strengths are not read either.
+const STORE = 'roboarm-free-move-v3';
+const DEFAULTS = { strength: FREE_DEFAULT_STRENGTH, flip: {} };
 const STEP = 0.05;
 const MAX_STRENGTH = 2.5;
 
@@ -69,11 +71,11 @@ export function createFreePanel({ root, getArm, run, say, ask }) {
     <details class="free-help">
       <summary>First time? Check each motor's direction</summary>
       <ol>
-        <li>Hold the arm out in front with one hand, with the weight setting at 25 %.</li>
+        <li>Lower the weight setting to 25 %, and hold the arm out in front with one hand.</li>
         <li>Switch Free move on. The arm should feel <strong>lighter</strong>.</li>
         <li>If the shoulder or the elbow feels <strong>heavier</strong> instead, switch Free move off, tick
           <em>Push the other way</em> for that joint, and try again.</li>
-        <li>Then raise the weight setting step by step until the arm stays where you leave it.</li>
+        <li>Then raise the weight setting step by step until the arm stays where you leave it (about 155 % on the first arm).</li>
       </ol>
     </details>`;
 

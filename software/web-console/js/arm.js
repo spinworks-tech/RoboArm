@@ -54,6 +54,10 @@ export const DOCK_POSE = { J1: 90, J2: -50, J3: 130 };
 export const GRIPPER_CLOSED_DEG = 71.4;
 export const GRIPPER_TRAVEL_DEG = 151.2;   // closed to fully open in the model (J4 range -79.8 .. +71.4°)
 export const GRIPPER_OPEN_MARGIN_DEG = 2;  // the open limit stops this short of the end, so the motor never stalls on it
+// Where the free-move strength starts: on the first arm about 155 % of the model's weight carries it best
+// (user, 2026-12-13, after the direction fixes); the motors give less force per mA than KT_NM_PER_A says.
+export const FREE_DEFAULT_STRENGTH = 1.55;
+
 export const FREE_MOVE = {
   capMa: 600,          // most current free move sends
   wallDeg: 10,         // soft wall: starts this far inside each end of the safe range...

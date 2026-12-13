@@ -74,6 +74,9 @@ DOCK_POSE = {"J1": 90.0, "J2": -50.0, "J3": 130.0}
 GRIPPER_CLOSED_DEG = 71.4
 GRIPPER_TRAVEL_DEG = 151.2   # closed to fully open in the model (J4 range -79.8 .. +71.4 deg)
 GRIPPER_OPEN_MARGIN_DEG = 2.0  # the open limit stops this short of the end, so the motor never stalls on it
+# Where the free-move strength starts: on the first arm about 155 % of the model's weight carries it best
+# (user, 2026-12-13, after the direction fixes); the motors give less force per mA than KT_NM_PER_A says.
+FREE_DEFAULT_STRENGTH = 1.55
 FREE_CAP_MA = 600.0          # most current free move sends
 WALL_DEG = 10.0              # soft wall: starts this far inside each end of the safe range...
 WALL_MA_PER_DEG = 50.0       # ...pushes back this much per degree past its start...

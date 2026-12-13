@@ -44,7 +44,7 @@ The motors carry the arm's weight, so you can move it by hand and it stays where
 
 1. Hold the arm with one hand and switch **Free move** on (or press <kbd>F</kbd>). The page asks first.
 2. The shoulder and elbow switch to force mode. About 20 times a second they get the current that carries their weight in the pose just read. The base relaxes, so it turns by hand. The gripper stays as it was.
-3. **How much of the arm's weight the motors carry** starts at 25 % and goes up to 250 %. Raise it (<kbd>↑</kbd>) until the arm stays where you leave it. Too low and it sinks; too high and it drifts up. On the first arm it needed about 145 %, and more with the arm straight out: the motors give less force per mA than the estimate, which is still to be measured.
+3. **How much of the arm's weight the motors carry** starts at 155 % and goes up to 250 %. Adjust it (<kbd>↑</kbd> <kbd>↓</kbd>) until the arm stays where you leave it. Too low and it sinks; too high and it drifts up. On the first arm about 155 % works best, once the joints' directions were fixed: the motors give less force per mA than the estimate, which is still to be measured.
 4. Switch it off: the shoulder and elbow hold where they are.
 
 The HD1910M's reversed current direction is built in (see [Force mode: the current's direction](../console/README.md#force-mode-the-currents-direction)), so the arm should feel *lighter* as soon as Free move is on. If a joint feels heavier, tick **Push the other way** for it. The setting and the ticks are kept in the browser. Ticks saved before the direction was built in are not used, since they would reverse it a second time.
