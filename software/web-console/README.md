@@ -11,6 +11,7 @@ The [terminal console](../console) as a web page. Set up, centre, move and monit
 | **5 · Settings** | Stiffness and damping (P, D, I), angle limits, current and power limits, temperature and voltage limits. The **arm profile**: each joint's direction and the dock's angles, saved to and loaded from a file with every servo's calibration |
 | **6 · Camera** | A webcam picture next to (or under) the MuJoCo model of the arm, which copies the real arm's angles: see at a glance whether the real arm is where the model thinks it is |
 | **7 · Free move** | The motors carry the arm's weight: push it by hand to any position, and it stays there when you let go |
+| **8 · Teach** | Teach the arm a sequence of poses (waypoints) and play it back, once or in a loop; save it to a file |
 
 **The Space key stops every motor at any time.** The red button at the top does the same.
 
@@ -55,6 +56,21 @@ The HD1910M's reversed current direction is built in (see [Force mode: the curre
 - Free move ends, and the joints hold where they are, when you switch to another browser tab (the browser then slows the readings to about one a second), when a joint loses contact or switches its motor off, or when you change the shoulder or elbow on tab 3.
 - The gravity formula is `gravityTorques()` in `js/arm.js`. Its numbers (`js/gravity-model.js`) are generated from the MuJoCo model by [`gravity_table.py`](../simulation/mujoco/gravity_table.py), and the tests check it against MuJoCo. It was tried first on a simulated arm with a pretend hand: [`free_move.py`](../simulation/mujoco/README.md#free-move-gravity-compensation-with-a-pretend-hand).
 
+### The Teach tab
+
+Teach the arm a sequence of poses (**waypoints**) and play it back (issue #25).
+
+1. Put the arm in its first pose: by hand with the motors off, with **Free move** on (tab 7), or with tab 3. Press **Add this pose** (or <kbd>A</kbd>). Each waypoint holds all four joints' angles.
+2. Repeat for every step. Each row can be moved up or down, replaced with the pose the arm is in now, removed, or visited with **Go here** (slowly, the gripper included). **Wait** is how long the arm stays at that waypoint. **Gripper here** can open or close the gripper fully once the arm has arrived. If any waypoint opens or closes it, the gripper moves *only* there, and the gripper angles in the list are not used.
+3. Set the speed (the fastest joint's top speed, 5–60°/s) and press **Play once** (<kbd>P</kbd>) or **Play in a loop** (<kbd>L</kbd>). The page asks first, switches every motor on holding where it is, says so, and goes **slowly** (10°/s) to waypoint 1. Then it moves from waypoint to waypoint: all joints start and arrive together, with smooth starts and stops. **Stop** (<kbd>S</kbd>) ends it with every joint holding. **Restart** starts again from waypoint 1.
+
+**Save sequence to file** writes `roboarm_sequence_<date>.json`; **Load sequence from file** reads one back. The terminal console reads and writes the same files. The page also keeps the sequence in the browser.
+
+- Waypoints are angles in the simulator's direction (what the page shows), so a sequence works on any calibrated arm.
+- Each joint keeps to its allowed range: tab 3's limits, and the gripper's ends from *Save closed* / *Save open*. A pose outside it can't be added. A waypoint that is outside it now (limits changed, or another arm's file) shows in red, and the sequence won't play.
+- The replay ends, with the joints still on holding where they are, when you switch to another browser tab, when a joint loses contact or switches its motor off, or when a joint changes mode on tab 3. If a joint doesn't reach a waypoint (2° away, 1.5 s after it should have), the replay stops: something may be in the way, or the joint's strength limit on tab 3 is too low. Free move ends before a replay starts, and starting Free move ends a replay.
+- How it moves: every joint follows the same smooth curve (zero speed and acceleration at both ends), and the page sends each joint its next point on it at every reading, about 20 a second. A servo's own speed setting comes in steps of about 4.4°/s, too coarse to make every joint arrive together. The logic is `startPlay()` and `TeachSequence` in `js/arm.js`.
+
 ### Shortcuts
 
 Press <kbd>?</kbd> on the page for this list.
@@ -62,7 +78,7 @@ Press <kbd>?</kbd> on the page for this list.
 | Keys | What they do |
 |---|---|
 | <kbd>Space</kbd> | Stop every motor |
-| <kbd>Shift</kbd>+<kbd>1</kbd>…<kbd>7</kbd> | Go to tab 1…7 |
+| <kbd>Shift</kbd>+<kbd>1</kbd>…<kbd>8</kbd> | Go to tab 1…8 |
 | <kbd>1</kbd>…<kbd>4</kbd>, <kbd>↑</kbd> <kbd>↓</kbd> | Move tab: select Base, Shoulder, Elbow, Gripper |
 | <kbd>←</kbd> <kbd>→</kbd> | Move the selected joint a little; with <kbd>Shift</kbd> (or <kbd>PgDn</kbd> <kbd>PgUp</kbd>) a lot |
 | <kbd>A</kbd> <kbd>S</kbd> <kbd>F</kbd> | Angle, Speed or Force |
@@ -70,6 +86,7 @@ Press <kbd>?</kbd> on the page for this list.
 | <kbd>0</kbd> | Stop the selected joint where it is |
 | <kbd>C</kbd> | Move the selected joint to 0°; <kbd>Shift</kbd>+<kbd>C</kbd>: stand the arm straight up (asks first) |
 | <kbd>F</kbd>, <kbd>↑</kbd> <kbd>↓</kbd> | Free move tab: on / off, carry more / less of the weight |
+| <kbd>A</kbd>, <kbd>P</kbd>, <kbd>L</kbd>, <kbd>S</kbd> | Teach tab: add this pose, play once, play in a loop, stop (the joints hold) |
 
 With the mouse: click a row to select it, turn the **wheel over a slider** to nudge it (<kbd>Shift</kbd> for big steps), and **double-click a slider** to go back to 0.
 
@@ -122,7 +139,7 @@ The same rules as the terminal console:
 
 Specific to the browser:
 
-- **STOP jumps the queue.** Only one message can be on the cable at a time, so the page queues them. STOP goes to the front of the queue. A task that was already running, such as *Move ALL joints to centre*, does not switch any motor back on afterwards.
+- **STOP jumps the queue.** Only one message can be on the cable at a time, so the page queues them. STOP goes to the front of the queue. A task that was already running, such as *Move ALL joints to centre* or the start of a replay, does not switch any motor back on afterwards. STOP also ends a replay or Free move with every motor off, so the arm drops.
 - **Disconnect** asks whether to relax the motors or keep them holding, like quitting the terminal console. Relaxing also restores each servo's original mode.
 - **Closing the tab:** if a motor is on, Chrome asks first. When the page closes it sends *every motor off*. The browser does not wait for anything when a tab closes, so this is a best effort: press STOP or Disconnect before closing.
 - **Unplugging the board** is noticed straight away. The motors may still be holding: switch off the 6 V supply if needed.
@@ -139,6 +156,7 @@ Plain JavaScript modules. There is no build step and no npm dependencies. [Pico 
 | `js/app.js` | The page: connecting, tabs, dialogs, keys | `roboarm_console.py` |
 | `js/move-panel.js` | The Move tab: one row per joint, sliders, the Move tab's keys and mouse wheel | `roboarm_console.py` (Move tab) |
 | `js/free-panel.js` | The Free move tab. The logic (`startFreeMove`, `freeMoveCurrents`, `gravityTorques`) is in `arm.js` | `arm.py` has the logic; the terminal console has no Free move screen yet |
+| `js/teach-panel.js` | The Teach tab. The logic (`TeachSequence`, `startPlay`, `poseNow`) is in `arm.js` | `roboarm_console.py` (Teach tab) |
 | `js/gravity-model.js` | Masses and centres of mass for the gravity formula, generated from the MuJoCo model | `gravity_model.py` |
 
 Why Web Serial and not WebUSB: the USB boards (CH343 chip on the URT-2) show up as serial ports, and the computer's own driver holds them, so WebUSB cannot open them.
@@ -169,4 +187,5 @@ npm test          # or: node --test tests/*.test.mjs
 
 - The whole page with the URT-2 and the 6 V supply, in Chrome on Linux and on Windows (issue #10).
 - Whether 50 ms is the right time limit for a reply over USB in Chrome. It is in `PacketLink` (`js/feetech.js`).
+- Teach (issue #25): how smoothly the real servos follow targets sent 20 times a second, and whether 2° is a fair "arrived" for the shoulder under load.
 - Free move (issue #15): the real torque per mA (kt) and gearbox friction (`../console/measure_free_move.py`), and the real link masses. The current's direction is known (reversed, built in) for the shoulder and elbow. The base and gripper are assumed the same, since it is the servo's own convention.

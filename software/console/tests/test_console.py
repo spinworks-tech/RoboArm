@@ -25,7 +25,7 @@ async def wait_for(pilot, cond, secs=3.0):
 
 @pytest.fixture
 def app():
-    return RoboArmConsole(Arm(Bus(SimTransport())))
+    return RoboArmConsole(Arm(Bus(SimTransport())), sequence_path=None)   # never the real ~/.config file
 
 
 def test_move_tab_hold_and_go(app):
@@ -77,7 +77,7 @@ def test_center_tab_save_center(app):
 
 
 def test_ids_tab_scan_and_change():
-    app = RoboArmConsole(Arm(Bus(SimTransport([SimServo(1)]))))
+    app = RoboArmConsole(Arm(Bus(SimTransport([SimServo(1)]))), sequence_path=None)
 
     async def run():
         async with app.run_test(size=(140, 50)) as pilot:
@@ -148,3 +148,48 @@ def test_limit_buttons_on_the_move_tab(app):
             await pilot.click("#yes")
             assert await wait_for(pilot, lambda: st.range is None)
     asyncio.run(run())
+
+
+def test_teach_tab_add_play_and_keep(tmp_path):
+    """Teach two poses by hand (motors off), play them, and find the sequence kept on the next start."""
+    keep = str(tmp_path / "sequence.json")
+    t = SimTransport()
+    app = RoboArmConsole(Arm(Bus(t)), sequence_path=keep)
+
+    def by_hand(deg):          # every servo counts the other way to the model (Joint.sign)
+        for s, d in zip(t.servos, deg):
+            s.raw = (2048 - d * 4096 / 360) % 4096
+
+    async def run():
+        async with app.run_test(size=(160, 60)) as pilot:
+            arm = app.arm
+            assert await wait_for(pilot, lambda: all(s.online for s in arm.states))
+            app.query_one(TabbedContent).active = "tab-teach"
+            by_hand([0, -10, 20, 0])
+            await pilot.pause(0.2)
+            app.query_one("#teach-add", Button).press()
+            assert await wait_for(pilot, lambda: len(app.seq) == 1)     # press() only queues the click
+            by_hand([30, -30, 45, -20])
+            await pilot.pause(0.2)
+            app.query_one("#teach-add", Button).press()
+            assert await wait_for(pilot, lambda: len(app.seq) == 2)
+            assert app.query_one("#teach-table", DataTable).row_count == 2
+            assert abs(app.seq.waypoints[1]["deg"]["J1"] - 30) < 0.2
+            app.query_one("#teach-wait-up", Button).press()          # waypoint 2 is selected
+            assert await wait_for(pilot, lambda: app.seq.waypoints[1]["pause_s"] == 0.5)
+            for _ in range(6):
+                app.query_one("#teach-faster", Button).press()
+            assert await wait_for(pilot, lambda: app.seq.speed_dps == 60)
+            app.query_one("#teach-play", Button).press()
+            assert await wait_for(pilot, lambda: isinstance(app.screen, Confirm))
+            await pilot.click("#yes")
+            assert await wait_for(pilot, lambda: arm.play_on)
+            assert await wait_for(pilot, lambda: "waypoint" in str(app.query_one("#teach-status", Static).render()))
+            assert await wait_for(pilot, lambda: not arm.play_on, 15)
+            assert all(s.torque for s in arm.states)
+            assert abs(arm.state("J1").angle - 30) < 1.5 and abs(arm.state("J3").angle - 45) < 1.5
+            await pilot.press("space")
+            assert await wait_for(pilot, lambda: not any(s.torque for s in arm.states))
+    asyncio.run(run())
+    again = RoboArmConsole(Arm(Bus(SimTransport())), sequence_path=keep)
+    assert len(again.seq) == 2 and again.seq.speed_dps == 60

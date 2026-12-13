@@ -74,6 +74,7 @@
         <button role="tab" title="Shift+5" data-tab="settings">5 · Settings</button>
         <button role="tab" title="Shift+6" data-tab="camera">6 · Camera</button>
         <button role="tab" title="Shift+7" data-tab="free">7 · Free move</button>
+        <button role="tab" title="Shift+8" data-tab="teach">8 · Teach</button>
       </nav>
 
       <!-- 1 · Servo IDs -->
@@ -207,6 +208,9 @@
 
       <!-- 7 · Free move: filled in by js/free-panel.js -->
       <section id="tab-free" role="tabpanel" hidden></section>
+
+      <!-- 8 · Teach: filled in by js/teach-panel.js -->
+      <section id="tab-teach" role="tabpanel" hidden></section>
     </section>
 
     <article class="messages">
@@ -235,7 +239,7 @@
         <tbody>
           <tr><th colspan="2">Everywhere</th></tr>
           <tr><td><kbd>Space</kbd></td><td><strong>Stop every motor</strong></td></tr>
-          <tr><td><kbd>Shift</kbd> + <kbd>1</kbd>…<kbd>7</kbd></td><td>Go to tab 1…7</td></tr>
+          <tr><td><kbd>Shift</kbd> + <kbd>1</kbd>…<kbd>8</kbd></td><td>Go to tab 1…8</td></tr>
           <tr><td><kbd>?</kbd></td><td>This list</td></tr>
           <tr><th colspan="2">Move tab (on the selected joint)</th></tr>
           <tr><td><kbd>1</kbd>…<kbd>4</kbd> or <kbd>↑</kbd> <kbd>↓</kbd></td><td>Select Base, Shoulder, Elbow, Gripper</td></tr>
@@ -248,6 +252,10 @@
           <tr><th colspan="2">Free move tab</th></tr>
           <tr><td><kbd>F</kbd></td><td>Free move on / off</td></tr>
           <tr><td><kbd>↑</kbd> <kbd>↓</kbd></td><td>Motors carry more / less of the weight</td></tr>
+          <tr><th colspan="2">Teach tab</th></tr>
+          <tr><td><kbd>A</kbd></td><td>Add the pose the arm is in</td></tr>
+          <tr><td><kbd>P</kbd> / <kbd>L</kbd></td><td>Play once / Play in a loop</td></tr>
+          <tr><td><kbd>S</kbd></td><td>Stop playing (the joints hold)</td></tr>
           <tr><th colspan="2">Mouse</th></tr>
           <tr><td>Click a joint</td><td>Select it</td></tr>
           <tr><td>Wheel over a slider</td><td>Move a little (with <kbd>Shift</kbd>: a lot)</td></tr>

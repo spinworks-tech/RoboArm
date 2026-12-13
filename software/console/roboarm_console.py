@@ -19,6 +19,7 @@ from textual import work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.css.query import NoMatches
 from textual.screen import ModalScreen
 from textual.widgets import (
     Button, Checkbox, DataTable, Footer, Header, Input, Label, RadioButton, RadioSet, RichLog, Select,
@@ -27,8 +28,9 @@ from textual.widgets import (
 from textual.worker import get_current_worker
 
 from arm import (
-    BRACKET_JOINTS, GRIPPER_CLOSED_DEG, JOINTS, MAX_SPEED_DPS, MODE_LABELS, PROFILE_PATH, SETTINGS, Arm, JointState,
-    check_profile, default_profile, deg_from_pos, profile_changes, read_profile_file, write_profile_file,
+    BRACKET_JOINTS, GRIPPER_CLOSED_DEG, JOINTS, MAX_SPEED_DPS, MODE_LABELS, PROFILE_PATH, SEQUENCE_PATH, SETTINGS,
+    TEACH_MAX_DPS, TEACH_MIN_DPS, Arm, JointState, TeachSequence, check_profile, default_profile, deg_from_pos,
+    profile_changes, read_profile_file, read_sequence_file, waypoint_problems, write_profile_file,
 )
 from hd1910 import (
     ADDR_MODE, ADDR_OFFSET, ADDR_TORQUE, MODE_CURRENT, MODE_POSITION, MODE_SPEED, Bus, SerialTransport,
@@ -36,6 +38,7 @@ from hd1910 import (
 )
 
 POLL_S = 0.05
+GRIP_WORDS = {None: "leave it", "open": "Open it", "close": "Close it"}
 JOINT_BY_ID = {j.id: j for j in JOINTS}
 MODE_ORDER = [MODE_POSITION, MODE_SPEED, MODE_CURRENT]
 # per mode: (unit, small step, big step)
@@ -126,7 +129,10 @@ class RoboArmConsole(App):
     #movespeed-label, #strength-label { width: auto; }
     .row Select { width: 36; }
     .row Input.dock { width: 10; }
-    #prof-path { width: 40; }
+    #prof-path, #teach-path { width: 40; }
+    #teach-now { width: 1fr; height: 3; content-align: left middle; }
+    #teach-table { height: auto; max-height: 14; margin: 0 0 1 0; }
+    #teach-status { height: 3; border: round $accent; padding: 0 1; margin: 0 0 1 0; }
     #id-custom { width: 18; }
     .row > Label { height: 3; content-align: left middle; }
     #topbar { height: 3; padding: 0 1; }
@@ -167,7 +173,7 @@ class RoboArmConsole(App):
         Binding("q", "quit", "Quit"),
     ]
 
-    def __init__(self, arm: Arm, profile_note: str = ""):
+    def __init__(self, arm: Arm, profile_note: str = "", sequence_path: str | None = SEQUENCE_PATH):
         super().__init__()
         self.arm = arm
         self.profile_note = profile_note         # where the profile in use came from, said at start
@@ -177,6 +183,13 @@ class RoboArmConsole(App):
         self.total_hist: deque[float] = deque([0.0] * 120, maxlen=120)
         self.scan_ids: list[int] = []
         self.quitting = False
+        # the Teach tab's sequence, kept on this computer (sequence_path; None: not kept)
+        self.sequence_path = sequence_path
+        self.seq = TeachSequence()
+        if sequence_path and os.path.exists(sequence_path):
+            self.seq = read_sequence_file(sequence_path)[0] or TeachSequence()
+        self.last_loop: bool | None = None      # how the last Play was started, for Restart
+        self.teach_marks: list[str] = []
 
     # ---- layout ----
     def compose(self) -> ComposeResult:
@@ -195,6 +208,8 @@ class RoboArmConsole(App):
                 yield from self.compose_readings()
             with TabPane("5 · Settings", id="tab-settings"):
                 yield from self.compose_settings()
+            with TabPane("6 · Teach", id="tab-teach"):
+                yield from self.compose_teach()
         yield RichLog(id="messages", markup=True, wrap=True)
         yield Footer()
 
@@ -362,6 +377,46 @@ class RoboArmConsole(App):
                 yield Button("Save to file", variant="primary", id="prof-save")
                 yield Button("Load from file", variant="warning", id="prof-load")
 
+    def compose_teach(self) -> ComposeResult:
+        with VerticalScroll():
+            yield Static(
+                "Teach the arm a sequence of poses ([b]waypoints[/b]), then play it back. Move the arm by hand "
+                "with the motors off, or with tab 3, and press [b]Add this pose[/b] at each step. Playing moves "
+                "every joint together, smoothly, from one waypoint to the next. Before playing, the arm goes "
+                "[b]slowly[/b] to waypoint 1. [b]Stop[/b] keeps every joint holding; [b]STOP[/b] (Space) switches "
+                "every motor off, so the arm drops. A waypoint outside a joint's allowed range is marked [red]![/] "
+                "and the sequence won't play.", classes="intro")
+            with Horizontal(classes="row"):
+                yield Static("", id="teach-now")
+                yield Button("Add this pose", variant="primary", id="teach-add")
+            yield DataTable(id="teach-table", cursor_type="row", zebra_stripes=True)
+            yield Static("", id="teach-grip-note", classes="intro")
+            with Horizontal(classes="row"):
+                yield Label("Selected waypoint:")
+                yield Button("↑ Up", id="teach-up", compact=True)
+                yield Button("↓ Down", id="teach-down", compact=True)
+                yield Button("Replace with the pose now", id="teach-replace", compact=True)
+                yield Button("Go here (slowly)", id="teach-goto", compact=True)
+                yield Button("Gripper here: change", id="teach-grip", compact=True)
+                yield Button("Wait −0.5 s", id="teach-wait-down", compact=True)
+                yield Button("Wait +0.5 s", id="teach-wait-up", compact=True)
+                yield Button("Remove", id="teach-remove", compact=True)
+            with Horizontal(classes="row"):
+                yield Button("▶ Play once", variant="success", id="teach-play")
+                yield Button("⟳ Play in a loop", id="teach-loop")
+                yield Button("■ Stop (joints hold)", id="teach-stop")
+                yield Button("↺ Restart", id="teach-restart")
+                yield Static("", id="teach-speed")
+                yield Button("slower", id="teach-slower", compact=True)
+                yield Button("faster", id="teach-faster", compact=True)
+            yield Static("Not playing.", id="teach-status")
+            with Horizontal(classes="row"):
+                yield Label("File", classes="name")
+                yield Input(value="~/roboarm_sequence.json", id="teach-path")
+                yield Button("Save sequence to file", variant="primary", id="teach-save")
+                yield Button("Load from file", id="teach-load")
+                yield Button("Remove all", id="teach-clear")
+
     # ---- start / stop ----
     def on_mount(self) -> None:
         self.sub_title = self.arm.bus.name
@@ -370,6 +425,13 @@ class RoboArmConsole(App):
         r = self.query_one("#readings", DataTable)
         r.add_columns("Joint", "ID", "Motor", "Mode", "Angle", "Speed", "Current", "Effort",
                       "Supply", "Temp", "Health")
+        tt = self.query_one("#teach-table", DataTable)
+        tt.add_column("#", key="n")
+        for j in JOINTS:
+            tt.add_column(j.name, key=j.key)
+        tt.add_column("Gripper here", key="grip")
+        tt.add_column("Wait", key="wait")
+        self.render_teach()
         self.say("Welcome! Press [b]Space[/b] at any time to switch every motor off.")
         if self.profile_note:
             self.say(escape(self.profile_note))
@@ -532,6 +594,13 @@ class RoboArmConsole(App):
 
     # ---- periodic refresh (UI thread) ----
     def refresh_view(self, events: list[str]) -> None:
+        try:
+            self._refresh_view(events)
+        except NoMatches:       # a reading that arrives while the console closes: its widgets are gone
+            if not self.quitting and self.is_running and self.screen.query("#summary"):
+                raise
+
+    def _refresh_view(self, events: list[str]) -> None:
         for e in events:
             self.say(e if e.startswith("[") else escape(e))
         states = self.arm.states
@@ -555,6 +624,8 @@ class RoboArmConsole(App):
                 self.query_one(f"#cangle-{s.joint.key}", Static).update(txt)
         elif tab == "tab-readings":
             self.refresh_readings(on, total)
+        elif tab == "tab-teach":
+            self.refresh_teach()
 
     def refresh_move(self) -> None:
         st = self.st
@@ -691,6 +762,8 @@ class RoboArmConsole(App):
         st = self.st
         if bid == "stop":
             self.action_stop_all()
+        elif bid.startswith("teach-"):
+            self.on_teach_button(bid)
         # move tab
         elif bid == "hold":
             self.run_bus(self.arm.hold, st, True)
@@ -974,6 +1047,183 @@ class RoboArmConsole(App):
         self.ask(f"Save to {s.label} (ID {s.id})?", lines,
                  lambda: self.run_bus(self.arm.write_settings, s.id, changes, then=lambda _: self.read_settings()),
                  "Save")
+
+
+    # ---- teach ----
+    def teach_row(self) -> int | None:
+        if not len(self.seq):
+            return None
+        return min(self.query_one("#teach-table", DataTable).cursor_row, len(self.seq) - 1)
+
+    def render_teach(self, select: int | None = None) -> None:
+        """Rebuild the list of waypoints (after a change), and keep the sequence on this computer."""
+        if self.sequence_path:
+            try:
+                write_profile_file(self.sequence_path, self.seq.to_file())
+            except OSError as e:
+                self.say(f"[yellow]The sequence could not be kept on this computer: {escape(str(e))}[/]")
+        t = self.query_one("#teach-table", DataTable)
+        row = t.cursor_row if select is None else select
+        t.clear()
+        grips = self.seq.uses_gripper_actions
+        for i, w in enumerate(self.seq.waypoints):
+            cells = [f"{w['deg'][j.key]:+.1f}°" for j in JOINTS]
+            if grips:
+                cells[3] = f"[dim]{cells[3]}[/]"
+            t.add_row(str(i + 1), *cells, GRIP_WORDS[w["gripper"]], f"{w['pause_s']:g} s", key=str(i))
+        if len(self.seq):
+            t.move_cursor(row=max(0, min(row, len(self.seq) - 1)))
+        self.teach_marks = [""] * len(self.seq)
+        self.query_one("#teach-grip-note", Static).update(
+            "Some waypoints open or close the gripper, so the gripper moves only there: the gripper angles in the "
+            "list (greyed out) are not used." if grips else
+            "" if len(self.seq) else "No waypoints yet. Put the arm in its first pose and press Add this pose.")
+        self.query_one("#teach-speed", Static).update(f"  Speed: up to [b]{self.seq.speed_dps:.0f}°/s[/b]")
+        self.refresh_teach()
+
+    def refresh_teach(self) -> None:
+        arm = self.arm
+        self.query_one("#teach-now", Static).update(
+            "[b]Pose now:[/b] " + "  ·  ".join(
+                f"{s.joint.name} {s.angle:+.1f}°" if s.online and s.fb else f"{s.joint.name} —" for s in arm.states))
+        on = arm.play_on
+        self.query_one("#teach-status", Static).update(("[b green]● " if on else "[dim]● [/][b]") + arm.play_status() + "[/]")
+        bad = {int(p.split()[1].rstrip(":")) - 1 for p in waypoint_problems(self.seq.waypoints, arm.ranges())}
+        t = self.query_one("#teach-table", DataTable)
+        for i in range(len(self.seq)):
+            mark = ("▶ " if i == arm.play_index else "") + str(i + 1) + (" [red]![/]" if i in bad else "")
+            if i < len(self.teach_marks) and self.teach_marks[i] != mark:
+                t.update_cell(str(i), "n", mark)
+                self.teach_marks[i] = mark
+
+    def teach_add(self, replace: int | None = None) -> None:
+        pose, why = self.arm.pose_now()
+        if pose is None:
+            self.say(f"[yellow]{escape(why if replace is None else why.replace('Not added', 'Not replaced'))}[/]")
+            return
+        if replace is not None:
+            self.seq.replace(replace, pose)
+            self.say(f"Waypoint {replace + 1} is now the pose the arm is in.")
+            self.render_teach()
+            return
+        try:
+            i = self.seq.add(pose)
+        except ValueError as e:
+            self.say(f"[yellow]{escape(str(e))}[/]")
+            return
+        self.say("[green]Waypoint {} added:[/] {}.".format(
+            i + 1, ", ".join(f"{j.name.lower()} {pose[j.key]:+.1f}°" for j in JOINTS)))
+        self.render_teach(select=i)
+
+    def teach_play(self, loop: bool, ask: bool = True) -> None:
+        if not len(self.seq):
+            self.say("[yellow]Add at least one waypoint first.[/]")
+            return
+        probs = waypoint_problems(self.seq.waypoints, self.arm.ranges())
+        if probs:
+            self.say(f"[red]Not started. {escape(probs[0])}[/]")
+            return
+        n = len(self.seq)
+
+        def go():
+            self.last_loop = loop
+            self.run_bus(self.arm.start_play, self.seq.waypoints, self.seq.speed_dps, loop)
+        if not ask or self.arm.play_on:
+            go()
+            return
+        self.ask("Play the sequence in a loop?" if loop else "Play the sequence?",
+                 f"All four motors switch on and hold where they are.\nThe arm goes slowly to waypoint 1, then plays "
+                 f"{n} waypoint{'s' if n > 1 else ''} at up to {self.seq.speed_dps:.0f}°/s"
+                 f"{', round and round until you press Stop' if loop else ''}.\n"
+                 "Keep the space around the arm clear. STOP (Space) switches every motor off: the arm drops.",
+                 go, "Play in a loop" if loop else "Play")
+
+    def on_teach_button(self, bid: str) -> None:
+        i = self.teach_row()
+        needs_row = bid in ("teach-up", "teach-down", "teach-replace", "teach-goto", "teach-grip", "teach-wait-down",
+                            "teach-wait-up", "teach-remove")
+        if needs_row and i is None:
+            self.say("Add a waypoint first.")
+            return
+        if bid == "teach-add":
+            self.teach_add()
+        elif bid == "teach-replace":
+            self.teach_add(replace=i)
+        elif bid in ("teach-up", "teach-down"):
+            self.render_teach(select=self.seq.move(i, -1 if bid == "teach-up" else 1))
+        elif bid == "teach-remove":
+            self.seq.remove(i)
+            self.say(f"Waypoint {i + 1} removed.")
+            self.render_teach()
+        elif bid == "teach-grip":
+            order = list(GRIP_WORDS)
+            self.seq.set_gripper(i, order[(order.index(self.seq.waypoints[i]["gripper"]) + 1) % len(order)])
+            self.render_teach()
+        elif bid in ("teach-wait-down", "teach-wait-up"):
+            self.seq.set_pause(i, self.seq.waypoints[i]["pause_s"] + (0.5 if bid == "teach-wait-up" else -0.5))
+            self.render_teach()
+        elif bid == "teach-goto":
+            w = self.seq.waypoints[i]
+            probs = waypoint_problems([w], self.arm.ranges())
+            if probs:
+                self.say(f"[red]{escape(probs[0].replace('Waypoint 1', f'Waypoint {i + 1}'))}[/]")
+                return
+            go = lambda: self.run_bus(self.arm.go_to_pose, w["deg"])  # noqa: E731
+            if self.arm.play_on:
+                go()
+            else:
+                self.ask(f"Move the arm to waypoint {i + 1}?", "All four motors switch on and the arm moves slowly "
+                         "to this pose, the gripper too. Then it holds there.", go, "Move it")
+        elif bid in ("teach-play", "teach-loop"):
+            self.teach_play(bid == "teach-loop")
+        elif bid == "teach-stop":
+            self.run_bus(self.arm.stop_play)
+        elif bid == "teach-restart":
+            if self.last_loop is None:
+                self.say("Press Play first.")
+            else:
+                self.teach_play(self.last_loop, ask=False)
+        elif bid in ("teach-slower", "teach-faster"):
+            step = 5 if bid == "teach-faster" else -5
+            self.seq.speed_dps = max(TEACH_MIN_DPS, min(TEACH_MAX_DPS, self.seq.speed_dps + step))
+            self.arm.set_play_speed(self.seq.speed_dps)
+            self.render_teach()
+        elif bid == "teach-save":
+            path = os.path.expanduser(self.query_one("#teach-path", Input).value.strip())
+            if not len(self.seq):
+                self.say("There are no waypoints to save yet.")
+                return
+            try:
+                write_profile_file(path, self.seq.to_file())
+                self.say(f"[green]Saved {len(self.seq)} waypoints to {escape(path)}.[/]")
+            except OSError as e:
+                self.say(f"[red]Could not save {escape(path)}: {escape(str(e))}[/]")
+        elif bid == "teach-load":
+            path = os.path.expanduser(self.query_one("#teach-path", Input).value.strip())
+            nxt, why = read_sequence_file(path)
+            if nxt is None:
+                self.say(f"[red]{escape(why)}[/]")
+                return
+
+            def use():
+                self.seq = nxt
+                self.render_teach(select=0)
+                self.say(f"[green]Loaded {len(nxt)} waypoints from {escape(path)}.[/]")
+                probs = waypoint_problems(nxt.waypoints, self.arm.ranges())
+                if probs:
+                    self.say(f"[yellow]{escape(probs[0])}[/]")
+            if len(self.seq):
+                self.ask("Load this sequence?", f"The {len(self.seq)} waypoints in the list are replaced by the "
+                         f"{len(nxt)} in {escape(os.path.basename(path))}.", use, "Load it")
+            else:
+                use()
+        elif bid == "teach-clear":
+            if len(self.seq):
+                def clear():
+                    self.seq.clear()
+                    self.render_teach()
+                self.ask("Remove all waypoints?", f"The {len(self.seq)} waypoints in the list are removed. Save "
+                         "them to a file first if you want to keep them.", clear, "Remove them")
 
 
 # ---- command line ---------------------------------------------------------------------------

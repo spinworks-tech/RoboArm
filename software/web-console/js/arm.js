@@ -66,6 +66,31 @@ export const FREE_MOVE = {
   wallMaxMa: 300,      // ...and at most this much
 };
 
+// ---- teach and replay (issue #25): a sequence of poses (waypoints), played back -----------------
+// Waypoints are joint angles in the model's direction (what JointState.angle gives), so a sequence works on
+// any calibrated arm. Moves are in joint space: every joint follows the same smooth curve (smoothStep), so
+// they all start and arrive together, without a jolt. The console sends each joint its next point on the
+// curve at every reading (~20 a second); one speed unit of the servo (~4.4°/s) is too coarse to give each
+// joint its own speed instead. Same numbers as arm.py.
+export const TEACH_FORMAT = 'roboarm-sequence';
+export const TEACH_VERSION = 1;
+export const TEACH = {
+  defaultDps: 30,      // fastest joint's top speed on a move
+  minDps: 5,
+  maxDps: 60,
+  approachDps: 10,     // the slow move to waypoint 1 before playing, and Go to this pose
+  gripDps: 45,         // the gripper opening or closing at a waypoint
+  minMoveS: 1,         // shortest move: small moves stay gentle too
+  leadS: 0.1,          // each target is this far ahead on the curve, so the servo keeps up
+  arriveDeg: 2,        // a joint has reached a waypoint this close to it...
+  lateS: 1.5,          // ...at most this long after the move's planned end, or the replay stops
+  gripTimeoutS: 3,     // the gripper's open / close is done after this even if something stops it
+  edgeDeg: 0.5,        // a pose this little past the end of a range is taken as the end
+  maxPauseS: 60,
+  maxWaypoints: 100,
+};
+export const GRIPPER_ACTIONS = [null, 'open', 'close'];
+
 /**
  * Torque gravity puts on each joint [N*m] in a pose (degrees, J1..J4). The torque the motor must
  * give to hold the pose. Only the shoulder and elbow carry weight: their axes are parallel and
@@ -265,6 +290,129 @@ export function profileChanges(old, next) {
   return out;
 }
 
+// ---- teach: the sequence ----------------------------------------------------------------------
+// The sequence the Teach tab keeps (also in this browser) and saves to a file. Same file format as arm.py.
+
+/** The curve every joint follows on a move, u = 0..1 of the move's time -> [share of the way done, its rate].
+ *  Starts and stops with no speed and no acceleration; top rate 1.875 at the middle. */
+export function smoothStep(u) {
+  u = clamp(u, 0, 1);
+  return [u * u * u * (10 - 15 * u + 6 * u * u), 30 * u * u * (1 - u) * (1 - u)];
+}
+
+/** Seconds for a move from pose a to pose b ({ key: deg }) whose fastest joint peaks at dps. */
+export function moveTime(a, b, dps) {
+  let d = 0;
+  for (const k of Object.keys(b)) if (k in a) d = Math.max(d, Math.abs(b[k] - a[k]));
+  return d < 0.05 ? 0 : Math.max(TEACH.minMoveS, (1.875 * d) / dps);
+}
+
+export function newWaypoint(deg) {
+  return { deg: Object.fromEntries(JOINTS.map((j) => [j.key, r1dp(Number(deg[j.key])) + 0])), pause_s: 0, gripper: null };
+}
+
+const copyWaypoint = (w) => ({ ...w, deg: { ...w.deg } });
+
+/** Waypoints outside the joints' ranges ({ key: [lo, hi] }, the arm's st.minDeg..maxDeg), in plain words. */
+export function waypointProblems(waypoints, ranges) {
+  const out = [];
+  waypoints.forEach((w, n) => {
+    for (const j of JOINTS) {
+      const [lo, hi] = ranges[j.key] ?? [j.minDeg, j.maxDeg];
+      const v = w.deg[j.key];
+      if (!(v >= lo - 1e-6 && v <= hi + 1e-6)) {
+        out.push(`Waypoint ${n + 1}: the ${j.name.toLowerCase()} at ${sgn(v)}° is outside its range ${sgn(lo)}..${sgn(hi)}°. Replace or remove it.`);
+      }
+    }
+  });
+  return out;
+}
+
+/** The waypoints of the Teach tab, and the changes made to them there. Each waypoint:
+ *  { deg: { J1..J4: angle }, pause_s: seconds to wait there, gripper: null, 'open' or 'close' }. */
+export class TeachSequence {
+  constructor(waypoints = [], speedDps = TEACH.defaultDps) {
+    this.waypoints = waypoints;
+    this.speedDps = speedDps;
+  }
+
+  get length() { return this.waypoints.length; }
+
+  /** Add a pose after waypoint `at` (index), or at the end. -> its index. */
+  add(deg, at = null) {
+    if (this.waypoints.length >= TEACH.maxWaypoints) throw new Error(`A sequence has at most ${TEACH.maxWaypoints} waypoints.`);
+    const i = at === null ? this.waypoints.length : clamp(at + 1, 0, this.waypoints.length);
+    this.waypoints.splice(i, 0, newWaypoint(deg));
+    return i;
+  }
+
+  remove(i) { this.waypoints.splice(i, 1); }
+
+  /** Move waypoint i up (d = -1) or down (+1). -> its new index. */
+  move(i, d) {
+    const k = i + d, w = this.waypoints;
+    if (!(i >= 0 && i < w.length && k >= 0 && k < w.length)) return i;
+    [w[i], w[k]] = [w[k], w[i]];
+    return k;
+  }
+
+  /** New angles for waypoint i; its pause and gripper action stay. */
+  replace(i, deg) { this.waypoints[i].deg = newWaypoint(deg).deg; }
+
+  setPause(i, s) { this.waypoints[i].pause_s = r1dp(clamp(Number(s) || 0, 0, TEACH.maxPauseS)) + 0; }
+
+  setGripper(i, action) {
+    if (!GRIPPER_ACTIONS.includes(action)) throw new Error(`Gripper action must be open, close or none, not ${JSON.stringify(action)}.`);
+    this.waypoints[i].gripper = action;
+  }
+
+  clear() { this.waypoints = []; }
+
+  /** If any waypoint opens or closes the gripper, the gripper moves only there. */
+  get usesGripperActions() { return this.waypoints.some((w) => w.gripper); }
+
+  toFile() {
+    return { format: TEACH_FORMAT, version: TEACH_VERSION, saved: timestamp(), speed_dps: this.speedDps, waypoints: this.waypoints.map(copyWaypoint) };
+  }
+}
+
+/** A sequence from a file -> [TeachSequence, ''] or [null, what is wrong]. Angles must be inside the model's
+ *  safe ranges; the arm's own, narrower ranges are checked before playing (waypointProblems). */
+export function checkSequence(p) {
+  if (!p || typeof p !== 'object' || p.format !== TEACH_FORMAT) return [null, 'This is not a RoboArm sequence file.'];
+  if (!Number.isInteger(p.version) || p.version > TEACH_VERSION) {
+    return [null, 'This sequence was made by a newer version of the console. Update the console first.'];
+  }
+  const wps = p.waypoints;
+  if (!Array.isArray(wps) || wps.length > TEACH.maxWaypoints) return [null, `The file needs a list of at most ${TEACH.maxWaypoints} waypoints.`];
+  const num = (v) => typeof v === 'number' && Number.isFinite(v);
+  const out = [];
+  for (const [i, w] of wps.entries()) {
+    const n = i + 1;
+    const deg = w && typeof w === 'object' ? w.deg : null;
+    if (!deg || typeof deg !== 'object') return [null, `Waypoint ${n} has no angles.`];
+    for (const j of JOINTS) {
+      const v = deg[j.key];
+      if (!num(v) || v < j.minDeg || v > j.maxDeg) {
+        return [null, `Waypoint ${n}: the ${j.name.toLowerCase()}'s angle ${JSON.stringify(v ?? null)} is outside its safe range ${sgn(j.minDeg, 0)}..${sgn(j.maxDeg, 0)}°.`];
+      }
+    }
+    const pause = w.pause_s ?? 0;
+    if (!num(pause) || pause < 0 || pause > TEACH.maxPauseS) return [null, `Waypoint ${n}: the pause must be 0 to ${TEACH.maxPauseS} s, not ${JSON.stringify(pause)}.`];
+    const grip = w.gripper ?? null;
+    if (!GRIPPER_ACTIONS.includes(grip)) return [null, `Waypoint ${n}: the gripper action must be open, close or none, not ${JSON.stringify(grip)}.`];
+    out.push({ deg: Object.fromEntries(JOINTS.map((j) => [j.key, deg[j.key]])), pause_s: pause, gripper: grip });
+  }
+  const speed = num(p.speed_dps) ? clamp(p.speed_dps, TEACH.minDps, TEACH.maxDps) : TEACH.defaultDps;
+  return [new TeachSequence(out, speed), ''];
+}
+
+function timestamp() {
+  const d = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
 export class Arm {
   constructor(bus, joints = JOINTS) {
     this.bus = bus;
@@ -274,6 +422,7 @@ export class Arm {
     this.stops = 0;              // counts STOP presses: a task started before a STOP must not switch a motor on
     this.rec = null;             // { name, rows } while recording
     this.free = null;            // free move settings and state while it is on
+    this.play = null;            // the replay of a taught sequence while it runs
     this.dockPose = { ...DOCK_POSE };
     this.profile = defaultProfile();
     this.t0 = now();
@@ -338,7 +487,10 @@ export class Arm {
     return [lo + 0, hi + 0];
   }
 
-  _ranges() { return Object.fromEntries(this.states.map((s) => [s.joint.key, [s.minDeg, s.maxDeg]])); }
+  /** Each joint's range as the console drives it: { key: [st.minDeg, st.maxDeg] }. */
+  ranges() { return Object.fromEntries(this.states.map((s) => [s.joint.key, [s.minDeg, s.maxDeg]])); }
+
+  _ranges() { return this.ranges(); }
 
   scan(top = 20) {
     return this.lock.run(async () => {
@@ -382,6 +534,7 @@ export class Arm {
         events.push(...(await this._watchdog(st)));
       }
       if (this.free) events.push(...(await this._freeMoveStep()));
+      if (this.play) events.push(...(await this._playStep()));
       if (this.rec) this._record();
       return events;
     });
@@ -426,6 +579,7 @@ export class Arm {
         st.fb = fb;
       }
       if (this.stops !== stops) return 'Free move not started, because STOP was pressed.';
+      this.play = null;                                  // a replay ends: free move takes the joints over
       const free = { strength: 1, flip: {}, ...options, stops, last: null, wall: {}, sent: {} };
       const cur = freeMoveCurrents(this.states.map((s) => s.angle ?? 0), [0, 0, 0, 0], { ...free, ranges: this._ranges() });
       for (const st of sts) {
@@ -519,7 +673,7 @@ export class Arm {
    */
   async stopAll() {
     this.stops += 1;
-    this.free = null;
+    this.free = this.play = null;
     for (const st of this.states) {
       st.speedDps = st.forceMa = 0;
       st.torque = false;
@@ -776,7 +930,7 @@ export class Arm {
       const sts = BRACKET_JOINTS.map((k) => this.state(k));
       const missing = sts.filter((s) => !s.online).map((s) => s.label);
       if (missing.length) return [false, `Nothing saved: ${missing.join(', ')} not connected.`];
-      this.free = null;
+      this.free = this.play = null;
       for (const s of sts) {
         await this.bus.w1(s.id, ADDR_TORQUE, 0);
         s.torque = false;
@@ -815,6 +969,7 @@ export class Arm {
     return this.lock.run(async () => {
       const st = this.state('J4');
       if (!st.online) return [false, `${st.label} is not connected.`];
+      this.play = null;
       await this.bus.w1(st.id, ADDR_TORQUE, 0);
       st.torque = false;
       const [ok, msg] = await this.bus.exclusive((t) => this._centerHere(st, t, stops, GRIPPER_CLOSED_DEG));
@@ -834,6 +989,7 @@ export class Arm {
     return this.lock.run(async () => {
       const st = this.state('J4');
       if (!st.online) return [false, `${st.label} is not connected.`];
+      this.play = null;
       await this.bus.w1(st.id, ADDR_TORQUE, 0);
       st.torque = false;
       const fb = await this.bus.feedback(st.id);
@@ -914,7 +1070,7 @@ export class Arm {
       for (const st of this.states) {
         const sign = clean.joints[st.joint.key].sign;
         if (sign === st.joint.sign) continue;
-        this.free = null;
+        this.free = this.play = null;
         if (st.online) await this.bus.w1(st.id, ADDR_TORQUE, 0);
         st.torque = false;
         st.speedDps = st.forceMa = 0;
@@ -987,7 +1143,7 @@ export class Arm {
         let off = centres && Number.isInteger(saved.offset) ? saved.offset : null;
         if (off !== null && (await this.bus.r2(st.id, ADDR_OFFSET)) === off) off = null;
         if (!Object.keys(sets).length && off === null) continue;
-        this.free = null;
+        this.free = this.play = null;
         await this.bus.w1(st.id, ADDR_TORQUE, 0);
         st.torque = false;
         let ok = true;
@@ -1011,6 +1167,206 @@ export class Arm {
       if (!done.length) return [true, 'The servos already hold the values in the file: nothing to write.'];
       return [true, `Put back into the servos: ${done.join(', ')}. Their motors are off.`];
     });
+  }
+
+  // ---- teach and replay ----
+  /** The present pose, to add as a waypoint -> [{ J1..J4: deg }, ''] or [null, why not]. Every joint must be
+   *  connected and inside its range (st.minDeg..maxDeg); within TEACH.edgeDeg past an end counts as the end.
+   *  Works with the motors off and with free move on. */
+  poseNow() {
+    const missing = this.states.filter((st) => !st.online || !st.fb).map((st) => st.label);
+    if (missing.length) return [null, `Not added: ${missing.join(', ')} not connected.`];
+    const out = {};
+    for (const st of this.states) {
+      const a = st.angle, lo = st.minDeg, hi = st.maxDeg;
+      if (!(a >= lo - TEACH.edgeDeg && a <= hi + TEACH.edgeDeg)) {
+        return [null, `Not added: the ${st.joint.name.toLowerCase()} is at ${sgn(a)}°, outside its range ${sgn(lo)}..${sgn(hi)}°. Move it inside first.`];
+      }
+      out[st.joint.key] = r1dp(clamp(a, lo, hi)) + 0;
+    }
+    return [out, ''];
+  }
+
+  get playOn() { return this.play !== null; }
+
+  /** The waypoint the replay is going to or at (index), or null. */
+  get playIndex() { return this.play?.kind === 'play' ? this.play.i : null; }
+
+  /** What the replay is doing, in plain words. */
+  playStatus() {
+    const p = this.play;
+    if (!p) return 'Not playing.';
+    if (p.kind === 'goto') return "Going slowly to the waypoint's pose.";
+    const n = p.wps.length, i = p.i + 1;
+    const lap = p.loop ? ` (round ${p.lap})` : '';
+    if (p.phase === 'approach') return `Going slowly to waypoint 1 of ${n}, to start from there.`;
+    if (p.phase === 'move') return `Moving to waypoint ${i} of ${n}${lap}.`;
+    if (p.phase === 'grip') return `${p.grip === 'close' ? 'Closing' : 'Opening'} the gripper at waypoint ${i}${lap}.`;
+    const left = p.wps[p.i].pause_s - (now() - p.t);
+    return `Pausing at waypoint ${i} (${Math.max(0, left).toFixed(1)} s left)${lap}.`;
+  }
+
+  /**
+   * Play a taught sequence: free move ends, every motor switches on holding where it is, the arm goes slowly
+   * to waypoint 1, then from waypoint to waypoint at up to speedDps. Refused if a joint is missing or a
+   * waypoint is outside a joint's range. Pressed again while playing: starts again from waypoint 1.
+   * -> [ok, message]
+   */
+  startPlay(waypoints, { speedDps = TEACH.defaultDps, loop = false } = {}) {
+    return this._startPlay(waypoints.map(copyWaypoint), speedDps, loop, 'play');
+  }
+
+  /** Go to one pose (a waypoint's), slowly, the gripper included; then hold there. -> [ok, message] */
+  goToPose(deg) { return this._startPlay([newWaypoint(deg)], TEACH.approachDps, false, 'goto'); }
+
+  /** New top speed for the replay, from its next move. */
+  setPlaySpeed(dps) { if (this.play) this.play.speed = clamp(dps, TEACH.minDps, TEACH.maxDps); }
+
+  /** End the replay: every joint holds where it is. -> [ok, message] */
+  stopPlay() {
+    const stops = this.stops;
+    return this.lock.run(async () => {
+      if (!this.play) return [true, 'Nothing is playing.'];
+      this.play = null;
+      return [true, await this._holdAll(stops, 'Replay stopped: the joints hold where they are.')];
+    });
+  }
+
+  _startPlay(wps, speed, loop, kind) {
+    const stops = this.stops;
+    if (!wps.length) return Promise.resolve([false, 'Add at least one waypoint first.']);
+    const stopped = [false, 'Replay not started, because STOP was pressed.'];
+    return this.lock.run(async () => {
+      const missing = this.states.filter((st) => !st.online || !st.fb).map((st) => st.label);
+      if (missing.length) return [false, `Not started: ${missing.join(', ')} not connected. Replay needs all four joints.`];
+      const probs = waypointProblems(wps, this._ranges());
+      if (probs.length) return [false, `Not started. ${probs[0]}${probs.length > 1 ? ` (${probs.length - 1} more like it.)` : ''}`];
+      if (this.stops !== stops) return stopped;
+      this.play = null;
+      if (this.free) {                                    // free move ends first; the shoulder and elbow hold
+        this.free = null;
+        await this._holdFreeJoints(stops, '');
+      }
+      for (const st of this.states) {
+        if (st.mode !== MODE_POSITION) await this._setMode(st, MODE_POSITION);   // motor off first
+        const msg = await this._hold(st, true, stops);    // holds where it is: no jump
+        if (this.stops !== stops) return stopped;
+        if (!st.torque) return [false, `Not started: ${msg}`];
+      }
+      speed = clamp(speed, TEACH.minDps, TEACH.maxDps);
+      const p = {
+        kind, wps, speed, loop, stops, lap: 1, i: 0, phase: 'approach', t: now(), grip: null,
+        grips: kind === 'play' && wps.some((w) => w.gripper),
+      };
+      p.seg = this._segment(p, Math.min(speed, TEACH.approachDps));
+      this.play = p;
+      if (kind === 'goto') return [true, "Going slowly to the waypoint's pose."];
+      const n = wps.length;
+      return [true, `Going slowly to waypoint 1 first. Then it plays ${n} waypoint${n > 1 ? 's' : ''} ${loop ? 'in a loop until you press Stop' : 'once'}, at up to ${speed.toFixed(0)}°/s.`];
+    });
+  }
+
+  /** A move from where the joints are now to waypoint p.i. With gripper actions in the sequence the gripper
+   *  is left out: it moves only where a waypoint opens or closes it. */
+  _segment(p, dps) {
+    const target = p.wps[p.i].deg;
+    const keys = this.states.map((st) => st.joint.key).filter((k) => !(p.grips && k === 'J4'));
+    const a = Object.fromEntries(keys.map((k) => [k, this.state(k).angle]));
+    const b = Object.fromEntries(keys.map((k) => [k, target[k]]));
+    return { t0: now(), T: moveTime(a, b, dps), a, b, keys: keys.filter((k) => Math.abs(b[k] - a[k]) >= 0.05), sent: {} };
+  }
+
+  /** Each moving joint's next point on the curve: a little ahead (TEACH.leadS), at the curve's speed. */
+  async _sendSegment(seg, el) {
+    const T = seg.T;
+    for (const k of seg.keys) {
+      const st = this.state(k);
+      const d = seg.b[k] - seg.a[k];
+      const [s] = smoothStep((el + TEACH.leadS) / T);
+      const [, rate] = smoothStep(el / T);
+      const q = seg.a[k] + d * s;
+      const speed = Math.max(2, dpsToSpeedUnits((Math.abs(d) * rate) / T) + 1);   // at least ~9°/s: a joint that lags catches up
+      const pos = st.posFor(q);
+      const last = seg.sent[k];
+      if (!last || last[0] !== pos || last[1] !== speed) {
+        await this.bus.moveBlock(st.id, ACC, pos, this._units(st.strengthMa), speed);
+        seg.sent[k] = [pos, speed];
+        st.goalDeg = r1dp(q);
+      }
+    }
+  }
+
+  /** Every joint whose motor is on holds where it is. */
+  async _holdAll(stops, msg) {
+    for (const st of this.states) {
+      if (st.online && st.torque && st.mode === MODE_POSITION) await this._hold(st, true, stops);
+    }
+    return msg;
+  }
+
+  /** One replay update, after every reading (~20 a second). */
+  async _playStep() {
+    const p = this.play;
+    if (this.stops !== p.stops) { this.play = null; return []; }
+    const bad = this.states.find((st) => !st.online || !st.torque || st.mode !== MODE_POSITION);
+    if (bad) {
+      this.play = null;
+      const why = !bad.online ? 'lost contact' : !bad.torque ? 'switched its motor off' : 'changed mode';
+      return [await this._holdAll(p.stops, `Replay ended: ${bad.label} ${why}. The joints still on hold where they are.`)];
+    }
+    const t = now();
+    if (p.phase === 'approach' || p.phase === 'move') {
+      const seg = p.seg;
+      const el = t - seg.t0;
+      if (seg.T > 0) await this._sendSegment(seg, el);
+      if (el < seg.T) return [];
+      let worst = null, off = 0;
+      for (const k of seg.keys) {
+        if (k === 'J4') continue;
+        const e = Math.abs(this.state(k).angle - seg.b[k]);
+        if (e > off) { off = e; worst = k; }
+      }
+      if (worst !== null && off > TEACH.arriveDeg) {
+        if (el <= seg.T + TEACH.lateS) return [];
+        this.play = null;
+        const where = p.kind === 'goto' ? 'the pose' : `waypoint ${p.i + 1}`;
+        return [await this._holdAll(p.stops, `Replay stopped: the ${this.state(worst).joint.name.toLowerCase()} did not reach ${where} (it is ${off.toFixed(0)}° away). Something may be in the way, or its strength limit (tab 3) is too low. The joints hold where they are.`)];
+      }
+      const wp = p.wps[p.i];
+      if (p.kind === 'play' && wp.gripper) {
+        const st = this.state('J4');
+        Object.assign(p, { phase: 'grip', grip: wp.gripper, t, gripTo: wp.gripper === 'close' ? st.maxDeg : st.minDeg });
+        st.goalDeg = p.gripTo;
+        await this.bus.moveBlock(st.id, ACC, st.posFor(p.gripTo), this._units(st.strengthMa), dpsToSpeedUnits(TEACH.gripDps));
+        return [];
+      }
+      Object.assign(p, { phase: 'pause', t });
+    }
+    if (p.phase === 'grip') {
+      const st = this.state('J4');
+      const el = t - p.t;
+      const stuck = el > 0.5 && Math.abs(st.speedDpsNow ?? 0) < 1;     // closed on something
+      if (Math.abs(st.angle - p.gripTo) > TEACH.arriveDeg && !stuck && el < TEACH.gripTimeoutS) return [];
+      Object.assign(p, { phase: 'pause', t });
+    }
+    if (p.phase === 'pause') {
+      if (t - p.t < p.wps[p.i].pause_s) return [];
+      if (p.kind === 'goto') {
+        this.play = null;
+        return ["Arrived: the arm holds at the waypoint's pose."];
+      }
+      if (p.i + 1 >= p.wps.length) {
+        if (!p.loop) {
+          this.play = null;
+          return [`Replay finished: the arm holds at waypoint ${p.wps.length}.`];
+        }
+        p.lap += 1;
+      }
+      p.i = (p.i + 1) % p.wps.length;
+      p.phase = 'move';
+      p.seg = this._segment(p, p.speed);
+    }
+    return [];
   }
 
   // ---- settings ----
@@ -1102,7 +1458,7 @@ export class Arm {
 
   // ---- shutdown ----
   shutdown(relax) {
-    this.free = null;
+    this.free = this.play = null;
     return this.lock.run(async () => {
       if (!relax) return;
       for (const st of this.states) {

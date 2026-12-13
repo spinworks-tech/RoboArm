@@ -7,6 +7,8 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from arm import (  # noqa: E402
+    TEACH_FORMAT, TEACH_MAX_DPS, TEACH_MAX_PAUSE_S, TEACH_MIN_MOVE_S, TeachSequence, check_sequence, move_time,
+    read_sequence_file, smooth_step, waypoint_problems,
     BRACKET_JOINTS, DOCK_POSE, GRIPPER_CLOSED_DEG, GRIPPER_OPEN_MARGIN_DEG, JOINTS, Arm, deg_from_pos, pos_from_deg,
 )
 from hd1910 import (  # noqa: E402
@@ -587,3 +589,263 @@ def test_set_limits_from_the_move_tab():
     assert ok and "no limits" in msg and st.range is None, msg
     assert arm.read_settings(2)["min_angle"] <= -179.9 and arm.read_settings(2)["max_angle"] >= 179.9
     assert not arm.set_limits(arm.state("J4"), -40, 60)[0]      # the gripper: Save closed / Save open
+
+
+# ---- teach and replay (the same cases as the web console's tests) ------------------------------
+POSE = {"J1": 10.0, "J2": -20.0, "J3": 30.0, "J4": 0.0}
+
+
+def wp(deg, pause=0.0, gripper=None):
+    return {"deg": dict(deg), "pause_s": pause, "gripper": gripper}
+
+
+def shift(pose, **d):
+    return {k: v + d.get(k, 0.0) for k, v in pose.items()}
+
+
+def here(arm):
+    return arm.pose_now()[0]
+
+
+def play_out(arm, secs, each=lambda a: None):
+    """Poll until the replay ends (or secs pass). -> events; calls each(arm) after every reading."""
+    events = []
+    end = time.monotonic() + secs
+    while arm.play_on and time.monotonic() < end:
+        events += arm.poll()
+        each(arm)
+        time.sleep(0.01)
+    return events
+
+
+def test_teach_smooth_curve_and_move_time():
+    assert smooth_step(0) == (0, 0) and smooth_step(1) == (1, 0) and smooth_step(0.5) == (0.5, 1.875)
+    assert smooth_step(-1) == (0, 0)
+    assert move_time({"J1": 0, "J2": 0}, {"J1": 60, "J2": -10}, 30) == 3.75
+    assert move_time({"J1": 0}, {"J1": 2}, 30) == TEACH_MIN_MOVE_S
+    assert move_time({"J1": 5}, {"J1": 5}, 30) == 0
+
+
+def test_teach_editing_a_sequence():
+    s = TeachSequence()
+    s.add(POSE)
+    s.add(shift(POSE, J1=10.04))
+    assert s.add(shift(POSE, J1=5), 0) == 1
+    assert [w["deg"]["J1"] for w in s.waypoints] == [10, 15, 20]
+    assert s.move(2, -1) == 1
+    assert [w["deg"]["J1"] for w in s.waypoints] == [10, 20, 15]
+    assert s.move(0, -1) == 0
+    s.set_pause(1, 2.345)
+    s.set_gripper(1, "close")
+    s.replace(1, shift(POSE, J1=-15))
+    assert s.waypoints[1] == {"deg": shift(POSE, J1=-15), "pause_s": 2.3, "gripper": "close"}
+    s.set_pause(0, 999)
+    assert s.waypoints[0]["pause_s"] == TEACH_MAX_PAUSE_S
+    with pytest.raises(ValueError):
+        s.set_gripper(0, "squeeze")
+    assert s.uses_gripper_actions
+    s.remove(1)
+    assert not s.uses_gripper_actions and len(s) == 2
+
+
+def test_teach_sequence_file_round_trip_and_checks(tmp_path):
+    s = TeachSequence([], 45)
+    s.add(POSE)
+    s.add(shift(POSE, J2=70))
+    s.set_gripper(1, "open")
+    s.set_pause(0, 1.5)
+    path = str(tmp_path / "seq.json")
+    write_profile_file(path, s.to_file())
+    back, why = read_sequence_file(path)
+    assert back, why
+    assert back.waypoints == s.waypoints and back.speed_dps == 45
+    file = s.to_file()
+    assert check_sequence({"format": "roboarm-profile"})[0] is None
+    assert "newer" in check_sequence(dict(file, version=9))[1]
+    bad = lambda w: check_sequence(dict(file, waypoints=[w]))[1]  # noqa: E731
+    assert "shoulder" in bad({"deg": dict(POSE, J2=130)})
+    assert "elbow" in bad({"deg": dict(POSE, J3="x")})
+    assert "pause" in bad({"deg": POSE, "pause_s": -1})
+    assert "gripper" in bad({"deg": POSE, "gripper": "squeeze"})
+    assert "list" in check_sequence(dict(file, waypoints=None))[1]
+    d, _ = check_sequence({"format": TEACH_FORMAT, "version": 1, "waypoints": [{"deg": POSE}], "speed_dps": 1000})
+    assert d.waypoints[0] == {"deg": POSE, "pause_s": 0.0, "gripper": None} and d.speed_dps == TEACH_MAX_DPS
+    assert "no file" in read_sequence_file(str(tmp_path / "nothing.json"))[1]
+
+
+def test_teach_waypoints_outside_a_joints_range():
+    wps = [wp(POSE), wp(shift(POSE, J2=-20))]
+    assert waypoint_problems(wps, {}) == []
+    probs = waypoint_problems(wps, {"J2": (-30, 30)})
+    assert len(probs) == 1 and probs[0].startswith("Waypoint 2: the shoulder")
+
+
+def test_teach_add_the_present_pose_refused_outside_a_range():
+    arm, t = make_arm()
+    pose, why = arm.pose_now()
+    assert pose, why
+    assert list(pose) == ["J1", "J2", "J3", "J4"]
+    assert arm.set_limits(arm.state("J2"), -30, 30)[0]
+    t.servos[1].raw = raw("J2", 40)
+    arm.poll()
+    none, msg = arm.pose_now()
+    assert none is None and "shoulder" in msg and "outside" in msg
+    t.servos[1].raw = raw("J2", 30.3)
+    arm.poll()
+    assert arm.pose_now()[0]["J2"] == 30
+
+
+def test_teach_play_all_joints_start_and_arrive_together():
+    arm, _ = make_arm()
+    start = here(arm)
+    seq = TeachSequence()
+    seq.add(shift(start, J1=3))
+    seq.add(shift(start, J1=40, J2=-25, J3=30, J4=-20))
+    ok, msg = arm.start_play(seq.waypoints, 60)
+    assert ok and msg.startswith("Going slowly to waypoint 1"), msg
+    assert all(st.torque and st.mode == MODE_POSITION for st in arm.states)
+    spread = [0.0, 0]
+
+    def each(a):
+        p = a.play
+        if not p or p["phase"] != "move":
+            return
+        seg = p["seg"]
+        done = [(a.state(k).angle - seg["a"][k]) / (seg["b"][k] - seg["a"][k]) for k in seg["keys"]]
+        if any(0.1 < x < 0.9 for x in done):
+            spread[0] = max(spread[0], max(done) - min(done))
+            spread[1] += 1
+    events = play_out(arm, 8, each)
+    assert any(e.startswith("Replay finished") for e in events), events
+    assert spread[1] > 5 and spread[0] < 0.12, spread
+    end = seq.waypoints[1]["deg"]
+    for st in arm.states:
+        assert abs(st.angle - end[st.joint.key]) < 1, (st.label, st.angle)
+        assert st.torque
+
+
+def test_teach_refused_outside_a_range_nothing_switches_on():
+    arm, _ = make_arm()
+    assert arm.set_limits(arm.state("J2"), -30, 30)[0]
+    ok, msg = arm.start_play([wp(dict(here(arm), J2=50))])
+    assert not ok and "Waypoint 1: the shoulder" in msg, msg
+    assert not arm.play_on and not any(st.torque for st in arm.states)
+
+
+def test_teach_refused_without_all_four_joints():
+    arm, _ = make_arm([SimServo(1), SimServo(2), SimServo(3)])
+    ok, msg = arm.start_play([wp(POSE)])
+    assert not ok and "J4 Gripper" in msg, msg
+
+
+def test_teach_stop_during_a_replay():
+    arm, t = make_arm()
+    arm.start_play([wp(shift(here(arm), J1=30))])
+    settle(arm, 0.3)
+    arm.stop_all()
+    settle(arm, 0.3)
+    assert not arm.play_on
+    assert all(s.mem[40] == 0 for s in t.servos)
+
+
+def test_teach_stop_holds_the_joints():
+    arm, _ = make_arm()
+    arm.start_play([wp(shift(here(arm), J1=30))])
+    settle(arm, 0.6)
+    ok, _ = arm.stop_play()
+    at = arm.state("J1").angle
+    settle(arm, 0.4)
+    assert ok and not arm.play_on
+    assert all(st.torque and st.mode == MODE_POSITION for st in arm.states)
+    assert abs(arm.state("J1").angle - at) < 1
+
+
+def test_teach_a_motor_switching_off_ends_the_replay():
+    arm, t = make_arm()
+    arm.start_play([wp(shift(here(arm), J1=30))])
+    settle(arm, 0.2)
+    t.servos[2].mem[40] = 0
+    events = settle_events(arm, 0.2)
+    assert not arm.play_on
+    assert any(e.startswith("Replay ended: J3 Elbow switched its motor off") for e in events), events
+    assert all(arm.state(k).torque for k in ("J1", "J2", "J4"))
+
+
+def test_teach_a_lost_joint_ends_the_replay():
+    arm, t = make_arm()
+    arm.start_play([wp(shift(here(arm), J1=30))])
+    settle(arm, 0.2)
+    del t.servos[3]
+    events = settle_events(arm, 0.6)
+    assert not arm.play_on
+    assert any(e.startswith("Replay ended: J4 Gripper lost contact") for e in events), events
+    assert all(arm.state(k).torque for k in ("J1", "J2", "J3"))
+
+
+def test_teach_loop_goes_round_again():
+    arm, _ = make_arm()
+    start = here(arm)
+    arm.start_play([wp(start), wp(shift(start, J1=10))], 60, loop=True)
+    end = time.monotonic() + 6
+    while time.monotonic() < end and not (arm.play and arm.play["lap"] == 2 and arm.play["i"] == 1):
+        arm.poll()
+        time.sleep(0.01)
+    assert arm.play_on and arm.play["lap"] == 2 and "round 2" in arm.play_status()
+    arm.stop_play()
+    assert not arm.play_on
+
+
+def test_teach_gripper_actions_close_and_move_only_there():
+    arm, _ = make_arm()
+    start = here(arm)
+    g0 = start["J4"]
+    moved = [0.0]
+
+    def each(a):
+        if a.play and a.play["phase"] == "move":
+            moved[0] = max(moved[0], abs(a.state("J4").angle - g0))
+    arm.start_play([wp(start), wp(shift(start, J1=20, J4=-40), 0.2, "close")], 60)
+    events = play_out(arm, 10, each)
+    assert any(e.startswith("Replay finished") for e in events), events
+    assert moved[0] < 1
+    g = arm.state("J4")
+    assert abs(g.angle - g.max_deg) < 2.5
+
+
+def test_teach_free_move_ends_before_a_replay():
+    arm, _ = free_arm()
+    arm.start_free_move()
+    ok, msg = arm.start_play([wp(here(arm))])
+    assert ok, msg
+    assert not arm.free_move_on and arm.play_on
+    assert all(st.mode == MODE_POSITION and st.torque for st in arm.states)
+    play_out(arm, 3)
+
+
+def test_teach_free_move_during_a_replay_ends_it():
+    arm, _ = free_arm()
+    arm.start_play([wp(shift(here(arm), J1=20))])
+    arm.start_free_move()
+    settle(arm, 0.2)
+    assert arm.free_move_on and not arm.play_on
+
+
+def test_teach_a_joint_that_cannot_keep_up_stops_the_replay():
+    arm, _ = make_arm()
+    arm.set_strength(arm.state("J2"), 10)
+    ok, msg = arm.start_play([wp(shift(here(arm), J2=6))])
+    assert ok, msg
+    events = play_out(arm, 6)
+    assert any(e.startswith("Replay stopped: the shoulder did not reach waypoint 1") for e in events), events
+    assert all(st.torque for st in arm.states)
+
+
+def test_teach_go_to_a_pose():
+    arm, _ = make_arm()
+    target = shift(here(arm), J1=5, J4=8)
+    ok, msg = arm.go_to_pose(target)
+    assert ok, msg
+    events = play_out(arm, 6)
+    assert "Arrived: the arm holds at the waypoint's pose." in events, events
+    for st in arm.states:
+        assert abs(st.angle - target[st.joint.key]) < 1, st.label

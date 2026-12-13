@@ -9,6 +9,7 @@ A program that runs in the terminal to set up and drive the arm's four Feetech H
 | **3 · Move** | Drives one joint to an angle, at a steady speed, or with a set force, and shows the whole arm |
 | **4 · Readings** | Live angle, speed, current, effort, voltage, temperature and health of every servo; records them to a CSV file |
 | **5 · Settings** | Stiffness and damping (P, D, I), angle limits, current and power limits, temperature and voltage limits. The **arm profile**: each joint's direction and the dock's angles, saved to and loaded from a file with every servo's calibration |
+| **6 · Teach** | Teach the arm a sequence of poses (waypoints) and play it back, once or in a loop; save it to a file. (Tab 8 in the web console) |
 
 **Space stops every motor at any time.** The red button at the top does the same.
 
@@ -46,6 +47,12 @@ uv run python roboarm_console.py
 
 **Limits.** If a cable is short, or a joint must keep away from something, set limits on the **Move** tab: select the joint, move it to the furthest it may go and press **Lowest = here** or **Highest = here** (**No limits** removes them). To type exact angles, use **Lowest / Highest angle allowed** on tab 5. Each save asks first, and is refused if the joint is outside the new range. The console keeps to them as well as the servo: moves are clamped, speed and force modes stop before them, free move pushes back near them, and tab 3's slider ends there. They can only narrow the simulator's safe range. On the gripper they are its two ends, set by *Save closed* / *Save open*: tab 3 then shows the gripper from **open** to **closed**.
 
+## Teach and replay
+
+On tab **6 · Teach**, put the arm in a pose (by hand with the motors off, or with tab 3) and press **Add this pose**; repeat for each step. Select a row to move it up or down, replace it with the pose now, go there slowly, set what the gripper does there (open, close, or leave it) and how long to wait there. **Play once** or **Play in a loop** asks first, switches every motor on holding where it is, goes **slowly** to waypoint 1, then moves from waypoint to waypoint with all joints starting and arriving together. **Stop** ends it with the joints holding; STOP (Space) switches every motor off. **slower / faster** sets the fastest joint's top speed (5–60°/s).
+
+Waypoints are angles in the simulator's direction, so a sequence works on any calibrated arm. A pose outside a joint's allowed range can't be added, and a sequence with a waypoint outside it (marked **!**) won't play. The replay ends with the joints holding if a joint loses contact, switches its motor off, changes mode, or doesn't reach a waypoint. The sequence is kept in `~/.config/roboarm/sequence.json`; **Save sequence to file** / **Load from file** use the same format as the web console. The web console's README explains the details: [The Teach tab](../web-console/README.md#the-teach-tab).
+
 ## First time with a new arm
 
 1. **IDs.** All new servos come with the same ID. Connect them **one at a time**, open *Servo IDs*, press *Scan*, pick the joint and press *Give it this ID*. Label each servo, then chain them: Base → Shoulder → Elbow → Gripper.
@@ -57,7 +64,7 @@ uv run python roboarm_console.py
 | File | Contents |
 |---|---|
 | `hd1910.py` | HD1910M register map (Feetech HLS layout), the serial link, and the simulated servo used by `--demo` and the tests |
-| `arm.py` | The arm: joint names and safe ranges, moving, centring, IDs, settings, recording. No screen code |
+| `arm.py` | The arm: joint names and safe ranges, moving, centring, IDs, settings, recording, free move, teach and replay. No screen code |
 | `roboarm_console.py` | The screens ([Textual](https://textual.textualize.io/)) and the command line |
 | `tests/` | `pytest tests`: the arm logic and the screens, run against the simulated arm |
 

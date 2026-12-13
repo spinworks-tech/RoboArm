@@ -6,6 +6,7 @@ import { WebSerialTransport, choosePort, webSerialSupported } from './feetech.js
 import { createCameraPanel } from './camera-panel.js';
 import { createFreePanel } from './free-panel.js';
 import { createMovePanel } from './move-panel.js';
+import { createTeachPanel } from './teach-panel.js';
 import {
   ADDR_MODE, Bus, SimTransport, sleep, statusProblems,
 } from './hd1910.js';
@@ -247,7 +248,7 @@ async function boardLost() {
 
 // ---- refresh (after every reading) ---------------------------------------------------------
 function refresh(events) {
-  for (const e of events) say(e, /stopped|Lost|switched its motor off|error|Free move ended|end of its safe range/i.test(e) ? 'warn' : '');
+  for (const e of events) say(e, /stopped|Lost|switched its motor off|error|Free move ended|Replay ended|did not reach|end of its safe range/i.test(e) ? 'warn' : '');
   const states = ui.arm.states;
   const on = states.filter((s) => s.online && s.fb);
   const total = on.reduce((a, s) => a + Math.abs(s.fb.current), 0);
@@ -268,6 +269,7 @@ function refresh(events) {
   else if (ui.tab === 'readings') refreshReadings(on, total);
   else if (ui.tab === 'camera') cameraPanel.refresh();
   else if (ui.tab === 'free') freePanel.refresh();
+  else if (ui.tab === 'teach') teachPanel.refresh();
 }
 
 // ---- tabs ----------------------------------------------------------------------------------
@@ -387,6 +389,7 @@ async function onCenterClick(e) {
 let movePanel;
 let cameraPanel;
 let freePanel;
+let teachPanel;
 
 function showKeys() {
   const dlg = $('#keys');
@@ -665,7 +668,7 @@ function typingInField(e) {
   return t instanceof HTMLElement && (t.matches('input:not([type="radio"]):not([type="checkbox"]), select, textarea') || t.isContentEditable);
 }
 
-const TAB_ORDER = ['ids', 'center', 'move', 'readings', 'settings', 'camera', 'free'];
+const TAB_ORDER = ['ids', 'center', 'move', 'readings', 'settings', 'camera', 'free', 'teach'];
 
 function onKey(e) {
   if (e.code === 'Space') {
@@ -680,7 +683,7 @@ function onKey(e) {
     showKeys();
     return;
   }
-  const tab = /^Digit([1-7])$/.exec(e.code);
+  const tab = /^Digit([1-8])$/.exec(e.code);
   if (tab && e.shiftKey && ui.arm) {
     e.preventDefault();
     showTab(TAB_ORDER[Number(tab[1]) - 1]);
@@ -688,6 +691,7 @@ function onKey(e) {
   }
   if (ui.arm && ui.tab === 'move' && movePanel.handleKey(e)) e.preventDefault();
   else if (ui.arm && ui.tab === 'free' && freePanel.handleKey(e)) e.preventDefault();
+  else if (ui.arm && ui.tab === 'teach' && teachPanel.handleKey(e)) e.preventDefault();
 }
 
 function anyMotorOn() { return ui.arm?.states.some((s) => s.torque); }
@@ -810,10 +814,13 @@ function wireEvents() {
   window.addEventListener('beforeunload', (e) => {
     if (anyMotorOn()) e.preventDefault();
   });
-  // in a background tab the browser slows the readings to about one a second: too slow for free move
+  // in a background tab the browser slows the readings to about one a second: too slow for free move or a replay
   document.addEventListener('visibilitychange', () => {
     if (document.hidden && ui.arm?.freeMoveOn) {
       run(ui.arm.stopFreeMove(), () => say('Free move ended because the page went to the background.', 'warn'));
+    }
+    if (document.hidden && ui.arm?.playOn) {
+      run(ui.arm.stopPlay(), () => say('The replay ended because the page went to the background.', 'warn'));
     }
   });
   window.addEventListener('pagehide', () => {
@@ -841,6 +848,7 @@ function init() {
   showProfile();
   cameraPanel = createCameraPanel({ root: $('#tab-camera'), getArm: () => ui.arm, say });
   freePanel = createFreePanel({ root: $('#tab-free'), getArm: () => ui.arm, run, say, ask });
+  teachPanel = createTeachPanel({ root: $('#tab-teach'), getArm: () => ui.arm, run, say, ask });
   wireEvents();
   checkBrowser();
   if (new URLSearchParams(location.search).has('demo')) start(demoTransport());

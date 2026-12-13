@@ -257,3 +257,26 @@ dialog footer button { margin: 0; }
 .lim-type { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; }
 .lim-type label { margin: 0; }
 .lim-type input[type="number"] { width: 6.5rem; margin: 0; padding: .3rem .5rem; }
+
+/* 8 · Teach */
+.teach-now { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
+.teach-now button { margin: 0; }
+.teach-table td, .teach-table th { padding: .3rem .45rem; vertical-align: middle; }
+.teach-table td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.teach-table select, .teach-table input { margin: 0; padding: .2rem .4rem; height: auto; width: auto; }
+.teach-table select { padding-right: 2rem; background-position: center right .4rem; }
+.teach-table input[type="number"] { width: 4.5rem; display: inline-block; }
+.teach-btns { white-space: nowrap; }
+.teach-btns button { padding: .2rem .5rem; margin: 0 .1rem; font-size: .85em; }
+.teach-table tr.playing td { background: color-mix(in srgb, var(--ok) 18%, transparent); }
+.teach-table tr.bad td { background: color-mix(in srgb, var(--bad) 14%, transparent); }
+.teach-table tr.bad td.num { color: var(--bad); }
+#tab-teach.grip-actions .teach-table td.grip { opacity: .4; }
+.teach-play { display: grid; gap: .4rem; }
+.teach-play .row { margin: 0; }
+.teach-speed { margin: 0; }
+.teach-speed input { margin: .3rem 0 0; }
+.teach-status { margin: 0; font-weight: 600; }
+.teach-status.playing { color: var(--ok); }
+.teach-status::before { content: "● "; color: var(--pico-muted-border-color); }
+.teach-status.playing::before { color: var(--ok); }

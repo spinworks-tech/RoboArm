@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { describe, test } from 'node:test';
 
 import {
+  TEACH, TEACH_FORMAT, TeachSequence, checkSequence, moveTime, smoothStep, waypointProblems,
   Arm, BRACKET_JOINTS, DOCK_POSE, FREE_MOVE, PROFILE_FORMAT, checkProfile, defaultProfile, GRIPPER_CLOSED_DEG, GRIPPER_OPEN_MARGIN_DEG, JOINTS, addSimGravity, degFromPos, freeMoveCurrents, gravityTorques, posFromDeg,
 } from '../js/arm.js';
 import { PacketLink, PacketTransport, SimWire } from '../js/feetech.js';
@@ -115,6 +116,83 @@ test('the profile format is the same as the terminal console\'s', () => {
   const src = readFileSync(new URL('../../console/arm.py', import.meta.url), 'utf8');
   assert.ok(src.includes(`PROFILE_FORMAT = "${PROFILE_FORMAT}"`));
   assert.ok(src.includes('"joints": {j.key: {"sign": j.sign}') && src.includes('"dock_pose": dict(DOCK_POSE)'));
+});
+
+test('teach: the smooth curve and the time a move takes', () => {
+  assert.deepEqual(smoothStep(0), [0, 0]);
+  assert.deepEqual(smoothStep(1), [1, 0]);
+  assert.deepEqual(smoothStep(0.5), [0.5, 1.875]);
+  assert.deepEqual(smoothStep(-1), [0, 0]);
+  assert.equal(moveTime({ J1: 0, J2: 0 }, { J1: 60, J2: -10 }, 30), 3.75);   // the fastest joint peaks at 30°/s
+  assert.equal(moveTime({ J1: 0 }, { J1: 2 }, 30), TEACH.minMoveS);
+  assert.equal(moveTime({ J1: 5 }, { J1: 5 }, 30), 0);
+});
+
+const POSE = { J1: 10, J2: -20, J3: 30, J4: 0 };
+
+test('teach: editing a sequence', () => {
+  const s = new TeachSequence();
+  s.add(POSE);
+  s.add({ ...POSE, J1: 20.04 });
+  assert.equal(s.add({ ...POSE, J1: 15 }, 0), 1);               // after the first
+  assert.deepEqual(s.waypoints.map((w) => w.deg.J1), [10, 15, 20]);
+  assert.equal(s.move(2, -1), 1);
+  assert.deepEqual(s.waypoints.map((w) => w.deg.J1), [10, 20, 15]);
+  assert.equal(s.move(0, -1), 0);                                // the first can't go up
+  s.setPause(1, 2.345);
+  s.setGripper(1, 'close');
+  s.replace(1, { ...POSE, J1: -5 });
+  assert.deepEqual(s.waypoints[1], { deg: { ...POSE, J1: -5 }, pause_s: 2.3, gripper: 'close' });
+  s.setPause(0, 999);
+  assert.equal(s.waypoints[0].pause_s, TEACH.maxPauseS);
+  assert.throws(() => s.setGripper(0, 'squeeze'));
+  assert.ok(s.usesGripperActions);
+  s.remove(1);
+  assert.ok(!s.usesGripperActions && s.length === 2);
+});
+
+test('teach: sequence file round trip and checks', () => {
+  const s = new TeachSequence([], 45);
+  s.add(POSE);
+  s.add({ ...POSE, J2: 50 });
+  s.setGripper(1, 'open');
+  s.setPause(0, 1.5);
+  const file = JSON.parse(JSON.stringify(s.toFile()));
+  const [back, why] = checkSequence(file);
+  assert.ok(back, why);
+  assert.deepEqual(back.waypoints, s.waypoints);
+  assert.equal(back.speedDps, 45);
+  assert.equal(checkSequence({ format: 'roboarm-profile' })[0], null);
+  assert.ok(checkSequence({ ...file, version: 9 })[1].includes('newer'));
+  const bad = (w) => checkSequence({ ...file, waypoints: [w] })[1];
+  assert.ok(bad({ deg: { ...POSE, J2: 130 } }).includes('shoulder'));
+  assert.ok(bad({ deg: { ...POSE, J3: 'x' } }).includes('elbow'));
+  assert.ok(bad({ deg: POSE, pause_s: -1 }).includes('pause'));
+  assert.ok(bad({ deg: POSE, gripper: 'squeeze' }).includes('gripper'));
+  assert.ok(checkSequence({ ...file, waypoints: undefined })[1].includes('list'));
+  const [d] = checkSequence({ format: TEACH_FORMAT, version: 1, waypoints: [{ deg: POSE }], speed_dps: 1000 });
+  assert.deepEqual(d.waypoints[0], { deg: POSE, pause_s: 0, gripper: null });
+  assert.equal(d.speedDps, TEACH.maxDps);
+});
+
+test('teach: waypoints outside a joint\'s range', () => {
+  const wps = [{ deg: POSE }, { deg: { ...POSE, J2: -40 } }];
+  assert.deepEqual(waypointProblems(wps, {}), []);
+  const probs = waypointProblems(wps, { J2: [-30, 30] });
+  assert.equal(probs.length, 1);
+  assert.ok(probs[0].startsWith('Waypoint 2: the shoulder'), probs[0]);
+});
+
+test('teach: same numbers and file format as the terminal console', () => {
+  const src = readFileSync(new URL('../../console/arm.py', import.meta.url), 'utf8');
+  assert.ok(src.includes(`TEACH_FORMAT = "${TEACH_FORMAT}"`));
+  for (const [k, v] of Object.entries(TEACH)) {
+    const name = `TEACH_${k.replace(/[A-Z]/g, (c) => `_${c}`).toUpperCase()}`;
+    const m = new RegExp(`^${name} = ([0-9.]+)`, 'm').exec(src);
+    assert.ok(m, `${name} is missing in arm.py`);
+    assert.equal(Number(m[1]), v, name);
+  }
+  assert.ok(src.includes('"speed_dps": self.speed_dps, "waypoints"'));
 });
 
 for (const [stackName, makeTransport] of Object.entries(STACKS)) {
@@ -606,6 +684,197 @@ for (const [stackName, makeTransport] of Object.entries(STACKS)) {
       const { arm } = await makeArm([new SimServo(2)]);
       const msg = await arm.startFreeMove();
       assert.ok(!arm.freeMoveOn && msg.includes('J3 Elbow'), msg);
+    });
+
+    // ---- teach and replay ----
+    /** Poll until the replay ends (or secs pass). -> events; calls each(arm) after every reading. */
+    async function playOut(arm, secs, each = () => {}) {
+      const events = [];
+      const end = now() + secs;
+      while (arm.playOn && now() < end) {
+        events.push(...(await arm.poll()));
+        each(arm);
+        await sleep(10);
+      }
+      return events;
+    }
+
+    const here = (arm) => arm.poseNow()[0];
+    const shift = (pose, d) => Object.fromEntries(Object.entries(pose).map(([k, v]) => [k, v + (d[k] ?? 0)]));
+
+    test('teach: add the present pose; refused outside a joint\'s range', async () => {
+      const { arm, t } = await makeArm();
+      const [pose, why] = arm.poseNow();
+      assert.ok(pose, why);
+      assert.deepEqual(Object.keys(pose), ['J1', 'J2', 'J3', 'J4']);
+      assert.ok((await arm.setLimits(arm.state('J2'), -30, 30))[0]);
+      t.servos[1].raw = raw('J2', 40);                             // moved by hand, past the limit
+      await arm.poll();
+      const [none, msg] = arm.poseNow();
+      assert.ok(none === null && msg.includes('shoulder') && msg.includes('outside'), msg);
+      t.servos[1].raw = raw('J2', 30.3);                           // just past the end: taken as the end
+      await arm.poll();
+      assert.equal(arm.poseNow()[0].J2, 30);
+    });
+
+    test('teach: play: all joints start and arrive together, then hold', async () => {
+      const { arm } = await makeArm();
+      const start = here(arm);
+      const seq = new TeachSequence();
+      seq.add(shift(start, { J1: 3 }));
+      seq.add(shift(start, { J1: 40, J2: -25, J3: 30, J4: -20 }));
+      const [ok, msg] = await arm.startPlay(seq.waypoints, { speedDps: 60 });
+      assert.ok(ok && msg.startsWith('Going slowly to waypoint 1'), msg);
+      assert.ok(arm.states.every((st) => st.torque && st.mode === MODE_POSITION));
+      let spread = 0, samples = 0;
+      const events = await playOut(arm, 8, (a) => {
+        const p = a.play;
+        if (p?.phase !== 'move') return;
+        const done = p.seg.keys.map((k) => (a.state(k).angle - p.seg.a[k]) / (p.seg.b[k] - p.seg.a[k]));
+        if (done.some((x) => x > 0.1 && x < 0.9)) { spread = Math.max(spread, Math.max(...done) - Math.min(...done)); samples += 1; }
+      });
+      assert.ok(events.some((e) => e.startsWith('Replay finished')), events.join('; '));
+      assert.ok(samples > 5 && spread < 0.12, `spread ${spread} over ${samples} readings`);
+      const end = seq.waypoints[1].deg;
+      for (const st of arm.states) {
+        assert.ok(Math.abs(st.angle - end[st.joint.key]) < 1, `${st.label} ${st.angle}`);
+        assert.ok(st.torque, st.label);                             // the joints hold
+      }
+    });
+
+    test('teach: refused when a waypoint is outside a joint\'s range; nothing switches on', async () => {
+      const { arm } = await makeArm();
+      assert.ok((await arm.setLimits(arm.state('J2'), -30, 30))[0]);
+      const [ok, msg] = await arm.startPlay([{ deg: { ...here(arm), J2: 50 }, pause_s: 0, gripper: null }]);
+      assert.ok(!ok && msg.includes('Waypoint 1: the shoulder'), msg);
+      assert.ok(!arm.playOn && !arm.states.some((st) => st.torque));
+    });
+
+    test('teach: refused without all four joints', async () => {
+      const { arm } = await makeArm([new SimServo(1), new SimServo(2), new SimServo(3)]);
+      const [ok, msg] = await arm.startPlay([{ deg: POSE, pause_s: 0, gripper: null }]);
+      assert.ok(!ok && msg.includes('J4 Gripper'), msg);
+    });
+
+    test('teach: STOP during a replay: every motor off, and none switches back on', async () => {
+      const { arm, t } = await makeArm();
+      await arm.startPlay([{ deg: shift(here(arm), { J1: 30 }), pause_s: 0, gripper: null }]);
+      await settle(arm, 0.3);
+      await arm.stopAll();
+      await settle(arm, 0.3);
+      assert.ok(!arm.playOn);
+      assert.ok(t.servos.every((s) => s.mem[40] === 0));
+    });
+
+    test('teach: STOP while a replay is starting: no motor switches on', async () => {
+      const { arm, t } = await makeArm();
+      const pending = arm.startPlay([{ deg: here(arm), pause_s: 0, gripper: null }]);
+      await arm.stopAll();
+      const [ok, msg] = await pending;
+      await settle(arm, 0.1);
+      assert.ok(!ok && msg.includes('STOP'), msg);
+      assert.ok(!arm.playOn && t.servos.every((s) => s.mem[40] === 0));
+    });
+
+    test('teach: Stop: the joints hold where they are', async () => {
+      const { arm } = await makeArm();
+      await arm.startPlay([{ deg: shift(here(arm), { J1: 30 }), pause_s: 0, gripper: null }]);
+      await settle(arm, 0.6);
+      const [ok] = await arm.stopPlay();
+      const at = arm.state('J1').angle;
+      await settle(arm, 0.4);
+      assert.ok(ok && !arm.playOn);
+      assert.ok(arm.states.every((st) => st.torque && st.mode === MODE_POSITION));
+      assert.ok(Math.abs(arm.state('J1').angle - at) < 1, `${at} -> ${arm.state('J1').angle}`);
+    });
+
+    test('teach: a motor switching itself off ends the replay; the others hold', async () => {
+      const { arm, t } = await makeArm();
+      await arm.startPlay([{ deg: shift(here(arm), { J1: 30 }), pause_s: 0, gripper: null }]);
+      await settle(arm, 0.2);
+      t.servos[2].mem[40] = 0;                                     // the elbow cuts out
+      const events = await settle(arm, 0.2);
+      assert.ok(!arm.playOn);
+      assert.ok(events.some((e) => e.startsWith('Replay ended: J3 Elbow switched its motor off')), events.join('; '));
+      assert.ok(['J1', 'J2', 'J4'].every((k) => arm.state(k).torque));
+    });
+
+    test('teach: a lost joint ends the replay; the others hold', async () => {
+      const { arm, t } = await makeArm();
+      await arm.startPlay([{ deg: shift(here(arm), { J1: 30 }), pause_s: 0, gripper: null }]);
+      await settle(arm, 0.2);
+      t.servos.splice(3, 1);                                       // the gripper's cable comes off
+      const events = await settle(arm, 0.6);
+      assert.ok(!arm.playOn);
+      assert.ok(events.some((e) => e.startsWith('Replay ended: J4 Gripper lost contact')), events.join('; '));
+      assert.ok(['J1', 'J2', 'J3'].every((k) => arm.state(k).torque));
+    });
+
+    test('teach: loop goes round again until Stop', async () => {
+      const { arm } = await makeArm();
+      const start = here(arm);
+      const wps = [{ deg: start, pause_s: 0, gripper: null }, { deg: shift(start, { J1: 10 }), pause_s: 0, gripper: null }];
+      await arm.startPlay(wps, { speedDps: 60, loop: true });
+      const end = now() + 6;
+      while (now() < end && !(arm.play?.lap === 2 && arm.play.i === 1)) { await arm.poll(); await sleep(10); }
+      assert.ok(arm.playOn && arm.play.lap === 2, arm.playStatus());
+      assert.ok(arm.playStatus().includes('round 2'), arm.playStatus());
+      await arm.stopPlay();
+      assert.ok(!arm.playOn);
+    });
+
+    test('teach: gripper actions: it closes at its waypoint and moves only there', async () => {
+      const { arm } = await makeArm();
+      const start = here(arm);
+      const g0 = start.J4;
+      const wps = [{ deg: start, pause_s: 0, gripper: null },
+        { deg: shift(start, { J1: 20, J4: -40 }), pause_s: 0.2, gripper: 'close' }];
+      await arm.startPlay(wps, { speedDps: 60 });
+      let moved = 0;
+      const events = await playOut(arm, 10, (a) => {
+        if (a.play?.phase === 'move') moved = Math.max(moved, Math.abs(a.state('J4').angle - g0));
+      });
+      assert.ok(events.some((e) => e.startsWith('Replay finished')), events.join('; '));
+      assert.ok(moved < 1, `the gripper moved ${moved}° with the arm`);
+      assert.ok(Math.abs(arm.state('J4').angle - arm.state('J4').maxDeg) < 2.5, `${arm.state('J4').angle}`);
+    });
+
+    test('teach: free move ends before a replay starts', async () => {
+      const { arm } = await freeArm();
+      await arm.startFreeMove();
+      const [ok, msg] = await arm.startPlay([{ deg: here(arm), pause_s: 0, gripper: null }]);
+      assert.ok(ok, msg);
+      assert.ok(!arm.freeMoveOn && arm.playOn);
+      assert.ok(arm.states.every((st) => st.mode === MODE_POSITION && st.torque));
+      await playOut(arm, 3);
+    });
+
+    test('teach: free move started during a replay ends the replay', async () => {
+      const { arm } = await freeArm();
+      await arm.startPlay([{ deg: shift(here(arm), { J1: 20 }), pause_s: 0, gripper: null }]);
+      await arm.startFreeMove();
+      const events = await settle(arm, 0.2);
+      assert.ok(arm.freeMoveOn && !arm.playOn, events.join('; '));
+    });
+
+    test('teach: a joint that cannot keep up stops the replay', async () => {
+      const { arm } = await makeArm();
+      await arm.setStrength(arm.state('J2'), 10);                 // too weak to turn the gears
+      const [ok, msg] = await arm.startPlay([{ deg: shift(here(arm), { J2: 6 }), pause_s: 0, gripper: null }]);
+      assert.ok(ok, msg);
+      const events = await playOut(arm, 6);
+      assert.ok(events.some((e) => e.startsWith('Replay stopped: the shoulder did not reach waypoint 1')), events.join('; '));
+      assert.ok(arm.states.every((st) => st.torque));
+    });
+
+    test('teach: go to a pose, the gripper included', async () => {
+      const { arm } = await makeArm();
+      const target = shift(here(arm), { J1: 5, J4: 8 });
+      const [ok, msg] = await arm.goToPose(target);
+      assert.ok(ok, msg);
+      const events = await playOut(arm, 6);
+      assert.ok(events.includes("Arrived: the arm holds at the waypoint's pose."), events.join('; '));
+      for (const st of arm.states) assert.ok(Math.abs(st.angle - target[st.joint.key]) < 1, st.label);
     });
 
     test('recording', async () => {

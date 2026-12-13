@@ -84,6 +84,29 @@ WALL_MA_PER_DEG = 50.0       # ...pushes back this much per degree past its star
 WALL_MA_PER_DPS = 5.0        # ...plus this much per deg/s of speed, so letting go doesn't throw the joint...
 WALL_MAX_MA = 300.0          # ...and at most this much
 
+# ---- teach and replay (issue #25): a sequence of poses (waypoints), played back -----------------
+# Waypoints are joint angles in the model's direction (what JointState.angle gives), so a sequence works on
+# any calibrated arm. Moves are in joint space: every joint follows the same smooth curve (smooth_step), so
+# they all start and arrive together, without a jolt. The console sends each joint its next point on the
+# curve at every reading (~20 a second); one speed unit of the servo (~4.4 deg/s) is too coarse to give
+# each joint its own speed instead.
+TEACH_FORMAT = "roboarm-sequence"
+TEACH_VERSION = 1
+TEACH_DEFAULT_DPS = 30.0     # fastest joint's top speed on a move
+TEACH_MIN_DPS = 5.0
+TEACH_MAX_DPS = 60.0
+TEACH_APPROACH_DPS = 10.0    # the slow move to waypoint 1 before playing, and Go to this pose
+TEACH_GRIP_DPS = 45.0        # the gripper opening or closing at a waypoint
+TEACH_MIN_MOVE_S = 1.0       # shortest move: small moves stay gentle too
+TEACH_LEAD_S = 0.1           # each target is this far ahead on the curve, so the servo keeps up
+TEACH_ARRIVE_DEG = 2.0       # a joint has reached a waypoint this close to it...
+TEACH_LATE_S = 1.5           # ...at most this long after the move's planned end, or the replay stops
+TEACH_GRIP_TIMEOUT_S = 3.0   # the gripper's open / close is done after this even if something stops it
+TEACH_EDGE_DEG = 0.5         # a pose this little past the end of a range is taken as the end
+TEACH_MAX_PAUSE_S = 60.0
+TEACH_MAX_WAYPOINTS = 100
+GRIPPER_ACTIONS = (None, "open", "close")
+
 
 def gravity_torques(deg: list[float]) -> list[float]:
     """Torque gravity puts on each joint [N*m] in a pose (degrees, J1..J4): the torque the motor must
@@ -353,6 +376,141 @@ def write_profile_file(path: str, p: dict) -> None:
         f.write("\n")
 
 
+# ---- teach: the sequence --------------------------------------------------------------------
+# The sequence the Teach tab keeps (also kept on this computer, SEQUENCE_PATH) and saves to a file. The web
+# console reads and writes the same file format.
+SEQUENCE_PATH = os.path.join(os.path.expanduser("~"), ".config", "roboarm", "sequence.json")
+
+
+def smooth_step(u: float) -> tuple[float, float]:
+    """The curve every joint follows on a move, u = 0..1 of the move's time -> (share of the way done, its
+    rate). Starts and stops with no speed and no acceleration; top rate 1.875 at the middle."""
+    u = max(0.0, min(1.0, u))
+    return u * u * u * (10 - 15 * u + 6 * u * u), 30 * u * u * (1 - u) * (1 - u)
+
+
+def move_time(a: dict, b: dict, dps: float) -> float:
+    """Seconds for a move from pose a to pose b (degrees by joint) whose fastest joint peaks at dps."""
+    d = max((abs(b[k] - a[k]) for k in b if k in a), default=0.0)
+    return 0.0 if d < 0.05 else max(TEACH_MIN_MOVE_S, 1.875 * d / dps)
+
+
+def new_waypoint(deg: dict) -> dict:
+    return {"deg": {j.key: round(float(deg[j.key]), 1) for j in JOINTS}, "pause_s": 0.0, "gripper": None}
+
+
+def waypoint_problems(waypoints: list, ranges: dict) -> list[str]:
+    """Waypoints outside the joints' ranges ({key: (lo, hi)}, the arm's st.min_deg..max_deg), in plain words."""
+    out = []
+    for n, w in enumerate(waypoints, 1):
+        for j in JOINTS:
+            lo, hi = ranges.get(j.key, (j.min_deg, j.max_deg))
+            v = w["deg"][j.key]
+            if not lo - 1e-6 <= v <= hi + 1e-6:
+                out.append(f"Waypoint {n}: the {j.name.lower()} at {v:+.1f}° is outside its range "
+                           f"{lo:+.1f}..{hi:+.1f}°. Replace or remove it.")
+    return out
+
+
+class TeachSequence:
+    """The waypoints of the Teach tab, and the changes made to them there. Each waypoint:
+    {"deg": {J1..J4: angle}, "pause_s": seconds to wait there, "gripper": None, "open" or "close"}."""
+
+    def __init__(self, waypoints: list | None = None, speed_dps: float = TEACH_DEFAULT_DPS):
+        self.waypoints = waypoints or []
+        self.speed_dps = speed_dps
+
+    def __len__(self) -> int:
+        return len(self.waypoints)
+
+    def add(self, deg: dict, at: int | None = None) -> int:
+        """Add a pose after waypoint `at` (index), or at the end. -> its index."""
+        if len(self.waypoints) >= TEACH_MAX_WAYPOINTS:
+            raise ValueError(f"A sequence has at most {TEACH_MAX_WAYPOINTS} waypoints.")
+        i = len(self.waypoints) if at is None else max(0, min(len(self.waypoints), at + 1))
+        self.waypoints.insert(i, new_waypoint(deg))
+        return i
+
+    def remove(self, i: int) -> None:
+        del self.waypoints[i]
+
+    def move(self, i: int, d: int) -> int:
+        """Move waypoint i up (d = -1) or down (+1). -> its new index."""
+        k = i + d
+        if not (0 <= i < len(self.waypoints) and 0 <= k < len(self.waypoints)):
+            return i
+        w = self.waypoints
+        w[i], w[k] = w[k], w[i]
+        return k
+
+    def replace(self, i: int, deg: dict) -> None:
+        """New angles for waypoint i; its pause and gripper action stay."""
+        self.waypoints[i]["deg"] = new_waypoint(deg)["deg"]
+
+    def set_pause(self, i: int, s: float) -> None:
+        self.waypoints[i]["pause_s"] = round(max(0.0, min(TEACH_MAX_PAUSE_S, float(s))), 1)
+
+    def set_gripper(self, i: int, action: str | None) -> None:
+        if action not in GRIPPER_ACTIONS:
+            raise ValueError(f"Gripper action must be open, close or none, not {action!r}.")
+        self.waypoints[i]["gripper"] = action
+
+    def clear(self) -> None:
+        self.waypoints = []
+
+    @property
+    def uses_gripper_actions(self) -> bool:
+        """If any waypoint opens or closes the gripper, the gripper moves only there."""
+        return any(w["gripper"] for w in self.waypoints)
+
+    def to_file(self) -> dict:
+        return {"format": TEACH_FORMAT, "version": TEACH_VERSION, "saved": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "speed_dps": self.speed_dps, "waypoints": [dict(w, deg=dict(w["deg"])) for w in self.waypoints]}
+
+
+def check_sequence(p) -> tuple[TeachSequence | None, str]:
+    """A sequence read from a file -> (TeachSequence, "") or (None, what is wrong). Angles must be inside the
+    model's safe ranges; the arm's own, narrower ranges are checked before playing (waypoint_problems)."""
+    if not isinstance(p, dict) or p.get("format") != TEACH_FORMAT:
+        return None, "This is not a RoboArm sequence file."
+    if not isinstance(p.get("version"), int) or p["version"] > TEACH_VERSION:
+        return None, "This sequence was made by a newer version of the console. Update the console first."
+    wps = p.get("waypoints")
+    if not isinstance(wps, list) or len(wps) > TEACH_MAX_WAYPOINTS:
+        return None, f"The file needs a list of at most {TEACH_MAX_WAYPOINTS} waypoints."
+    num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)  # noqa: E731
+    out = []
+    for n, w in enumerate(wps, 1):
+        deg = w.get("deg") if isinstance(w, dict) else None
+        if not isinstance(deg, dict):
+            return None, f"Waypoint {n} has no angles."
+        for j in JOINTS:
+            v = deg.get(j.key)
+            if not num(v) or not j.min_deg <= v <= j.max_deg:
+                return None, (f"Waypoint {n}: the {j.name.lower()}'s angle {v!r} is outside its safe range "
+                              f"{j.min_deg:+.0f}..{j.max_deg:+.0f}°.")
+        pause = w.get("pause_s", 0.0)
+        if not num(pause) or not 0 <= pause <= TEACH_MAX_PAUSE_S:
+            return None, f"Waypoint {n}: the pause must be 0 to {TEACH_MAX_PAUSE_S:.0f} s, not {pause!r}."
+        grip = w.get("gripper")
+        if grip not in GRIPPER_ACTIONS:
+            return None, f"Waypoint {n}: the gripper action must be open, close or none, not {grip!r}."
+        out.append({"deg": {j.key: float(deg[j.key]) for j in JOINTS}, "pause_s": float(pause), "gripper": grip})
+    speed = p.get("speed_dps", TEACH_DEFAULT_DPS)
+    speed = max(TEACH_MIN_DPS, min(TEACH_MAX_DPS, float(speed))) if num(speed) else TEACH_DEFAULT_DPS
+    return TeachSequence(out, speed), ""
+
+
+def read_sequence_file(path: str) -> tuple[TeachSequence | None, str]:
+    try:
+        with open(path) as f:
+            return check_sequence(json.load(f))
+    except FileNotFoundError:
+        return None, f"There is no file {path}."
+    except (OSError, ValueError) as e:
+        return None, f"Could not read {path}: {e}"
+
+
 class Arm:
     def __init__(self, bus: Bus, joints: list[Joint] = JOINTS):
         self.bus = bus
@@ -364,6 +522,7 @@ class Arm:
         self.rec_path: str | None = None
         self.t0 = time.monotonic()
         self.free: dict | None = None   # free move settings and state while it is on
+        self.play: dict | None = None   # the replay of a taught sequence while it runs
         self.dock_pose = dict(DOCK_POSE)
         self.profile = default_profile()
 
@@ -456,6 +615,8 @@ class Arm:
                 events += self._watchdog(st)
             if self.free:
                 events += self._free_move_step()
+            if self.play:
+                events += self._play_step()
             if self.rec_writer:
                 self._record()
         return events
@@ -499,6 +660,7 @@ class Arm:
                 if fb is None:
                     return f"{st.label} does not answer."
                 st.fb = fb
+            self.play = None                             # a replay ends: free move takes the joints over
             free = {"strength": strength, "flip": dict(flip or {}), "last": None, "wall": {}, "sent": {}}
             cur = free_move_currents([s.angle or 0.0 for s in self.states], [0.0] * 4, strength, free["flip"],
                                      self._ranges())
@@ -568,8 +730,11 @@ class Arm:
             free["wall"][key] = wall
         return events
 
-    def _ranges(self) -> dict:
+    def ranges(self) -> dict:
+        """Each joint's range as the console drives it: {key: (st.min_deg, st.max_deg)}."""
         return {s.joint.key: (s.min_deg, s.max_deg) for s in self.states}
+
+    _ranges = ranges
 
     # ---- commands ----
     def _units(self, ma: float) -> int:
@@ -586,7 +751,7 @@ class Arm:
     def stop_all(self) -> None:
         """Emergency stop: motor power off everywhere (broadcast, then each servo to be sure)."""
         with self.lock:
-            self.free = None
+            self.free = self.play = None
             self.bus.w1(BROADCAST_ID, ADDR_TORQUE, 0)
             for st in self.states:
                 st.speed_dps = st.force_ma = 0.0
@@ -770,7 +935,7 @@ class Arm:
             missing = [s.label for s in sts if not s.online]
             if missing:
                 return False, f"Nothing saved: {', '.join(missing)} not connected."
-            self.free = None
+            self.free = self.play = None
             for s in sts:
                 self.bus.w1(s.id, ADDR_TORQUE, 0)
                 s.torque = False
@@ -807,6 +972,7 @@ class Arm:
         if not st.online:
             return False, f"{st.label} is not connected."
         with self.lock:
+            self.play = None
             self.bus.w1(st.id, ADDR_TORQUE, 0)
             st.torque = False
             ok, msg = self.center_here(st, GRIPPER_CLOSED_DEG)
@@ -827,6 +993,7 @@ class Arm:
         if not st.online:
             return False, f"{st.label} is not connected."
         with self.lock:
+            self.play = None
             self.bus.w1(st.id, ADDR_TORQUE, 0)
             st.torque = False
             fb = self.bus.feedback(st.id)
@@ -914,7 +1081,7 @@ class Arm:
             for st in self.states:
                 sign = clean["joints"][st.joint.key]["sign"]
                 if sign != st.joint.sign:
-                    self.free = None
+                    self.free = self.play = None
                     if st.online:
                         self.bus.w1(st.id, ADDR_TORQUE, 0)
                     st.torque = False
@@ -985,7 +1152,7 @@ class Arm:
             if not sets and off is None:
                 continue
             with self.lock:
-                self.free = None
+                self.free = self.play = None
                 self.bus.w1(st.id, ADDR_TORQUE, 0)
                 st.torque = False
             ok = True
@@ -1010,6 +1177,200 @@ class Arm:
         if not done:
             return True, "The servos already hold the values in the file: nothing to write."
         return True, f"Put back into the servos: {', '.join(done)}. Their motors are off."
+
+    # ---- teach and replay ----
+    def pose_now(self) -> tuple[dict | None, str]:
+        """The present pose, to add as a waypoint -> ({J1..J4: deg}, "") or (None, why not). Every joint must
+        be connected and inside its range (st.min_deg..max_deg); within TEACH_EDGE_DEG past an end counts as
+        the end. Works with the motors off and with free move on."""
+        missing = [st.label for st in self.states if not st.online or st.fb is None]
+        if missing:
+            return None, f"Not added: {', '.join(missing)} not connected."
+        out = {}
+        for st in self.states:
+            a, lo, hi = st.angle, st.min_deg, st.max_deg
+            if not lo - TEACH_EDGE_DEG <= a <= hi + TEACH_EDGE_DEG:
+                return None, (f"Not added: the {st.joint.name.lower()} is at {a:+.1f}°, outside its range "
+                              f"{lo:+.1f}..{hi:+.1f}°. Move it inside first.")
+            out[st.joint.key] = round(max(lo, min(hi, a)), 1)
+        return out, ""
+
+    @property
+    def play_on(self) -> bool:
+        return self.play is not None
+
+    @property
+    def play_index(self) -> int | None:
+        """The waypoint the replay is going to or at (index), or None."""
+        p = self.play
+        return p["i"] if p and p["kind"] == "play" else None
+
+    def play_status(self) -> str:
+        """What the replay is doing, in plain words."""
+        p = self.play
+        if p is None:
+            return "Not playing."
+        if p["kind"] == "goto":
+            return "Going slowly to the waypoint's pose."
+        n, i = len(p["wps"]), p["i"] + 1
+        lap = f" (round {p['lap']})" if p["loop"] else ""
+        if p["phase"] == "approach":
+            return f"Going slowly to waypoint 1 of {n}, to start from there."
+        if p["phase"] == "move":
+            return f"Moving to waypoint {i} of {n}{lap}."
+        if p["phase"] == "grip":
+            return f"{'Closing' if p['grip'] == 'close' else 'Opening'} the gripper at waypoint {i}{lap}."
+        left = p["wps"][p["i"]]["pause_s"] - (time.monotonic() - p["t"])
+        return f"Pausing at waypoint {i} ({max(0.0, left):.1f} s left){lap}."
+
+    def start_play(self, waypoints: list, speed_dps: float = TEACH_DEFAULT_DPS, loop: bool = False) -> tuple[bool, str]:
+        """Play a taught sequence: free move ends, every motor switches on holding where it is, the arm goes
+        slowly to waypoint 1, then from waypoint to waypoint at up to speed_dps. Refused if a joint is missing
+        or a waypoint is outside a joint's range. Pressed again while playing: starts again from waypoint 1."""
+        return self._start_play([dict(w, deg=dict(w["deg"])) for w in waypoints], speed_dps, loop, "play")
+
+    def go_to_pose(self, deg: dict) -> tuple[bool, str]:
+        """Go to one pose (a waypoint's), slowly, the gripper included; then hold there."""
+        return self._start_play([new_waypoint(deg)], TEACH_APPROACH_DPS, False, "goto")
+
+    def set_play_speed(self, dps: float) -> None:
+        """New top speed for the replay, from its next move."""
+        if self.play is not None:
+            self.play["speed"] = max(TEACH_MIN_DPS, min(TEACH_MAX_DPS, dps))
+
+    def stop_play(self) -> tuple[bool, str]:
+        """End the replay: every joint holds where it is."""
+        with self.lock:
+            if self.play is None:
+                return True, "Nothing is playing."
+            self.play = None
+            return True, self._hold_all("Replay stopped: the joints hold where they are.")
+
+    def _start_play(self, wps: list, speed: float, loop: bool, kind: str) -> tuple[bool, str]:
+        if not wps:
+            return False, "Add at least one waypoint first."
+        with self.lock:
+            missing = [st.label for st in self.states if not st.online or st.fb is None]
+            if missing:
+                return False, f"Not started: {', '.join(missing)} not connected. Replay needs all four joints."
+            probs = waypoint_problems(wps, self._ranges())
+            if probs:
+                more = f" ({len(probs) - 1} more like it.)" if len(probs) > 1 else ""
+                return False, f"Not started. {probs[0]}{more}"
+            self.play = None
+            if self.free is not None:                    # free move ends first; the shoulder and elbow hold
+                self.free = None
+                self._hold_free_joints("")
+            for st in self.states:
+                if st.mode != MODE_POSITION:
+                    self.set_mode(st, MODE_POSITION)     # motor off first, as for every mode change
+                msg = self.hold(st, True)                # holds where it is: no jump
+                if not st.torque:
+                    return False, f"Not started: {msg}"
+            speed = max(TEACH_MIN_DPS, min(TEACH_MAX_DPS, speed))
+            p = {"kind": kind, "wps": wps, "speed": speed, "loop": loop, "lap": 1, "i": 0, "phase": "approach",
+                 "grips": kind == "play" and any(w["gripper"] for w in wps), "t": time.monotonic(), "grip": None}
+            p["seg"] = self._segment(p, min(speed, TEACH_APPROACH_DPS))
+            self.play = p
+        if kind == "goto":
+            return True, "Going slowly to the waypoint's pose."
+        n = len(wps)
+        how = "in a loop until you press Stop" if loop else "once"
+        return True, (f"Going slowly to waypoint 1 first. Then it plays {n} waypoint{'s' if n > 1 else ''} {how}, "
+                      f"at up to {speed:.0f}°/s.")
+
+    def _segment(self, p: dict, dps: float) -> dict:
+        """A move from where the joints are now to waypoint p["i"]. With gripper actions in the sequence the
+        gripper is left out: it moves only where a waypoint opens or closes it."""
+        target = p["wps"][p["i"]]["deg"]
+        keys = [st.joint.key for st in self.states if not (p["grips"] and st.joint.key == "J4")]
+        a = {k: self.state(k).angle for k in keys}
+        b = {k: target[k] for k in keys}
+        moving = [k for k in keys if abs(b[k] - a[k]) >= 0.05]
+        return {"t0": time.monotonic(), "T": move_time(a, b, dps), "a": a, "b": b, "keys": moving, "sent": {}}
+
+    def _send_segment(self, seg: dict, el: float) -> None:
+        """Each moving joint's next point on the curve: a little ahead (TEACH_LEAD_S), at the curve's speed."""
+        T = seg["T"]
+        for k in seg["keys"]:
+            st = self.state(k)
+            d = seg["b"][k] - seg["a"][k]
+            s, _ = smooth_step((el + TEACH_LEAD_S) / T)
+            _, rate = smooth_step(el / T)
+            q = seg["a"][k] + d * s
+            speed = max(2, dps_to_speed_units(abs(d) * rate / T) + 1)   # at least ~9 deg/s: a joint that lags catches up
+            pos = st.pos_for(q)
+            if seg["sent"].get(k) != (pos, speed):
+                self.bus.move_block(st.id, ACC, pos, self._units(st.strength_ma), speed)
+                seg["sent"][k] = (pos, speed)
+                st.goal_deg = round(q, 1)
+
+    def _hold_all(self, msg: str) -> str:
+        """Every joint whose motor is on holds where it is."""
+        for st in self.states:
+            if st.online and st.torque and st.mode == MODE_POSITION:
+                self.hold(st, True)
+        return msg
+
+    def _play_step(self) -> list[str]:
+        """One replay update, after every reading (~20 a second)."""
+        p = self.play
+        bad = next((st for st in self.states if not st.online or not st.torque or st.mode != MODE_POSITION), None)
+        if bad:
+            self.play = None
+            why = "lost contact" if not bad.online else "switched its motor off" if not bad.torque else "changed mode"
+            return [self._hold_all(f"Replay ended: {bad.label} {why}. The joints still on hold where they are.")]
+        t = time.monotonic()
+        if p["phase"] in ("approach", "move"):
+            seg = p["seg"]
+            el = t - seg["t0"]
+            if seg["T"] > 0:
+                self._send_segment(seg, el)
+            if el < seg["T"]:
+                return []
+            off = {k: abs(self.state(k).angle - seg["b"][k]) for k in seg["keys"] if k != "J4"}
+            worst = max(off, key=off.get, default=None)
+            if worst is not None and off[worst] > TEACH_ARRIVE_DEG:
+                if el <= seg["T"] + TEACH_LATE_S:
+                    return []
+                self.play = None
+                st = self.state(worst)
+                where = "the pose" if p["kind"] == "goto" else f"waypoint {p['i'] + 1}"
+                return [self._hold_all(
+                    f"Replay stopped: the {st.joint.name.lower()} did not reach {where} (it is {off[worst]:.0f}° "
+                    "away). Something may be in the way, or its strength limit (tab 3) is too low. "
+                    "The joints hold where they are.")]
+            wp = p["wps"][p["i"]]
+            if p["kind"] == "play" and wp["gripper"]:
+                st = self.state("J4")
+                p.update(phase="grip", grip=wp["gripper"], t=t,
+                         grip_to=st.max_deg if wp["gripper"] == "close" else st.min_deg)
+                st.goal_deg = p["grip_to"]
+                self.bus.move_block(st.id, ACC, st.pos_for(p["grip_to"]), self._units(st.strength_ma),
+                                    dps_to_speed_units(TEACH_GRIP_DPS))
+                return []
+            p.update(phase="pause", t=t)
+        if p["phase"] == "grip":
+            st = self.state("J4")
+            el = t - p["t"]
+            stuck = el > 0.5 and abs(st.speed_dps_now or 0.0) < 1.0     # closed on something
+            if abs(st.angle - p["grip_to"]) > TEACH_ARRIVE_DEG and not stuck and el < TEACH_GRIP_TIMEOUT_S:
+                return []
+            p.update(phase="pause", t=t)
+        if p["phase"] == "pause":
+            if t - p["t"] < p["wps"][p["i"]]["pause_s"]:
+                return []
+            if p["kind"] == "goto":
+                self.play = None
+                return ["Arrived: the arm holds at the waypoint's pose."]
+            if p["i"] + 1 >= len(p["wps"]):
+                if not p["loop"]:
+                    self.play = None
+                    return [f"Replay finished: the arm holds at waypoint {len(p['wps'])}."]
+                p["lap"] += 1
+            p["i"] = (p["i"] + 1) % len(p["wps"])
+            p.update(phase="move", seg=self._segment(p, p["speed"]))
+        return []
 
     # ---- settings ----
     def read_settings(self, sid: int) -> dict[str, float] | None:
@@ -1094,7 +1455,7 @@ class Arm:
     # ---- shutdown ----
     def shutdown(self, relax: bool) -> None:
         with self.lock:
-            self.free = None
+            self.free = self.play = None
             self.stop_recording()
             if not relax:
                 return
