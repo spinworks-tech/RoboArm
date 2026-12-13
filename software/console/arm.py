@@ -31,12 +31,17 @@ class Joint:
     id: int           # servo ID on the bus
     min_deg: float    # safe range, from the MuJoCo model
     max_deg: float
+    sign: int = 1     # -1: the servo counts its angle the other way round to the MuJoCo model (see below)
 
 
+# Every angle, speed and current in this file is in the MuJoCo model's direction: + on screen turns a joint
+# the way + turns it in the simulator. The shoulder and elbow servos are mounted so that they count the
+# other way (measured on the arm in the calibration dock, 2026-12-13: shoulder +46, elbow -133 deg where
+# the model has -50 and +130), so Joint.sign = -1 flips them at the servo. Nothing in the servo changes.
 JOINTS = [
     Joint("J1", "Base", "turns the whole arm left and right", 1, -180.0, 180.0),
-    Joint("J2", "Shoulder", "tilts the upper arm forward and back", 2, -120.0, 120.0),
-    Joint("J3", "Elbow", "bends the forearm", 3, -149.0, 149.0),
+    Joint("J2", "Shoulder", "tilts the upper arm forward and back", 2, -120.0, 120.0, sign=-1),
+    Joint("J3", "Elbow", "bends the forearm", 3, -149.0, 149.0, sign=-1),
     Joint("J4", "Gripper", "opens and closes the fingers", 4, -79.8, 71.4),
 ]
 
@@ -120,16 +125,17 @@ def add_sim_gravity(servos, scale: float = 1.0) -> None:
     by_id = {s.sid: s for s in servos}
 
     def angles():
-        return [deg_from_pos(by_id[j.id].present()) if j.id in by_id else 0.0 for j in JOINTS]
+        return [j.sign * deg_from_pos(by_id[j.id].present()) if j.id in by_id else 0.0 for j in JOINTS]
 
     for i, j in enumerate(JOINTS):
         if j.id in by_id and j.key in FREE_JOINTS:
-            by_id[j.id].load_ma = lambda i=i: scale * gravity_torques(angles())[i] / KT_NM_PER_A * 1000.0
+            by_id[j.id].load_ma = lambda i=i, sg=j.sign: sg * scale * gravity_torques(angles())[i] / KT_NM_PER_A * 1000.0
 
 
-def current_units(ma: float) -> int:
-    """Force setpoint for the servo: mA towards + angles -> signed register units (see CURRENT_SIGN)."""
-    return int(round(CURRENT_SIGN * ma / MA_PER_UNIT))
+def current_units(ma: float, sign: int = 1) -> int:
+    """Force setpoint for the servo: mA towards + angles (the joint's sign) -> signed register units
+    (see CURRENT_SIGN)."""
+    return int(round(CURRENT_SIGN * sign * ma / MA_PER_UNIT))
 
 
 def deg_from_pos(pos: int) -> float:
@@ -165,11 +171,20 @@ class JointState:
 
     @property
     def angle(self) -> float | None:
-        return deg_from_pos(self.fb.pos) if self.fb else None
+        return self.joint.sign * deg_from_pos(self.fb.pos) if self.fb else None
 
     @property
     def speed_dps_now(self) -> float | None:
-        return speed_units_to_dps(self.fb.speed) if self.fb else None
+        return self.joint.sign * speed_units_to_dps(self.fb.speed) if self.fb else None
+
+    @property
+    def current_now(self) -> float | None:
+        """The motor's current, mA, + when it pushes towards + angles."""
+        return CURRENT_SIGN * self.joint.sign * self.fb.current if self.fb else None
+
+    def pos_for(self, deg: float) -> int:
+        """Angle (model direction) -> the servo's position."""
+        return pos_from_deg(self.joint.sign * deg)
 
     @property
     def label(self) -> str:
@@ -370,7 +385,7 @@ class Arm:
             for st in sts:
                 self.set_mode(st, MODE_CURRENT)          # motor off first, as for every mode change
                 ma = cur[st.joint.key][0]
-                self.bus.w2(st.id, ADDR_GOAL_CURRENT, enc_sm(current_units(ma)))
+                self.bus.w2(st.id, ADDR_GOAL_CURRENT, enc_sm(current_units(ma, st.joint.sign)))
                 st.torque = self.bus.w1(st.id, ADDR_TORQUE, 1)
                 st.force_ma = free["sent"][st.joint.key] = ma
             base = self.state("J1")
@@ -426,7 +441,7 @@ class Arm:
             key = st.joint.key
             ma, wall = cur[key]
             if ma != free["sent"].get(key):
-                self.bus.w2(st.id, ADDR_GOAL_CURRENT, enc_sm(current_units(ma)))
+                self.bus.w2(st.id, ADDR_GOAL_CURRENT, enc_sm(current_units(ma, st.joint.sign)))
                 free["sent"][key] = st.force_ma = ma
             if wall and not free["wall"].get(key):
                 events.append(f"{st.label} is near the end of its safe range: it pushes back.")
@@ -506,15 +521,15 @@ class Arm:
             note = "" if clamped == deg else f" (limited to the safe range {j.min_deg:+.0f}..{j.max_deg:+.0f} deg)"
             if st.mode != MODE_POSITION or not st.torque:
                 return f"Target set to {st.goal_deg:+.1f} deg{note}. Press Hold to power the motor."
-            self.bus.move_block(st.id, ACC, pos_from_deg(clamped), self._units(st.strength_ma),
+            self.bus.move_block(st.id, ACC, st.pos_for(clamped), self._units(st.strength_ma),
                                 self._move_units(st))
             return f"{st.label} moving to {st.goal_deg:+.1f} deg{note}."
 
     def set_speed(self, st: JointState, dps: float) -> str:
         with self.lock:
             dps = max(-MAX_SPEED_DPS, min(MAX_SPEED_DPS, dps))
-            units = dps_to_speed_units(dps)
-            st.speed_dps = speed_units_to_dps(units)      # what the servo can really do
+            units = dps_to_speed_units(st.joint.sign * dps)
+            st.speed_dps = st.joint.sign * speed_units_to_dps(units)   # what the servo can really do
             if st.mode != MODE_SPEED or not st.torque:
                 return f"Speed set to {st.speed_dps:+.1f} deg/s. Press Hold to power the motor."
             self.bus.move_block(st.id, ACC, 0, self._units(st.strength_ma), units)
@@ -528,7 +543,7 @@ class Arm:
             st.force_ma = units * MA_PER_UNIT
             if st.mode != MODE_CURRENT or not st.torque:
                 return f"Force set to {st.force_ma:+.0f} mA. Press Hold to power the motor."
-            self.bus.w2(st.id, ADDR_GOAL_CURRENT, enc_sm(CURRENT_SIGN * units))
+            self.bus.w2(st.id, ADDR_GOAL_CURRENT, enc_sm(CURRENT_SIGN * st.joint.sign * units))
             return f"{st.label} pushing with {st.force_ma:+.0f} mA."
 
     def set_move_speed(self, st: JointState, dps: float) -> None:
@@ -583,7 +598,8 @@ class Arm:
                 if fb is None:
                     self.bus.w2(sid, ADDR_OFFSET, orig)
                     return False, f"{st.label} stopped answering; offset left unchanged."
-                goal = CENTER + deg_to_steps(target_deg)
+                sg = st.joint.sign
+                goal = CENTER + deg_to_steps(sg * target_deg)
                 d = (fb.pos - goal + STEPS_PER_REV // 2) % STEPS_PER_REV - STEPS_PER_REV // 2  # -2048..2047
                 found = None
                 if abs(d) <= 1:
@@ -598,7 +614,7 @@ class Arm:
                         self.bus.w2(sid, ADDR_OFFSET, raw)
                         time.sleep(0.05)
                         fb = self.bus.feedback(sid)
-                        if fb and abs(deg_from_pos(fb.pos) - target_deg) <= 3 * DEG_PER_STEP:
+                        if fb and abs(sg * deg_from_pos(fb.pos) - target_deg) <= 3 * DEG_PER_STEP:
                             found = (raw, how)
                             break
                 if found is None:
@@ -646,7 +662,7 @@ class Arm:
             bad = []
             for s in sts:
                 fb = self.bus.feedback(s.id)
-                if fb is None or abs(deg_from_pos(fb.pos) - pose[s.joint.key]) > 3 * DEG_PER_STEP:
+                if fb is None or abs(s.joint.sign * deg_from_pos(fb.pos) - pose[s.joint.key]) > 3 * DEG_PER_STEP:
                     bad.append(s.label)
                 else:
                     s.fb = fb
@@ -691,7 +707,7 @@ class Arm:
             if fb is None:
                 return False, f"{st.label} does not answer."
             st.fb = fb
-            a = deg_from_pos(fb.pos)
+            a = st.angle
             travel = GRIPPER_CLOSED_DEG - a
             if travel < GRIPPER_TRAVEL_DEG / 2:
                 return False, (f"Gripper: it reads {a:+.1f} deg, only {travel:.0f} deg from closed. Open it fully "
@@ -743,11 +759,21 @@ class Arm:
         for s in SETTINGS:
             raw = d[s.addr] if s.size == 1 else u16(d, s.addr)
             out[s.key] = s.to_user(raw)
+        if self._sign(sid) < 0:      # a reversed joint: the servo's highest angle is the arm's lowest
+            out["min_angle"], out["max_angle"] = -out["max_angle"], -out["min_angle"]
         return out
 
+    def _sign(self, sid: int) -> int:
+        return next((st.joint.sign for st in self.states if st.id == sid), 1)
+
     def write_settings(self, sid: int, values: dict[str, float]) -> tuple[bool, str]:
+        names = ", ".join(SETTINGS_BY_KEY[k].label for k in values)
+        to_servo = dict(values)
+        if self._sign(sid) < 0:
+            flip = {"min_angle": "max_angle", "max_angle": "min_angle"}
+            to_servo = {flip.get(k, k): (-v if k in flip else v) for k, v in values.items()}
         writes, live = [], []
-        for key, value in values.items():
+        for key, value in to_servo.items():
             s = SETTINGS_BY_KEY[key]
             if not s.lo <= value <= s.hi:
                 return False, f"{s.label}: {value} is outside {s.lo:g}..{s.hi:g} {s.unit}."
@@ -771,7 +797,6 @@ class Arm:
                 if st.id == sid and "prot_current" in values:
                     st.prot_ma = values["prot_current"]
                     st.strength_ma = min(st.strength_ma, st.prot_ma)
-        names = ", ".join(SETTINGS_BY_KEY[k].label for k in values)
         return ok, (f"Saved to servo ID {sid}: {names}." if ok else f"Some writes to ID {sid} failed.")
 
     # ---- recording ----

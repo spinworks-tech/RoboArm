@@ -66,7 +66,7 @@ def try_current(arm, st, ma):
     Returns (moved deg, the servo's current in the same convention, seconds)."""
     arm.poll()
     a0 = st.angle
-    units = current_units(ma)                    # the HD1910M turns against the sign: see CURRENT_SIGN
+    units = current_units(ma, st.joint.sign)     # the HD1910M turns against the sign: see CURRENT_SIGN
     with arm.lock:                               # as fast as possible: the motor is off in between
         arm.bus.w1(st.id, ADDR_TORQUE, 0)
         arm.bus.w1(st.id, 33, MODE_CURRENT)
@@ -78,7 +78,7 @@ def try_current(arm, st, ma):
     end = t0 + TRY_S
     while time.monotonic() < end:
         arm.poll()
-        readings.append(CURRENT_SIGN * st.fb.current)
+        readings.append(st.current_now)
         if abs(st.angle - a0) > MAX_MOVE_DEG:
             break
         j = st.joint

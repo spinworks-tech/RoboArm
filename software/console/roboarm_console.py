@@ -703,7 +703,7 @@ class RoboArmConsole(App):
             for i, f, mode in rows:
                 j = JOINT_BY_ID.get(i)
                 t.add_row(str(i), f"{j.key} {j.name}" if j else "[yellow]no joint uses this ID[/]",
-                          f"{deg_from_pos(f.pos):+.1f}°" if f else "—", f"{f.volt:.1f} V" if f else "—",
+                          f"{(j.sign if j else 1) * deg_from_pos(f.pos):+.1f}°" if f else "—", f"{f.volt:.1f} V" if f else "—",
                           f"{f.temp} °C" if f else "—", mode_name(mode))
             if not rows:
                 self.say("[yellow]No servo found.[/] Is the 6 V power on? If two servos share an ID, neither "
@@ -812,7 +812,7 @@ def check(arm: Arm) -> None:
         print(f"  mode: {mode_name(bus.r1(i, ADDR_MODE))}   motor: {'ON' if bus.r1(i, ADDR_TORQUE) else 'off'}")
         if f:
             probs = ", ".join(status_problems(f.status)) or "none"
-            print(f"  angle {deg_from_pos(f.pos):+.1f} deg (raw {f.pos})   supply {f.volt:.1f} V   "
+            print(f"  angle {(j.sign if j else 1) * deg_from_pos(f.pos):+.1f} deg (raw {f.pos})   supply {f.volt:.1f} V   "
                   f"temp {f.temp} C   current {f.current:.0f} mA   problems: {probs}")
         print(f"  position offset register (raw): {bus.r2(i, ADDR_OFFSET)}")
         for s in SETTINGS:

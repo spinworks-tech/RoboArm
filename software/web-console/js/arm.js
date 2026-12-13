@@ -14,11 +14,15 @@ import {
 } from './hd1910.js';
 import { GRAVITY_MODEL } from './gravity-model.js';
 
+// Every angle, speed and current here is in the MuJoCo model's direction: + on screen turns a joint the way +
+// turns it in the simulator. The shoulder and elbow servos are mounted so that they count the other way
+// (measured on the arm in the calibration dock, 2026-12-13: shoulder +46, elbow -133° where the model has
+// -50 and +130), so sign: -1 flips them at the servo. Nothing in the servo changes.
 export const JOINTS = [
-  { key: 'J1', name: 'Base', role: 'turns the whole arm left and right', id: 1, minDeg: -180, maxDeg: 180 },
-  { key: 'J2', name: 'Shoulder', role: 'tilts the upper arm forward and back', id: 2, minDeg: -120, maxDeg: 120 },
-  { key: 'J3', name: 'Elbow', role: 'bends the forearm', id: 3, minDeg: -149, maxDeg: 149 },
-  { key: 'J4', name: 'Gripper', role: 'opens and closes the fingers', id: 4, minDeg: -79.8, maxDeg: 71.4 },
+  { key: 'J1', name: 'Base', role: 'turns the whole arm left and right', id: 1, minDeg: -180, maxDeg: 180, sign: 1 },
+  { key: 'J2', name: 'Shoulder', role: 'tilts the upper arm forward and back', id: 2, minDeg: -120, maxDeg: 120, sign: -1 },
+  { key: 'J3', name: 'Elbow', role: 'bends the forearm', id: 3, minDeg: -149, maxDeg: 149, sign: -1 },
+  { key: 'J4', name: 'Gripper', role: 'opens and closes the fingers', id: 4, minDeg: -79.8, maxDeg: 71.4, sign: 1 },
 ];
 
 export const MODE_LABELS = {
@@ -97,15 +101,15 @@ export function freeMoveCurrents(deg, dps, { strength = 1, flip = {} } = {}) {
  *  in the demo and the tests. scale > 1: the "real" arm is heavier than the model. */
 export function addSimGravity(servos, { scale = 1 } = {}) {
   const byId = (id) => servos.find((s) => s.sid === id);
-  const angles = () => JOINTS.map((j) => { const s = byId(j.id); return s ? degFromPos(s.present()) : 0; });
+  const angles = () => JOINTS.map((j) => { const s = byId(j.id); return s ? j.sign * degFromPos(s.present()) : 0; });
   JOINTS.forEach((j, i) => {
     const s = byId(j.id);
-    if (s && FREE_JOINTS.includes(j.key)) s.loadMa = () => ((scale * gravityTorques(angles())[i]) / KT_NM_PER_A) * 1000;
+    if (s && FREE_JOINTS.includes(j.key)) s.loadMa = () => ((j.sign * scale * gravityTorques(angles())[i]) / KT_NM_PER_A) * 1000;
   });
 }
 
-/** Force setpoint for the servo: mA towards + angles -> signed register units (see CURRENT_SIGN). */
-export const currentUnits = (ma) => Math.round((CURRENT_SIGN * ma) / MA_PER_UNIT) || 0;
+/** Force setpoint for the servo: mA towards + angles (the joint's sign) -> signed register units (see CURRENT_SIGN). */
+export const currentUnits = (ma, sign = 1) => Math.round((CURRENT_SIGN * sign * ma) / MA_PER_UNIT) || 0;
 
 const r1dp = (x) => Math.round(x * 10) / 10;
 const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
@@ -141,8 +145,12 @@ export class JointState {
     this.peakMa = 0;
   }
 
-  get angle() { return this.fb ? degFromPos(this.fb.pos) : null; }
-  get speedDpsNow() { return this.fb ? speedUnitsToDps(this.fb.speed) : null; }
+  get angle() { return this.fb ? this.joint.sign * degFromPos(this.fb.pos) : null; }
+  get speedDpsNow() { return this.fb ? this.joint.sign * speedUnitsToDps(this.fb.speed) : null; }
+  /** The motor's current, mA, + when it pushes towards + angles. */
+  get currentNow() { return this.fb ? CURRENT_SIGN * this.joint.sign * this.fb.current : null; }
+  /** Angle (model direction) -> the servo's position. */
+  posFor(deg) { return posFromDeg(this.joint.sign * deg); }
   get label() { return `${this.joint.key} ${this.joint.name}`; }
 }
 
@@ -324,7 +332,7 @@ export class Arm {
       for (const st of sts) {
         await this._setMode(st, MODE_CURRENT);          // motor off first, as for every mode change
         const { ma } = cur[st.joint.key];
-        await this.bus.w2(st.id, ADDR_GOAL_CURRENT, encSm(currentUnits(ma)));
+        await this.bus.w2(st.id, ADDR_GOAL_CURRENT, encSm(currentUnits(ma, st.joint.sign)));
         if (this.stops !== stops) return 'Free move not started, because STOP was pressed.';
         st.torque = await this.bus.w1(st.id, ADDR_TORQUE, 1);
         st.forceMa = ma;
@@ -384,7 +392,7 @@ export class Arm {
     for (const st of sts) {
       const key = st.joint.key, c = cur[key];
       if (c.ma !== free.sent[key]) {
-        await this.bus.w2(st.id, ADDR_GOAL_CURRENT, encSm(currentUnits(c.ma)));
+        await this.bus.w2(st.id, ADDR_GOAL_CURRENT, encSm(currentUnits(c.ma, st.joint.sign)));
         free.sent[key] = st.forceMa = c.ma;
       }
       if (c.wall && !free.wall[key]) events.push(`${st.label} is near the end of its safe range: it pushes back.`);
@@ -481,7 +489,7 @@ export class Arm {
     if (st.mode !== MODE_POSITION || !st.torque) {
       return `Target set to ${sgn(st.goalDeg)}°${note}. Press Hold to power the motor.`;
     }
-    await this.bus.moveBlock(st.id, ACC, posFromDeg(clamped), this._units(st.strengthMa), this._moveUnits(st));
+    await this.bus.moveBlock(st.id, ACC, st.posFor(clamped), this._units(st.strengthMa), this._moveUnits(st));
     return `${st.label} moving to ${sgn(st.goalDeg)}°${note}.`;
   }
 
@@ -489,8 +497,8 @@ export class Arm {
 
   async _setSpeed(st, dps) {
     dps = clamp(dps, -MAX_SPEED_DPS, MAX_SPEED_DPS);
-    const units = dpsToSpeedUnits(dps);
-    st.speedDps = speedUnitsToDps(units);         // what the servo can really do
+    const units = dpsToSpeedUnits(st.joint.sign * dps);
+    st.speedDps = st.joint.sign * speedUnitsToDps(units) + 0;   // what the servo can really do (+0: no -0)
     if (st.mode !== MODE_SPEED || !st.torque) {
       return `Speed set to ${sgn(st.speedDps)}°/s. Press Hold to power the motor.`;
     }
@@ -507,7 +515,7 @@ export class Arm {
       if (st.mode !== MODE_CURRENT || !st.torque) {
         return `Force set to ${sgn(st.forceMa, 0)} mA. Press Hold to power the motor.`;
       }
-      await this.bus.w2(st.id, ADDR_GOAL_CURRENT, encSm(CURRENT_SIGN * units));
+      await this.bus.w2(st.id, ADDR_GOAL_CURRENT, encSm(CURRENT_SIGN * st.joint.sign * units));
       return `${st.label} pushing with ${sgn(st.forceMa, 0)} mA.`;
     });
   }
@@ -611,7 +619,7 @@ export class Arm {
         await w2(ADDR_OFFSET, orig);
         return [false, `${st.label} stopped answering; offset left unchanged.`];
       }
-      const goal = CENTER + degToSteps(targetDeg);
+      const goal = CENTER + degToSteps(st.joint.sign * targetDeg);
       d = mod(pos - goal + STEPS_PER_REV / 2, STEPS_PER_REV) - STEPS_PER_REV / 2;   // -2048..2047 steps
       if (Math.abs(d) <= 1) {
         found = [0, 'none needed'];
@@ -625,7 +633,7 @@ export class Arm {
           await w2(ADDR_OFFSET, raw);
           await sleep(50);
           const p = await presentPos();
-          if (p !== null && Math.abs(degFromPos(p) - targetDeg) <= 3 * DEG_PER_STEP) {
+          if (p !== null && Math.abs(st.joint.sign * degFromPos(p) - targetDeg) <= 3 * DEG_PER_STEP) {
             found = [raw, how];
             break;
           }
@@ -686,7 +694,7 @@ export class Arm {
       const bad = [];
       for (const s of sts) {
         const fb = await this.bus.feedback(s.id);
-        if (!fb || Math.abs(degFromPos(fb.pos) - pose[s.joint.key]) > 3 * DEG_PER_STEP) bad.push(s.label);
+        if (!fb || Math.abs(s.joint.sign * degFromPos(fb.pos) - pose[s.joint.key]) > 3 * DEG_PER_STEP) bad.push(s.label);
         else s.fb = fb;
       }
       if (bad.length) {
@@ -731,7 +739,7 @@ export class Arm {
       const fb = await this.bus.feedback(st.id);
       if (!fb) return [false, `${st.label} does not answer.`];
       st.fb = fb;
-      const a = degFromPos(fb.pos);
+      const a = st.angle;
       const travel = GRIPPER_CLOSED_DEG - a;
       if (travel < GRIPPER_TRAVEL_DEG / 2) {
         return [false, `Gripper: it reads ${sgn(r1dp(a))}°, only ${travel.toFixed(0)}° from closed. Open it fully and press Save open again. (Save closed first, with the gripper closed tight.)`];
@@ -779,8 +787,13 @@ export class Arm {
     if (d === null) return null;
     const out = {};
     for (const s of SETTINGS) out[s.key] = s.toUser(s.size === 1 ? d[s.addr] : u16(d, s.addr));
+    if (this._sign(sid) < 0) {   // a reversed joint: the servo's highest angle is the arm's lowest
+      [out.min_angle, out.max_angle] = [-out.max_angle + 0, -out.min_angle + 0];
+    }
     return out;
   }
+
+  _sign(sid) { return this.states.find((s) => s.id === sid)?.joint.sign ?? 1; }
 
   /** values: { key: user value }. Resolves to [ok, message]. */
   writeSettings(sid, values) { return this.lock.run(() => this._writeSettings(sid, values)); }
@@ -788,7 +801,12 @@ export class Arm {
   async _writeSettings(sid, values) {
     {
       const writes = [], live = [];
-      for (const [key, value] of Object.entries(values)) {
+      let toServo = values;
+      if (this._sign(sid) < 0) {
+        const flip = { min_angle: 'max_angle', max_angle: 'min_angle' };
+        toServo = Object.fromEntries(Object.entries(values).map(([k, v]) => (k in flip ? [flip[k], -v + 0] : [k, v])));
+      }
+      for (const [key, value] of Object.entries(toServo)) {
         const s = SETTINGS_BY_KEY[key];
         if (!(value >= s.lo && value <= s.hi)) return [false, `${s.label}: ${value} is outside ${s.lo}..${s.hi} ${s.unit}.`];
         const raw = s.toRaw(value);

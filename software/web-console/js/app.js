@@ -307,7 +307,7 @@ function renderScan() {
       <td><input type="radio" name="scan-pick" ${i === ui.scanSel ? 'checked' : ''} aria-label="select ID ${r.id}"></td>
       <td><strong>${r.id}</strong></td>
       <td>${j ? `${j.key} ${j.name}` : '<span class="h-warn">no joint uses this ID</span>'}</td>
-      <td>${f ? `${sgn(degFromPos(f.pos))}°` : '—'}</td>
+      <td>${f ? `${sgn((j?.sign ?? 1) * degFromPos(f.pos))}°` : '—'}</td>
       <td>${f ? `${f.volt.toFixed(1)} V` : '—'}</td>
       <td>${f ? `${f.temp} °C` : '—'}</td>
       <td>${esc(modeName(r.mode))}</td></tr>`;

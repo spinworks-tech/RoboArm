@@ -2,7 +2,6 @@
 // and stays where it is left. The logic is in arm.js (startFreeMove, freeMoveCurrents); this file
 // only draws the tab. Strength and the "push the other way" choices are remembered in the browser.
 import { FREE_JOINTS, JOINTS, KT_NM_PER_A, gravityTorques } from './arm.js';
-import { CURRENT_SIGN } from './hd1910.js';
 
 // v2: the servos' reversed current direction is now built in (CURRENT_SIGN), so ticks saved
 // before that (v1) would reverse it a second time: they are not read
@@ -142,7 +141,7 @@ export function createFreePanel({ root, getArm, run, say, ask }) {
       cell('angle').textContent = live ? `${sgn(st.angle, 1)}°` : 'not connected';
       const free = FREE_JOINTS.includes(j.key);
       cell('need').textContent = free && live ? `${sgn((tau[i] / KT_NM_PER_A) * 1000)} mA` : free ? '—' : 'none';
-      cell('now').textContent = live ? `${sgn(CURRENT_SIGN * st.fb.current)} mA` : '—';
+      cell('now').textContent = live ? `${sgn(st.currentNow)} mA` : '—';
       let does = '—';
       if (on) {
         if (j.key === 'J1') does = st.torque ? 'Holding' : 'Turns freely (motor off)';

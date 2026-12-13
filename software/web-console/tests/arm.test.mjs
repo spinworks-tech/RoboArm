@@ -26,6 +26,10 @@ const STACKS = {
   },
 };
 
+/** The servo's position for a joint angle in the model's direction (the shoulder and elbow count the
+ *  other way: joint.sign). */
+const raw = (key, deg) => posFromDeg(JOINTS.find((j) => j.key === key).sign * deg);
+
 async function settle(arm, secs) {
   const events = [];
   const end = now() + secs;
@@ -166,14 +170,14 @@ for (const [stackName, makeTransport] of Object.entries(STACKS)) {
       assert.ok(ok, msg);
       for (const [k, deg] of Object.entries(DOCK_POSE)) {
         const st = arm.state(k);
-        assert.ok(Math.abs(degFromPos((await arm.bus.feedback(st.id)).pos) - deg) <= 0.2, k);
+        assert.ok(Math.abs(st.joint.sign * degFromPos((await arm.bus.feedback(st.id)).pos) - deg) <= 0.2, k);
         assert.ok(!st.torque);
       }
       assert.equal(t.servos[3].r2(ADDR_OFFSET), 0);              // the gripper is not changed
       assert.equal((await arm.bus.feedback(4)).pos, 3000);
       [ok, msg] = await arm.centerAllHere(true);                  // pressed again in the same place
       assert.ok(ok, msg);
-      assert.ok(Math.abs(degFromPos((await arm.bus.feedback(3)).pos) - DOCK_POSE.J3) <= 0.2);
+      assert.ok(Math.abs(-degFromPos((await arm.bus.feedback(3)).pos) - DOCK_POSE.J3) <= 0.2);   // the elbow counts the other way
     });
 
     test('the dock pose is inside the safe ranges', () => {
@@ -258,7 +262,7 @@ for (const [stackName, makeTransport] of Object.entries(STACKS)) {
     });
 
     test('speed mode stops at the limit', async () => {
-      const { arm } = await makeArm([new SimServo(2, { startPos: posFromDeg(100) })]);
+      const { arm } = await makeArm([new SimServo(2, { startPos: raw('J2', 100) })]);
       const st = arm.state('J2');
       await arm.setMode(st, MODE_SPEED);
       await arm.hold(st, true);
@@ -271,7 +275,7 @@ for (const [stackName, makeTransport] of Object.entries(STACKS)) {
 
     test('force mode: + pushes towards + angles, and stops before the end of the range', async () => {
       // the simulated servo, like the HD1910M, turns the opposite way to the current's sign
-      const { arm } = await makeArm([new SimServo(2, { startPos: posFromDeg(100) })]);
+      const { arm } = await makeArm([new SimServo(2, { startPos: raw('J2', 100) })]);
       const st = arm.state('J2');
       await arm.setMode(st, MODE_CURRENT);
       await arm.hold(st, true);
@@ -312,14 +316,37 @@ for (const [stackName, makeTransport] of Object.entries(STACKS)) {
     });
 
     test('settings round trip', async () => {
-      const { arm, t } = await makeArm([new SimServo(2)]);
-      let s = await arm.readSettings(2);
+      const { arm, t } = await makeArm([new SimServo(4)]);
+      let s = await arm.readSettings(4);
       assert.ok(s.kp === 32 && s.min_angle === -180 && s.max_angle >= 179.9);
-      const [ok] = await arm.writeSettings(2, { kp: 40, max_angle: 90, prot_current: 1300 });
+      const [ok] = await arm.writeSettings(4, { kp: 40, max_angle: 90, prot_current: 1300 });
       assert.ok(ok);
-      s = await arm.readSettings(2);
+      s = await arm.readSettings(4);
       assert.ok(s.kp === 40 && s.max_angle === 90 && s.prot_current === 1300, JSON.stringify(s));
       assert.equal(t.servos[0].mem[ADDR_KP_LIVE], 40);      // applied at once, not only after power-off
+    });
+
+    test('angle limits of a reversed joint', async () => {
+      const { arm, t } = await makeArm([new SimServo(2)]);
+      let [ok, msg] = await arm.writeSettings(2, { min_angle: -100, max_angle: 60 });
+      assert.ok(ok, msg);
+      const s = await arm.readSettings(2);
+      assert.ok(s.min_angle === -100 && s.max_angle === 60, JSON.stringify(s));
+      assert.equal(t.servos[0].r2(ADDR_MIN_ANGLE), posFromDeg(-60));
+      assert.equal(t.servos[0].r2(ADDR_MAX_ANGLE), posFromDeg(100));
+      [ok, msg] = await arm.writeSettings(2, { max_angle: -110 });
+      assert.ok(!ok && msg.includes('below'), msg);
+    });
+
+    test('the shoulder and elbow count the other way', async () => {
+      // measured in the dock (2026-12-13): the servos read shoulder +46, elbow -133 where the model has about -50, +130
+      const { arm, t } = await makeArm([new SimServo(2, { startPos: posFromDeg(46.1) }), new SimServo(3, { startPos: posFromDeg(-133.3) })]);
+      const j2 = arm.state('J2'), j3 = arm.state('J3');
+      assert.ok(Math.abs(j2.angle + 46.1) < 0.1 && Math.abs(j3.angle - 133.3) < 0.1);
+      await arm.hold(j2, true);
+      await arm.goTo(j2, -30);
+      await settle(arm, 1.0);
+      assert.ok(Math.abs(t.servos[0].present() - posFromDeg(30)) <= 2 && Math.abs(j2.angle + 30) < 0.3, String(j2.angle));
     });
 
     test('settings validation', async () => {
@@ -355,8 +382,8 @@ for (const [stackName, makeTransport] of Object.entries(STACKS)) {
 
     // free move: J2 straight out in front, J3 straight
     async function freeArm({ scale = 1 } = {}) {
-      const servos = [new SimServo(1, { startPos: posFromDeg(20) }), new SimServo(2, { startPos: posFromDeg(-90) }),
-        new SimServo(3, { startPos: posFromDeg(0) }), new SimServo(4)];
+      const servos = [new SimServo(1, { startPos: raw('J1', 20) }), new SimServo(2, { startPos: raw('J2', -90) }),
+        new SimServo(3, { startPos: raw('J3', 0) }), new SimServo(4)];
       const x = await makeArm(servos);
       addSimGravity(x.t.servos, { scale });
       return x;
@@ -379,8 +406,8 @@ for (const [stackName, makeTransport] of Object.entries(STACKS)) {
     test('free move: moved by hand, it stays at the new pose', async () => {
       const { arm, t } = await freeArm();
       await arm.startFreeMove();
-      t.servos[1].raw = posFromDeg(-40);                  // the hand moves the shoulder
-      t.servos[2].raw = posFromDeg(-70);                  // and the elbow
+      t.servos[1].raw = raw('J2', -40);                   // the hand moves the shoulder
+      t.servos[2].raw = raw('J3', -70);                   // and the elbow
       await settle(arm, 0.5);
       assert.ok(Math.abs(arm.state('J2').angle + 40) < 1 && Math.abs(arm.state('J3').angle + 70) < 1);
       assert.ok(arm.freeMoveOn);

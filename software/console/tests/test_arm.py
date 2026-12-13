@@ -22,6 +22,12 @@ def make_arm(servos=None):
     return arm, t
 
 
+def raw(key, deg):
+    """The servo's position for a joint angle in the model's direction (the shoulder and elbow count the
+    other way: Joint.sign)."""
+    return pos_from_deg(next(j for j in JOINTS if j.key == key).sign * deg)
+
+
 def settle(arm, secs):
     end = time.monotonic() + secs
     while time.monotonic() < end:
@@ -105,13 +111,13 @@ def test_centre_all_in_the_dock():
     assert ok, msg
     for k, deg in DOCK_POSE.items():
         st = arm.state(k)
-        assert abs(deg_from_pos(arm.bus.feedback(st.id).pos) - deg) <= 0.2 and not st.torque
+        assert abs(st.joint.sign * deg_from_pos(arm.bus.feedback(st.id).pos) - deg) <= 0.2 and not st.torque
     assert t.servos[3].r2(ADDR_OFFSET) == 0                     # the gripper is not changed
     assert arm.bus.feedback(4).pos == 3000
     # pressed again in the same place, nothing moves
     ok, msg = arm.center_all_here(dock=True)
     assert ok, msg
-    assert abs(deg_from_pos(arm.bus.feedback(3).pos) - DOCK_POSE["J3"]) <= 0.2
+    assert abs(arm.state("J3").joint.sign * deg_from_pos(arm.bus.feedback(3).pos) - DOCK_POSE["J3"]) <= 0.2
 
 
 def test_dock_pose_is_inside_the_safe_ranges():
@@ -186,7 +192,7 @@ def test_hold_does_not_jump():
 
 
 def test_speed_mode_stops_at_limit():
-    arm, _ = make_arm([SimServo(2, start_pos=pos_from_deg(100))])
+    arm, _ = make_arm([SimServo(2, start_pos=raw("J2", 100))])
     st = arm.state("J2")
     arm.set_mode(st, MODE_SPEED)
     arm.hold(st, True)
@@ -204,7 +210,7 @@ def test_speed_mode_stops_at_limit():
 def test_force_mode_direction_and_limit():
     """+ pushes towards + angles (the simulated servo, like the HD1910M, turns against the current's sign),
     and the watchdog stops it before the end of the range."""
-    arm, _ = make_arm([SimServo(2, start_pos=pos_from_deg(100))])
+    arm, _ = make_arm([SimServo(2, start_pos=raw("J2", 100))])
     st = arm.state("J2")
     arm.set_mode(st, MODE_CURRENT)
     arm.hold(st, True)
@@ -248,14 +254,38 @@ def test_duplicate_ids_are_invisible():
 
 
 def test_settings_roundtrip():
-    arm, t = make_arm([SimServo(2)])
-    s = arm.read_settings(2)
+    arm, t = make_arm([SimServo(4)])
+    s = arm.read_settings(4)
     assert s["kp"] == 32 and s["min_angle"] == -180 and s["max_angle"] >= 179.9
-    ok, _ = arm.write_settings(2, {"kp": 40, "max_angle": 90, "prot_current": 1300})
+    ok, _ = arm.write_settings(4, {"kp": 40, "max_angle": 90, "prot_current": 1300})
     assert ok
-    s = arm.read_settings(2)
+    s = arm.read_settings(4)
     assert s["kp"] == 40 and s["max_angle"] == 90 and s["prot_current"] == 1300
     assert t.servos[0].mem[ADDR_KP_LIVE] == 40           # applied at once, not only after power-off
+
+
+def test_angle_limits_of_a_reversed_joint():
+    """The shoulder counts the other way: its lowest angle is the servo's highest, and back."""
+    arm, t = make_arm([SimServo(2)])
+    ok, msg = arm.write_settings(2, {"min_angle": -100, "max_angle": 60})
+    assert ok, msg
+    s = arm.read_settings(2)
+    assert s["min_angle"] == -100 and s["max_angle"] == 60
+    assert t.servos[0].r2(ADDR_MIN_ANGLE) == pos_from_deg(-60) and t.servos[0].r2(ADDR_MAX_ANGLE) == pos_from_deg(100)
+    ok, msg = arm.write_settings(2, {"max_angle": -110})
+    assert not ok and "below" in msg
+
+
+def test_shoulder_and_elbow_count_the_other_way():
+    """Measured in the dock (2026-12-13): the servos read shoulder +46, elbow -133 where the model has
+    about -50 and +130. + on screen must turn them as in the simulator."""
+    arm, t = make_arm([SimServo(2, start_pos=pos_from_deg(46.1)), SimServo(3, start_pos=pos_from_deg(-133.3))])
+    j2, j3 = arm.state("J2"), arm.state("J3")
+    assert abs(j2.angle + 46.1) < 0.1 and abs(j3.angle - 133.3) < 0.1
+    arm.hold(j2, True)
+    arm.go_to(j2, -30)
+    settle(arm, 1.0)
+    assert abs(t.servos[0].present() - pos_from_deg(30)) <= 2 and abs(j2.angle + 30) < 0.3
 
 
 def test_settings_validation():
@@ -326,8 +356,8 @@ def test_free_move_currents():
 
 
 def free_arm(scale=1.0):
-    arm, t = make_arm([SimServo(1, start_pos=pos_from_deg(20)), SimServo(2, start_pos=pos_from_deg(-90)),
-                       SimServo(3, start_pos=pos_from_deg(0)), SimServo(4)])
+    arm, t = make_arm([SimServo(1, start_pos=raw("J1", 20)), SimServo(2, start_pos=raw("J2", -90)),
+                       SimServo(3, start_pos=raw("J3", 0)), SimServo(4)])
     add_sim_gravity(t.servos, scale)
     return arm, t
 
@@ -358,8 +388,8 @@ def test_free_move_carries_the_arm():
 def test_free_move_moved_by_hand_stays():
     arm, t = free_arm()
     arm.start_free_move()
-    t.servos[1].raw = pos_from_deg(-40)                       # the hand moves the shoulder
-    t.servos[2].raw = pos_from_deg(-70)                       # and the elbow
+    t.servos[1].raw = raw("J2", -40)                          # the hand moves the shoulder
+    t.servos[2].raw = raw("J3", -70)                          # and the elbow
     settle(arm, 0.5)
     assert abs(arm.state("J2").angle + 40) < 1 and abs(arm.state("J3").angle + 70) < 1
     assert arm.free_move_on
