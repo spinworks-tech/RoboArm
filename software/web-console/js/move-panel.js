@@ -48,6 +48,8 @@ function latestOnly(fn) {
   };
 }
 
+const fmtDeg = (x) => `${x >= 0 ? '+' : '−'}${Math.abs(x).toFixed(1)}°`;
+
 export function createMovePanel({ root, getArm, run, say, ask, showKeys }) {
   const rows = {};       // key -> { el, sendSlider, touched, dragging }
   let sel = 0;           // selected joint (index): the one the keys act on
@@ -99,6 +101,24 @@ export function createMovePanel({ root, getArm, run, say, ask, showKeys }) {
             <input type="range" data-tune="speed" min="5" max="${MAX_SPEED_DPS * 2}" step="5"></label>
           <label>Strength limit <strong class="st-val"></strong>
             <input type="range" data-tune="strength" min="100" step="50"></label>
+        </details>
+        <details class="tune limits">
+          <summary>Limits</summary>
+          ${j.key === 'J4'
+    ? `<small>The gripper's two ends are set on tab 2 · Centre: <strong>Save closed</strong>, then <strong>Save open</strong>.</small>`
+    : `<small class="lim-now"></small>
+          <small>Short cable, or something in the way? Move the joint to the furthest it may go, then press:</small>
+          <div role="group">
+            <button class="secondary outline" data-lim="lo-here">Lowest = here</button>
+            <button class="secondary outline" data-lim="hi-here">Highest = here</button>
+          </div>
+          <small>Or type them (degrees, 0 = straight up):</small>
+          <div class="lim-type">
+            <label>lowest <input type="number" step="0.1" data-lim-in="lo"></label>
+            <label>highest <input type="number" step="0.1" data-lim-in="hi"></label>
+            <button class="warning" data-lim="save">Save</button>
+            <button class="secondary outline" data-lim="clear">No limits</button>
+          </div>`}
         </details>
       </div>
       <p class="hint"></p>
@@ -238,6 +258,12 @@ export function createMovePanel({ root, getArm, run, say, ask, showKeys }) {
       }
       $('.ms-val', el).textContent = `${Number(ms.value).toFixed(0)}°/s`;
       $('.st-val', el).textContent = `${Number(stg.value).toFixed(0)} mA`;
+      const limNow = $('.lim-now', el);
+      if (limNow) {
+        limNow.textContent = st.range
+          ? `Allowed now: ${fmtDeg(st.minDeg)} to ${fmtDeg(st.maxDeg)} (limited; the safe range is ${fmtDeg(st.joint.minDeg)} to ${fmtDeg(st.joint.maxDeg)}).`
+          : `Allowed now: the full safe range, ${fmtDeg(st.joint.minDeg)} to ${fmtDeg(st.joint.maxDeg)}.`;
+      }
     }
   }
 
@@ -371,6 +397,37 @@ export function createMovePanel({ root, getArm, run, say, ask, showKeys }) {
     $('[data-tune=speed]', el).addEventListener('change', (e) => { tuneTouch(); run(arm().setMoveSpeed(st(), Number(e.target.value))); });
     $('[data-tune=strength]', el).addEventListener('input', (e) => { tuneTouch(); $('.st-val', el).textContent = `${e.target.value} mA`; });
     $('[data-tune=strength]', el).addEventListener('change', (e) => { tuneTouch(); run(arm().setStrength(st(), Number(e.target.value))); });
+    const lims = $('details.limits', el);
+    const fillLimits = () => {
+      if (!arm() || !$('[data-lim-in=lo]', el)) return;
+      $('[data-lim-in=lo]', el).value = String(st().minDeg);
+      $('[data-lim-in=hi]', el).value = String(st().maxDeg);
+    };
+    lims.addEventListener('toggle', () => { if (lims.open) fillLimits(); });
+    lims.addEventListener('click', async (e) => {
+      const what = e.target.closest('[data-lim]')?.dataset.lim;
+      const s = arm() && st();
+      if (!what || !s) return;
+      if (!s.online) { say(`${s.label} is not connected.`, 'warn'); return; }
+      let lo = s.minDeg, hi = s.maxDeg;
+      const here = Math.round((s.angle ?? 0) * 10) / 10;
+      if (what === 'lo-here') lo = here;
+      else if (what === 'hi-here') hi = here;
+      else if (what === 'clear') { lo = s.joint.minDeg; hi = s.joint.maxDeg; }
+      else {
+        lo = parseFloat($('[data-lim-in=lo]', el).value);
+        hi = parseFloat($('[data-lim-in=hi]', el).value);
+        if (Number.isNaN(lo) || Number.isNaN(hi)) { say('Type both angles first.', 'warn'); return; }
+      }
+      const body = what === 'clear'
+        ? `${s.label} may move over its full safe range again, ${fmtDeg(s.joint.minDeg)} to ${fmtDeg(s.joint.maxDeg)}.\n`
+        : `${s.label} will only move between ${fmtDeg(Math.max(lo, s.joint.minDeg))} and ${fmtDeg(Math.min(hi, s.joint.maxDeg))}. It is at ${fmtDeg(here)} now.\n`;
+      if (await ask(what === 'clear' ? `Remove the limits of the ${s.joint.name.toLowerCase()}?` : `Limit the ${s.joint.name.toLowerCase()}?`,
+        `${body}The console and the servo both keep to it. The setting is stored inside the servo.`, 'Save')) {
+        await run(arm().setLimits(s, lo, hi));
+        fillLimits();
+      }
+    });
   }
 
   root.querySelector('[data-act=keys]').addEventListener('click', (e) => { e.preventDefault(); showKeys(); });
@@ -419,7 +476,7 @@ export function createMovePanel({ root, getArm, run, say, ask, showKeys }) {
         row.configured = '';
         row.touched = row.switchTouched = row.tuneTouched = 0;
         row.dragging = false;
-        $('details', row.el).open = false;
+        for (const d of row.el.querySelectorAll('details')) d.open = false;
       }
       select(0);
     },

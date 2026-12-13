@@ -44,7 +44,7 @@ uv run python roboarm_console.py
 
 **Save profile to file** (tab 5) writes one small file (`roboarm_profile_<date>.json`) with the profile and a copy of every servo's calibration. **Load profile from file** shows what would change and asks first; then it offers to put back the servos' settings, and, separately, their centres (only right for the very same servos: a replaced servo needs calibrating again). Both consoles read and write the same file.
 
-**Limits.** If a cable is short, or a joint must keep away from something, set **Lowest / Highest angle allowed** for that servo on tab 5. The console keeps to them as well as the servo: moves are clamped, speed and force modes stop before them, free move pushes back near them, and tab 3's slider ends there. They can only narrow the simulator's safe range. On the gripper they are its two ends, set by *Save closed* / *Save open*: tab 3 then shows the gripper from **open** to **closed**.
+**Limits.** If a cable is short, or a joint must keep away from something, set limits on the **Move** tab: select the joint, move it to the furthest it may go and press **Lowest = here** or **Highest = here** (**No limits** removes them). To type exact angles, use **Lowest / Highest angle allowed** on tab 5. Each save asks first, and is refused if the joint is outside the new range. The console keeps to them as well as the servo: moves are clamped, speed and force modes stop before them, free move pushes back near them, and tab 3's slider ends there. They can only narrow the simulator's safe range. On the gripper they are its two ends, set by *Save closed* / *Save open*: tab 3 then shows the gripper from **open** to **closed**.
 
 ## First time with a new arm
 

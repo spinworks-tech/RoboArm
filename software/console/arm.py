@@ -876,6 +876,32 @@ class Arm:
                 return True, f"Done: the servo that was ID {old} is now ID {new} (saved in the servo)."
             return False, f"ID change {old} -> {new} could not be confirmed. Scan the bus again."
 
+    # ---- limits ----
+    def set_limits(self, st: JointState, lo: float, hi: float) -> tuple[bool, str]:
+        """Narrow a joint's range (short cables, or the user's choice): saved as the servo's own angle
+        limits, which the console keeps to as well. A side at or beyond the model's safe range is saved as
+        no limit. Refused if the joint is outside the new range now (a holding motor would jump to it).
+        Not for the gripper: its ends come from Save closed / Save open."""
+        j = st.joint
+        if j.key == "J4":
+            return False, "The gripper's ends are set on the Centre tab: Save closed, then Save open."
+        if not st.online:
+            return False, f"{st.label} is not connected."
+        lo, hi = round(max(lo, j.min_deg), 1), round(min(hi, j.max_deg), 1)
+        if lo >= hi:
+            return False, f"{st.label}: the lowest angle must be below the highest."
+        a = st.angle
+        if a is not None and not lo - 0.5 <= a <= hi + 0.5:
+            return False, (f"{st.label} is at {a:+.1f} deg, outside {lo:+.1f}..{hi:+.1f} deg. Move it inside "
+                           "the new range first.")
+        ok, msg = self.write_settings(st.id, {"min_angle": -180.0 if lo <= j.min_deg else lo,
+                                              "max_angle": 180.0 if hi >= j.max_deg else hi})
+        if not ok:
+            return False, msg
+        if st.range is None:
+            return True, f"{st.label}: no limits, the full safe range {j.min_deg:+.0f}..{j.max_deg:+.0f} deg. Saved in the servo."
+        return True, f"{st.label}: allowed range now {st.min_deg:+.1f}..{st.max_deg:+.1f} deg. Saved in the servo."
+
     # ---- the arm profile ----
     def apply_profile(self, p: dict) -> tuple[bool, str]:
         """Use a profile (see check_profile): the joints' directions and the dock's angles. Nothing is written

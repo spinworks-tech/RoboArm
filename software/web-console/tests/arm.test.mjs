@@ -415,6 +415,23 @@ for (const [stackName, makeTransport] of Object.entries(STACKS)) {
       assert.ok(ok && st.range === null && st.minDeg === -120 && st.maxDeg === 120);
     });
 
+    test('set limits from the move tab', async () => {
+      const { arm } = await makeArm([new SimServo(2, { startPos: raw('J2', 10) }), new SimServo(4)]);
+      const st = arm.state('J2');
+      let [ok, msg] = await arm.setLimits(st, -60, 30);
+      assert.ok(ok && msg.includes('−60.0..+30.0'), msg);
+      assert.deepEqual(st.range, [-60, 30]);
+      [ok, msg] = await arm.setLimits(st, 20, 40);           // the shoulder is at +10: outside
+      assert.ok(!ok && msg.includes('Move it inside'), msg);
+      assert.deepEqual(st.range, [-60, 30]);
+      assert.ok(!(await arm.setLimits(st, 30, -60))[0]);
+      [ok, msg] = await arm.setLimits(st, -999, 999);        // beyond the safe range: no limits
+      assert.ok(ok && msg.includes('no limits') && st.range === null, msg);
+      const s = await arm.readSettings(2);
+      assert.ok(s.min_angle <= -179.9 && s.max_angle >= 179.9, JSON.stringify(s));
+      assert.ok(!(await arm.setLimits(arm.state('J4'), -40, 60))[0]);
+    });
+
     test('apply profile flips a joint and switches it off', async () => {
       const { arm } = await makeArm([new SimServo(1, { startPos: posFromDeg(30) }), new SimServo(2)]);
       const base = arm.state('J1');

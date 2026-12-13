@@ -251,3 +251,9 @@ dialog footer button { margin: 0; }
 .free-joints td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .free-joints label { margin: 0; white-space: nowrap; }
 .free-help { margin-top: .5rem; }
+.limits small { display: block; margin: .3rem 0; }
+.limits [role="group"] { width: auto; display: inline-flex; margin: .2rem 0 .4rem; }
+.limits [role="group"] button, .lim-type button { width: auto; padding: .3rem .8rem; margin: 0; }
+.lim-type { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; }
+.lim-type label { margin: 0; }
+.lim-type input[type="number"] { width: 6.5rem; margin: 0; padding: .3rem .5rem; }

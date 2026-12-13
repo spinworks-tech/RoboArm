@@ -879,6 +879,30 @@ export class Arm {
     });
   }
 
+  // ---- limits ----
+  /** Narrow a joint's range (short cables, or the user's choice): saved as the servo's own angle limits, which
+   *  the console keeps to as well. A side at or beyond the model's safe range is saved as no limit. Refused if
+   *  the joint is outside the new range now (a holding motor would jump to it). Not for the gripper: its ends
+   *  come from Save closed / Save open. -> [ok, message] */
+  setLimits(st, lo, hi) {
+    return this.lock.run(async () => {
+      const j = st.joint;
+      if (j.key === 'J4') return [false, "The gripper's ends are set on the Centre tab: Save closed, then Save open."];
+      if (!st.online) return [false, `${st.label} is not connected.`];
+      lo = r1dp(Math.max(lo, j.minDeg));
+      hi = r1dp(Math.min(hi, j.maxDeg));
+      if (!(lo < hi)) return [false, `${st.label}: the lowest angle must be below the highest.`];
+      const a = st.angle;
+      if (a !== null && !(a >= lo - 0.5 && a <= hi + 0.5)) {
+        return [false, `${st.label} is at ${sgn(a)}°, outside ${sgn(lo)}..${sgn(hi)}°. Move it inside the new range first.`];
+      }
+      const [ok, msg] = await this._writeSettings(st.id, { min_angle: lo <= j.minDeg ? -180 : lo, max_angle: hi >= j.maxDeg ? 180 : hi });
+      if (!ok) return [false, msg];
+      if (st.range === null) return [true, `${st.label}: no limits, the full safe range ${sgn(j.minDeg, 0)}..${sgn(j.maxDeg, 0)}°. Saved in the servo.`];
+      return [true, `${st.label}: allowed range now ${sgn(st.minDeg)}..${sgn(st.maxDeg)}°. Saved in the servo.`];
+    });
+  }
+
   // ---- the arm profile ----
   /** Use a profile (see checkProfile): the joints' directions and the dock's angles. Nothing is written to the
    *  servos. A joint whose direction changes is switched off first, and free move ends. -> [ok, message] */

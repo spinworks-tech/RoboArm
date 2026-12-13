@@ -572,3 +572,18 @@ def test_angle_limits_narrow_a_joint_for_the_console_too():
     assert arm2.state("J2").range == (-60, 30)
     ok, _ = arm.write_settings(2, {"min_angle": -180, "max_angle": 179.9})   # wider than the model: no change
     assert ok and st.range is None and (st.min_deg, st.max_deg) == (-120, 120)
+
+
+def test_set_limits_from_the_move_tab():
+    arm, t = make_arm([SimServo(2, start_pos=raw("J2", 10)), SimServo(4)])
+    st = arm.state("J2")
+    ok, msg = arm.set_limits(st, -60, 30)
+    assert ok and "-60.0..+30.0" in msg, msg
+    assert st.range == (-60, 30)
+    ok, msg = arm.set_limits(st, 20, 40)                        # the shoulder is at +10: outside
+    assert not ok and "Move it inside" in msg and st.range == (-60, 30)
+    assert not arm.set_limits(st, 30, -60)[0]
+    ok, msg = arm.set_limits(st, -999, 999)                     # beyond the safe range: no limits
+    assert ok and "no limits" in msg and st.range is None, msg
+    assert arm.read_settings(2)["min_angle"] <= -179.9 and arm.read_settings(2)["max_angle"] >= 179.9
+    assert not arm.set_limits(arm.state("J4"), -40, 60)[0]      # the gripper: Save closed / Save open

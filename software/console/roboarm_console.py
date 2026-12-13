@@ -295,6 +295,11 @@ class RoboArmConsole(App):
                     yield Static("", id="strength-label")
                     yield Button("weaker", id="st-down", compact=True)
                     yield Button("stronger", id="st-up", compact=True)
+                with Horizontal(classes="row"):
+                    yield Static("Limits (short cable?): ", classes="limlabel")
+                    yield Button("Lowest = here", variant="warning", id="lim-lo", compact=True)
+                    yield Button("Highest = here", variant="warning", id="lim-hi", compact=True)
+                    yield Button("No limits", id="lim-clear", compact=True)
                 yield Static("", id="move-hint", classes="intro")
                 yield Static("", id="overview")
 
@@ -707,6 +712,32 @@ class RoboArmConsole(App):
             self.run_bus(self.arm.set_move_speed, st, round(st.move_dps * f))
         elif bid in ("st-down", "st-up"):
             self.run_bus(self.arm.set_strength, st, st.strength_ma + (100 if bid == "st-up" else -100))
+        # limits (move tab)
+        elif bid in ("lim-lo", "lim-hi", "lim-clear"):
+            st = self.st
+            j = st.joint
+            if j.key == "J4":
+                self.say("The gripper's two ends are set on the Centre tab: Save closed, then Save open.")
+                return
+            if not st.online or st.angle is None:
+                self.say(f"{st.label} is not connected.")
+                return
+            here = round(st.angle, 1)
+            lo, hi = st.min_deg, st.max_deg
+            if bid == "lim-lo":
+                lo = here
+            elif bid == "lim-hi":
+                hi = here
+            else:
+                lo, hi = j.min_deg, j.max_deg
+            body = (f"{st.label} may move over its full safe range again, {j.min_deg:+.0f}° to {j.max_deg:+.0f}°.\n"
+                    if bid == "lim-clear" else
+                    f"{st.label} will only move between {max(lo, j.min_deg):+.1f}° and {min(hi, j.max_deg):+.1f}°. "
+                    f"It is at {here:+.1f}° now.\n")
+            self.ask(f"Remove the limits of the {j.name.lower()}?" if bid == "lim-clear" else f"Limit the {j.name.lower()}?",
+                     body + "The console and the servo both keep to it. The setting is stored inside the servo. "
+                     "To type exact angles, use Settings: Lowest / Highest angle allowed.",
+                     lambda: self.run_bus(self.arm.set_limits, st, lo, hi), "Save")
         # centre tab
         elif bid in ("cbracket", "cdock"):
             dock = bid == "cdock"

@@ -127,3 +127,24 @@ def test_quit_relaxes(app):
         assert not app.arm.bus.feedback(1) is None
         assert app.arm.bus.r1(1, 40) == 0
     asyncio.run(run())
+
+
+def test_limit_buttons_on_the_move_tab(app):
+    """Short cable: the shoulder's highest angle is set where it is now, from the Move tab."""
+    async def run():
+        async with app.run_test(size=(140, 60)) as pilot:
+            st = app.arm.state("J2")
+            assert await wait_for(pilot, lambda: st.online)
+            app.query_one("#move-joint", RadioSet).query("RadioButton")[1].value = True
+            assert await wait_for(pilot, lambda: app.sel == "J2")
+            here = round(st.angle, 1)
+            app.query_one("#lim-hi", Button).press()
+            assert await wait_for(pilot, lambda: isinstance(app.screen, Confirm))
+            await pilot.click("#yes")
+            assert await wait_for(pilot, lambda: st.range == (-120, here))
+            assert "narrowed in Settings" in str(app.query_one("#move-status", Static).render())
+            app.query_one("#lim-clear", Button).press()
+            assert await wait_for(pilot, lambda: isinstance(app.screen, Confirm))
+            await pilot.click("#yes")
+            assert await wait_for(pilot, lambda: st.range is None)
+    asyncio.run(run())
