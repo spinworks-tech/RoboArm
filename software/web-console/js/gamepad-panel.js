@@ -28,7 +28,7 @@ const CONTROLS = [
   ['View ⧉', 'view', 'Crane mode / table mode'],
 ];
 
-export function createGamepadPanel({ root, getArm, run, say, stopAll, teach }) {
+export function createGamepadPanel({ root, getArm, run, say, stopAll, teach, camera }) {
   const arm = () => getArm();
   const buttons = new PadButtons();
   const c = {
@@ -47,6 +47,8 @@ export function createGamepadPanel({ root, getArm, run, say, stopAll, teach }) {
       <div data-ctrl>Not controlling.</div>
       <button data-act="toggle">Start controlling</button>
     </article>
+    <div class="pad-view"></div>
+    <p class="muted pad-view-note"></p>
     <div class="pad-grid">
       <article>
         <h4>Now</h4>
@@ -235,6 +237,14 @@ export function createGamepadPanel({ root, getArm, run, say, stopAll, teach }) {
     show(t);
   }
 
+  function showViewNote() {
+    $('.pad-view-note', root).innerHTML = camera.overlayOn
+      ? 'The blue arm is the simulator, drawn over the camera picture (lined up on tab 6 · Camera).'
+      : camera.linedUp
+        ? 'The simulated arm copies the real one. To see it over the camera picture here, start the camera once on tab 6 · Camera (the browser asks to allow it).'
+        : 'The simulated arm copies the real one. To see it over the camera picture, line up the camera once on tab 6 · Camera.';
+  }
+
   // ---- drawing ----
   function show(t) {
     if (t - c.shown < 100) return;
@@ -273,9 +283,12 @@ export function createGamepadPanel({ root, getArm, run, say, stopAll, teach }) {
   return {
     /** The tab is shown or hidden: read the pad only while it is shown; leaving it ends control. */
     show(on) {
+      if (on === c.visible) return;
       c.visible = on;
       if (on && !c.raf) { c.last = 0; c.raf = requestAnimationFrame(frame); }
       if (!on && arm()?.jogOn) run(arm().stopJog('Gamepad control ended: you left the Gamepad tab. The joints hold where they are.'));
+      if (on) camera.lend($('.pad-view', root)).then(showViewNote);
+      else camera.giveBack();
     },
     refresh() {},
   };

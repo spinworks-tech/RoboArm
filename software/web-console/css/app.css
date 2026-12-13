@@ -278,6 +278,10 @@ dialog footer button { margin: 0; }
 .teach-grip input[type="number"] { width: 4rem; margin-left: .3rem; }
 .teach-grip button { padding: .15rem .4rem; margin-left: .2rem; font-size: .8em; }
 .teach-grip .muted { margin-left: .3rem; font-size: .85em; }
+.pad-view .cam-stage { margin: 0 0 .3rem; }
+.pad-view .cam-stage.lent .cam-video-box, .pad-view .cam-stage.lent .cam-sim-box { max-width: 720px; }
+.pad-view .sim-canvas { pointer-events: none; }   /* dragging here would undo the camera line-up */
+.pad-view-note { font-size: .85em; margin-bottom: 1rem; }
 .pad-status { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
 .pad-status button { margin: 0; }
 .pad-status [data-ctrl].playing { color: var(--ok); font-weight: 600; }

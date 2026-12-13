@@ -40,6 +40,8 @@ export function createCameraPanel({ root, getArm, say }) {
   let searching = false;
   let marksTimer = 0;
   let saveTimer = 0;
+  let lent = null;             // the Gamepad tab's box, while the view is shown there
+  let lentCamera = false;      // ...and the camera was started for it
   const lastDeg = [0, 0, 0, 0];
 
   root.innerHTML = `
@@ -99,6 +101,8 @@ export function createCameraPanel({ root, getArm, say }) {
     </div>`;
 
   const video = $('video', root);
+  const stage = $('.cam-stage', root);
+  const note = $('.cam-loading', root);
   const videoBox = $('.cam-video-box', root);
   const simBox = $('.cam-sim-box', root);
   const marks = $('.cam-marks', root);
@@ -132,9 +136,14 @@ export function createCameraPanel({ root, getArm, say }) {
     }
   }
 
+  /** Lined up with the camera on this tab (by the sheet or by hand, then "On top of the picture"). */
+  const linedUp = () => Boolean(opts.view) && opts.layout === 'overlay';
+  /** The arm on top of the picture: as chosen here; on the Gamepad tab only once lined up. */
+  const overlayOn = () => Boolean(stream) && (lent ? linedUp() : opts.layout === 'overlay');
+
   function applyOpts() {
     if (!view) return;
-    view.setMode(opts.layout === 'overlay' && stream ? 'overlay' : 'side');
+    view.setMode(overlayOn() ? 'overlay' : 'side');
     view.setOpacity(opts.opacity);
     view.setBright(opts.bright);
     view.setShowSheet(opts.showSheet);
@@ -143,14 +152,14 @@ export function createCameraPanel({ root, getArm, say }) {
 
   // ---- layout: the 3D canvas lives in its own box, or on top of the video --------------------------
   function placeCanvas() {
-    const stage = $('.cam-stage', root);
-    const overlay = opts.layout === 'overlay' && Boolean(stream);
+    const overlay = overlayOn();
     stage.classList.toggle('overlay', overlay);
-    stage.classList.toggle('no-video', !stream);
+    stage.classList.toggle('no-video', !stream || (lent && !overlay));
+    stage.classList.toggle('lent', Boolean(lent));
     if (view) {
       const host = overlay ? videoBox : simBox;
       if (view.canvas.parentElement !== host) host.append(view.canvas);
-      $('.cam-loading', root).hidden = true;
+      note.hidden = true;
     }
     applyOpts();
     resize();
@@ -170,12 +179,11 @@ export function createCameraPanel({ root, getArm, say }) {
     marks.width = videoBox.clientWidth;
     marks.height = videoBox.clientHeight;
   }
-  new ResizeObserver(() => resize()).observe(root);
+  new ResizeObserver(() => resize()).observe(stage);
 
   // ---- loading the 3D arm ---------------------------------------------------------------------------
   function ensureView() {
     if (!loading) {
-      const note = $('.cam-loading', root);
       note.hidden = false;
       loading = (async () => {
         AR = await loadAruco().catch((e) => { say(`Could not load the marker finder: ${e.message}`, 'warn'); return null; });
@@ -189,7 +197,7 @@ export function createCameraPanel({ root, getArm, say }) {
         view.setAngles(lastDeg);
         placeCanvas();
         showValues();
-        if (visible) view.start();
+        if (visible || lent) view.start();
         window.roboarm.camera = { view, opts, video };     // for the page tests
       })().catch((e) => {
         loading = null;
@@ -386,15 +394,60 @@ export function createCameraPanel({ root, getArm, say }) {
   video.addEventListener('loadedmetadata', resize);
   showValues();
 
+  // ---- lending the view to the Gamepad tab ---------------------------------------------------------
+  /** Show the 3D arm in host (the Gamepad tab): over the camera picture if this tab was lined up (the
+   *  camera starts if the browser already allows it), or on its own. Dragging it does nothing there. */
+  async function lend(host) {
+    lent = host;
+    host.append(stage);
+    ensureView();
+    if (linedUp() && !stream && await cameraAllowed()) {
+      lentCamera = true;
+      await startCamera();
+      if (!stream) lentCamera = false;
+    }
+    if (lent !== host) return;                    // given back meanwhile
+    if (stream) video.play().catch(() => {});
+    placeCanvas();
+    view?.start();
+  }
+
+  async function cameraAllowed() {
+    try {
+      return (await navigator.permissions.query({ name: 'camera' })).state === 'granted';
+    } catch {
+      return false;
+    }
+  }
+
+  /** The view comes back to this tab. A camera started only for the Gamepad tab stops. */
+  function giveBack() {
+    if (!lent) return;
+    lent = null;
+    $('.cam-angles', root).before(stage);
+    const started = lentCamera;
+    lentCamera = false;
+    // a camera started for the Gamepad tab stops, unless the page goes on to this tab (shown just after)
+    setTimeout(() => { if (started && !visible && !lent) stopCamera(); }, 0);
+    if (stream) video.play().catch(() => {});
+    placeCanvas();
+    if (!visible) view?.stop();
+  }
+
   // ---- called by the page ----------------------------------------------------------------------------
   return {
+    lend,
+    giveBack,
+    /** For the Gamepad tab: is the arm drawn over the camera picture? */
+    get overlayOn() { return overlayOn(); },
+    get linedUp() { return linedUp(); },
     show(on) {
       visible = on;
       if (on) {
         ensureView();
         placeCanvas();
         view?.start();
-      } else {
+      } else if (!lent) {
         view?.stop();
       }
     },

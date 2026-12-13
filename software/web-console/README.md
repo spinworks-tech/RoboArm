@@ -21,6 +21,7 @@ The [terminal console](../console) as a web page. Set up, centre, move and monit
 | Date | Tab | Change |
 |---|---|---|
 | 13 Dec 2026 | **3 · Move** | The shoulder starts with a 1300 mA strength limit (800 mA stalled it with the arm straight out). A joint that can't reach its target because it uses all the current it is allowed now says so, with what to do |
+| 13 Dec 2026 | **9 · Gamepad** | Shows the **simulated arm** copying the real one as you drive; **on top of the camera picture** if the camera was lined up on tab 6 |
 | 13 Dec 2026 | **9 · Gamepad** (new) | Drive the arm with an Xbox pad, in crane or table mode, with the squeeze on the triggers, rumble, and waypoints saved and played from the pad |
 | 13 Dec 2026 | **8 · Teach** | **Teach a grab**: with the object in the gripper, press *Squeeze* and set how hard it holds; each waypoint keeps its own strength. Sequence files are now version 3; older files still load |
 | 13 Dec 2026 | **8 · Teach** | The gripper can also **grab** (close until it holds something, at a grab strength you set) or **open to** a set opening. Sequence files are now version 2; older files still load |
@@ -137,6 +138,8 @@ Teach the arm a sequence of poses (**waypoints**) and play it back (issue #25).
 
 Drive the arm with an **Xbox gamepad** (USB or Bluetooth; most pads work, as Chrome reads them the same way). Plug it in, open tab **9 · Gamepad** and press any button on the pad: the tab shows its name and whether rumble works. Press **Menu ☰** to take control: every motor switches on, holding where it is. The sticks move the **gripper's tip**, and the page works out the joint angles (inverse kinematics). Let go of the sticks and the arm holds where it is.
 
+Above the controls the tab shows the **simulated arm**, copying the real one as it moves. If you lined up the camera on tab **6 · Camera** (with the sheet, or by hand and then *On top of the picture*), the simulated arm is drawn **on top of the camera picture** instead: the camera starts by itself if the browser already allows it, and stops when you leave the tab, unless you started it on tab 6. The view can't be dragged here, so the line-up stays as it is.
+
 | On the pad | Does |
 |---|---|
 | **Menu ☰** | Start / stop controlling. **Hold it 1 s: play the Teach sequence** (no dialog: the long press is the confirmation) |
@@ -157,6 +160,7 @@ Drive the arm with an **Xbox gamepad** (USB or Bluetooth; most pads work, as Chr
 - **Edges**: the tip keeps at least 15 mm above the table, 70 mm high near the base, and out of the base's axis; each joint keeps to its allowed range (tab 3's limits). At an edge the tip stops there (and still slides along it), and the pad bumps.
 - The arm has **no wrist**: the sticks place the tip, and the fingers always point along the forearm.
 - Control ends, with the joints holding where they are, when you press Menu again, unplug the pad, leave the tab, switch to another browser tab, or when a joint is lost or switches its motor off. A gripper that is squeezing something keeps squeezing. Free move and a replay end when control starts.
+- The 3D view is the Camera tab's own (`lend` / `giveBack` in `js/camera-panel.js`): it moves to this tab while it is open, with the same line-up and look settings.
 - How it works: `js/gamepad.js` reads the pad and moves the tip, `js/arm-ik.js` turns the tip into joint angles (the arm's sizes come from the MuJoCo model, checked by a test), and `Arm.startJog` / `setJogTarget` in `js/arm.js` send the target to the joints at every reading, like a replay. The terminal console has the same arm logic, but no gamepad tab.
 
 ### Shortcuts

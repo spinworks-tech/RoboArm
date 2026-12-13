@@ -271,6 +271,7 @@ function refresh(events) {
   else if (ui.tab === 'camera') cameraPanel.refresh();
   else if (ui.tab === 'free') freePanel.refresh();
   else if (ui.tab === 'teach') teachPanel.refresh();
+  else if (ui.tab === 'gamepad') cameraPanel.refresh();   // the 3D arm on the Gamepad tab copies the real one
 }
 
 // ---- tabs ----------------------------------------------------------------------------------
@@ -278,8 +279,9 @@ function showTab(name) {
   ui.tab = name;
   for (const b of $$('.tabs [role="tab"]')) b.setAttribute('aria-selected', String(b.dataset.tab === name));
   for (const p of $$('[role="tabpanel"]')) p.hidden = p.id !== `tab-${name}`;
+  if (name !== 'gamepad') gamepadPanel.show(false);    // gives the 3D view back to the Camera tab first
   cameraPanel.show(name === 'camera');
-  gamepadPanel.show(name === 'gamepad');
+  if (name === 'gamepad') gamepadPanel.show(true);
   if (ui.arm) refresh([]);
 }
 
@@ -851,7 +853,7 @@ function init() {
   cameraPanel = createCameraPanel({ root: $('#tab-camera'), getArm: () => ui.arm, say });
   freePanel = createFreePanel({ root: $('#tab-free'), getArm: () => ui.arm, run, say, ask });
   teachPanel = createTeachPanel({ root: $('#tab-teach'), getArm: () => ui.arm, run, say, ask });
-  gamepadPanel = createGamepadPanel({ root: $('#tab-gamepad'), getArm: () => ui.arm, run, say, stopAll, teach: teachPanel });
+  gamepadPanel = createGamepadPanel({ root: $('#tab-gamepad'), getArm: () => ui.arm, run, say, stopAll, teach: teachPanel, camera: cameraPanel });
   wireEvents();
   checkBrowser();
   if (new URLSearchParams(location.search).has('demo')) start(demoTransport());
