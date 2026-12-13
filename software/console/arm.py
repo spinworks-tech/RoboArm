@@ -112,7 +112,7 @@ TEACH_MIN_MOVE_S = 1.0       # shortest move: small moves stay gentle too
 TEACH_LEAD_S = 0.1           # each target is this far ahead on the curve, so the servo keeps up
 TEACH_ARRIVE_DEG = 2.0       # a joint has reached a waypoint this close to it...
 TEACH_LATE_S = 1.5           # ...at most this long after the move's planned end, or the replay stops
-TEACH_GRIP_TIMEOUT_S = 3.0   # the gripper's open / close is done after this even if something stops it
+TEACH_GRIP_TIMEOUT_S = 5.0   # the gripper's open / close is done after this even if something stops it (fully open to closed: ~3.4 s)
 TEACH_EDGE_DEG = 0.5         # a pose this little past the end of a range is taken as the end
 TEACH_MAX_PAUSE_S = 60.0
 TEACH_MAX_WAYPOINTS = 100
@@ -126,6 +126,10 @@ TEACH_HELD_DEG = 3.0         # a grab that stops this far short of the closed en
 # At a waypoint the gripper: stays (None); goes to its open or closed end; grabs (closes until it holds
 # something, at grab_ma); or goes "to" the opening stored with the waypoint (its deg["J4"])
 GRIPPER_ACTIONS = (None, "open", "close", "grab", "to")
+
+# Gamepad control (web console, tab 9): the page moves a target for the joints (from the sticks, through the
+# inverse kinematics) and poll() sends it to the servos at every reading, like a replay
+JOG_DPS = 90.0               # the servos' top speed towards a streamed target
 
 
 def gravity_torques(deg: list[float]) -> list[float]:
@@ -568,6 +572,7 @@ class Arm:
         self.play: dict | None = None   # the replay of a taught sequence while it runs
         self.grip: dict | None = None   # teaching how hard a grab squeezes (squeeze), while it is on
         self.squeezing: float | None = None   # the current the gripper squeezes with (a grab), until it is moved
+        self.jog: dict | None = None    # gamepad control: the joints' target, streamed by poll(), while it is on
         self.dock_pose = dict(DOCK_POSE)
         self.profile = default_profile()
 
@@ -665,6 +670,8 @@ class Arm:
                 events += self._play_step()
             if self.grip:
                 events += self._grip_step()
+            if self.jog:
+                events += self._jog_step()
             if self.rec_writer:
                 self._record()
         return events
@@ -733,7 +740,7 @@ class Arm:
                 if fb is None:
                     return f"{st.label} does not answer."
                 st.fb = fb
-            self.play = None                             # a replay ends: free move takes the joints over
+            self.play = self.jog = None                  # a replay or gamepad control ends: free move takes over
             free = {"strength": strength, "flip": dict(flip or {}), "last": None, "wall": {}, "sent": {}}
             cur = free_move_currents([s.angle or 0.0 for s in self.states], [0.0] * 4, strength, free["flip"],
                                      self._ranges())
@@ -824,7 +831,7 @@ class Arm:
     def stop_all(self) -> None:
         """Emergency stop: motor power off everywhere (broadcast, then each servo to be sure)."""
         with self.lock:
-            self.free = self.play = self.grip = self.squeezing = None
+            self.free = self.play = self.grip = self.squeezing = self.jog = None
             self.bus.w1(BROADCAST_ID, ADDR_TORQUE, 0)
             for st in self.states:
                 st.speed_dps = st.force_ma = 0.0
@@ -1010,7 +1017,7 @@ class Arm:
             missing = [s.label for s in sts if not s.online]
             if missing:
                 return False, f"Nothing saved: {', '.join(missing)} not connected."
-            self.free = self.play = self.grip = None
+            self.free = self.play = self.grip = self.jog = None
             for s in sts:
                 self.bus.w1(s.id, ADDR_TORQUE, 0)
                 s.torque = False
@@ -1043,7 +1050,7 @@ class Arm:
         if not st.online:
             return False, f"{st.label} is not connected."
         with self.lock:
-            self.play = self.grip = self.squeezing = None
+            self.play = self.grip = self.squeezing = self.jog = None
             self.bus.w1(st.id, ADDR_TORQUE, 0)
             st.torque = False
             ok, msg = self.center_here(st, GRIPPER_CLOSED_DEG)
@@ -1064,7 +1071,7 @@ class Arm:
         if not st.online:
             return False, f"{st.label} is not connected."
         with self.lock:
-            self.play = self.grip = self.squeezing = None
+            self.play = self.grip = self.squeezing = self.jog = None
             self.bus.w1(st.id, ADDR_TORQUE, 0)
             st.torque = False
             fb = self.bus.feedback(st.id)
@@ -1152,7 +1159,7 @@ class Arm:
             for st in self.states:
                 sign = clean["joints"][st.joint.key]["sign"]
                 if sign != st.joint.sign:
-                    self.free = self.play = self.grip = None
+                    self.free = self.play = self.grip = self.jog = None
                     if st.online:
                         self.bus.w1(st.id, ADDR_TORQUE, 0)
                     st.torque = False
@@ -1223,7 +1230,7 @@ class Arm:
             if not sets and off is None:
                 continue
             with self.lock:
-                self.free = self.play = self.grip = None
+                self.free = self.play = self.grip = self.jog = None
                 self.bus.w1(st.id, ADDR_TORQUE, 0)
                 st.torque = False
             ok = True
@@ -1330,7 +1337,7 @@ class Arm:
             if probs:
                 more = f" ({len(probs) - 1} more like it.)" if len(probs) > 1 else ""
                 return False, f"Not started. {probs[0]}{more}"
-            self.play = self.grip = None                 # a squeeze being taught ends; the gripper still squeezes
+            self.play = self.grip = self.jog = None      # a squeeze being taught or gamepad control ends
             if self.free is not None:                    # free move ends first; the shoulder and elbow hold
                 self.free = None
                 self._hold_free_joints("")
@@ -1414,6 +1421,8 @@ class Arm:
                 msg = self.hold(st, True)
                 if not st.torque:
                     return False, msg
+            if self.jog is not None:
+                self.jog["target"].pop("J4", None)     # the squeeze moves the gripper now, not the gamepad
             ma = self._send_squeeze(ma)
             self.grip = {"t": time.monotonic(), "said": None}
         return True, f"Squeezing with up to {ma:.0f} mA: the gripper closes until it holds something."
@@ -1429,6 +1438,8 @@ class Arm:
         st = self.state("J4")
         with self.lock:
             self.grip = self.squeezing = None
+            if self.jog is not None:
+                self.jog["target"].pop("J4", None)
             if not (st.online and st.torque and st.mode == MODE_POSITION):
                 return False, "The gripper's motor is off: open it by hand."
             st.goal_deg = round(st.min_deg, 1)
@@ -1439,6 +1450,11 @@ class Arm:
     @property
     def squeeze_on(self) -> bool:
         return self.grip is not None
+
+    @property
+    def grip_held(self) -> str | None:
+        """While teaching or doing a squeeze: "held" (it holds something), "empty" (closed on nothing), or None."""
+        return self.grip["said"] if self.grip else None
 
     def grip_status(self) -> str:
         """While teaching a grab: what the gripper is doing, in plain words."""
@@ -1452,6 +1468,71 @@ class Arm:
         if said == "held":
             return f"Holding something at {st.angle:+.0f}°.{now}"
         return "Closed all the way: nothing between the fingers."
+
+    # ---- gamepad control ----
+    @property
+    def jog_on(self) -> bool:
+        return self.jog is not None
+
+    def start_jog(self) -> tuple[bool, str]:
+        """Gamepad control: free move and a replay end, every motor switches on holding where it is, then
+        set_jog_target moves the joints. Needs all four joints."""
+        with self.lock:
+            missing = [st.label for st in self.states if not st.online or st.fb is None]
+            if missing:
+                return False, f"Not started: {', '.join(missing)} not connected. The gamepad needs all four joints."
+            self.play = self.grip = None
+            if self.free is not None:                    # free move ends first; the shoulder and elbow hold
+                self.free = None
+                self._hold_free_joints("")
+            for st in self.states:
+                if st.mode != MODE_POSITION:
+                    self.set_mode(st, MODE_POSITION)     # motor off first, as for every mode change
+                if st.joint.key == "J4" and st.torque and self.squeezing is not None:
+                    continue                             # a gripper squeezing something keeps squeezing
+                msg = self.hold(st, True)                # holds where it is: no jump
+                if not st.torque:
+                    return False, f"Not started: {msg}"
+            self.jog = {"target": {}, "sent": {}}
+        return True, "Gamepad control on: every motor holds where it is."
+
+    def set_jog_target(self, deg: dict) -> None:
+        """New targets for some joints ({key: angle}, the model's direction), kept inside each joint's range.
+        poll() sends them. A target for the gripper ends a squeeze."""
+        with self.lock:
+            if self.jog is None:
+                return
+            for k, v in deg.items():
+                st = self.state(k)
+                self.jog["target"][k] = max(st.min_deg, min(st.max_deg, float(v)))
+                if k == "J4":
+                    self.grip = self.squeezing = None
+
+    def stop_jog(self, msg: str = "Gamepad control off: the joints hold where they are.") -> tuple[bool, str]:
+        """End gamepad control: every joint holds where it is (a squeezing gripper keeps squeezing)."""
+        with self.lock:
+            if self.jog is None:
+                return True, "Gamepad control is off."
+            self.jog = None
+            return True, self._hold_all(msg)
+
+    def _jog_step(self) -> list[str]:
+        """Gamepad control, after every reading: each joint is sent its target."""
+        bad = next((st for st in self.states if not st.online or not st.torque or st.mode != MODE_POSITION), None)
+        if bad:
+            self.jog = None
+            why = "lost contact" if not bad.online else "switched its motor off" if not bad.torque else "changed mode"
+            return [self._hold_all(f"Gamepad control ended: {bad.label} {why}. The joints still on hold where "
+                                   "they are.")]
+        units = dps_to_speed_units(JOG_DPS)
+        for k, deg in self.jog["target"].items():
+            st = self.state(k)
+            pos = st.pos_for(deg)
+            if self.jog["sent"].get(k) != pos:
+                self.bus.move_block(st.id, ACC, pos, self._units(st.strength_ma), units)
+                self.jog["sent"][k] = pos
+                st.goal_deg = round(deg, 1)
+        return []
 
     def _grip_step(self) -> list[str]:
         """Teaching a grab, after every reading: say once when the gripper holds something or closes empty."""
@@ -1631,7 +1712,7 @@ class Arm:
     # ---- shutdown ----
     def shutdown(self, relax: bool) -> None:
         with self.lock:
-            self.free = self.play = self.grip = None
+            self.free = self.play = self.grip = self.jog = None
             self.stop_recording()
             if not relax:
                 return

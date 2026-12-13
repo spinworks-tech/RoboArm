@@ -166,14 +166,14 @@ export function createTeachPanel({ root, getArm, run, say, ask }) {
     render();
   }
 
-  async function play(loop) {
+  async function play(loop, { confirm = true } = {}) {
     const a = arm();
     if (!a) return;
     if (!seq.length) { say('Add at least one waypoint first.', 'warn'); return; }
     const probs = waypointProblems(seq.waypoints, a.ranges());
     if (probs.length) { say(`Not started. ${probs[0]}`, 'err'); return; }
     const n = seq.length;
-    const ok = a.playOn || await ask(loop ? 'Play the sequence in a loop?' : 'Play the sequence?',
+    const ok = a.playOn || !confirm || await ask(loop ? 'Play the sequence in a loop?' : 'Play the sequence?',
       `All four motors switch on and hold where they are${a.freeMoveOn ? ' (Free move ends)' : ''}.\n`
       + `The arm goes slowly to waypoint 1, then plays ${n} waypoint${n > 1 ? 's' : ''} at up to ${seq.speedDps.toFixed(0)}°/s${loop ? ', round and round until you press Stop' : ''}.\n`
       + 'Keep the space around the arm clear. STOP (Space) switches every motor off: the arm drops.', loop ? 'Play in a loop' : 'Play');
@@ -356,6 +356,38 @@ export function createTeachPanel({ root, getArm, run, say, ask }) {
 
   return {
     refresh,
+    /** From the gamepad: add the pose the arm is in, with what the gripper does there
+     *  ({ gripper, grab_ma }). -> the new waypoint's number, or null. */
+    addWaypoint({ gripper = null, grab_ma: grabMa = null } = {}) {
+      const a = arm();
+      if (!a) return null;
+      const [pose, why] = a.poseNow();
+      if (!pose) { say(why, 'warn'); return null; }
+      let i;
+      try {
+        i = seq.add(pose);
+      } catch (e) {
+        say(e.message, 'warn');
+        return null;
+      }
+      if (gripper) seq.setGripper(i, gripper);
+      if (grabMa !== null) seq.setGrabMa(i, grabMa);
+      const what = gripper === 'grab' ? `grab, ${seq.waypoints[i].grab_ma.toFixed(0)} mA` : gripper === 'open' ? 'gripper open' : 'gripper left as it is';
+      say(`Waypoint ${i + 1} saved from the gamepad (${what}).`, 'ok');
+      render();
+      return i + 1;
+    },
+    /** From the gamepad: remove the last waypoint. -> how many are left, or null if there were none. */
+    removeLast() {
+      if (!seq.length) { say('There is no waypoint to remove.', 'warn'); return null; }
+      seq.remove(seq.length - 1);
+      say(`Waypoint ${seq.length + 1} removed (from the gamepad).`);
+      render();
+      return seq.length;
+    },
+    /** From the gamepad (Menu held one second): play the sequence once, without the dialog. */
+    playNow() { return play(false, { confirm: false }); },
+    get length() { return seq.length; },
     /** Keys on this tab: A = add this pose, P = play once, L = play in a loop, S = stop (joints hold). */
     handleKey(e) {
       if (e.shiftKey) return false;

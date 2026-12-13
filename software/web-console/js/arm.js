@@ -93,7 +93,7 @@ export const TEACH = {
   leadS: 0.1,          // each target is this far ahead on the curve, so the servo keeps up
   arriveDeg: 2,        // a joint has reached a waypoint this close to it...
   lateS: 1.5,          // ...at most this long after the move's planned end, or the replay stops
-  gripTimeoutS: 3,     // the gripper's open / close is done after this even if something stops it
+  gripTimeoutS: 5,     // the gripper's open / close is done after this even if something stops it (fully open to closed: ~3.4 s)
   edgeDeg: 0.5,        // a pose this little past the end of a range is taken as the end
   maxPauseS: 60,
   maxWaypoints: 100,
@@ -107,6 +107,10 @@ export const TEACH = {
 // At a waypoint the gripper: stays (null); goes to its open or closed end; grabs (closes until it holds
 // something, at grab_ma); or goes 'to' the opening stored with the waypoint (its deg.J4)
 export const GRIPPER_ACTIONS = [null, 'open', 'close', 'grab', 'to'];
+
+// Gamepad control (tab 9): the page moves a target for the joints (from the sticks, through the inverse
+// kinematics) and poll() sends it to the servos at every reading, like a replay
+export const JOG_DPS = 90;   // the servos' top speed towards a streamed target
 
 /**
  * Torque gravity puts on each joint [N*m] in a pose (degrees, J1..J4). The torque the motor must
@@ -458,6 +462,7 @@ export class Arm {
     this.play = null;            // the replay of a taught sequence while it runs
     this.grip = null;            // teaching how hard a grab squeezes (squeeze), while it is on
     this.squeezing = null;       // the current the gripper squeezes with (a grab), until it is moved
+    this.jog = null;             // gamepad control: the joints' target, streamed by poll(), while it is on
     this.dockPose = { ...DOCK_POSE };
     this.profile = defaultProfile();
     this.t0 = now();
@@ -572,6 +577,7 @@ export class Arm {
       if (this.free) events.push(...(await this._freeMoveStep()));
       if (this.play) events.push(...(await this._playStep()));
       if (this.grip) events.push(...this._gripStep());
+      if (this.jog) events.push(...(await this._jogStep()));
       if (this.rec) this._record();
       return events;
     });
@@ -638,7 +644,7 @@ export class Arm {
         st.fb = fb;
       }
       if (this.stops !== stops) return 'Free move not started, because STOP was pressed.';
-      this.play = null;                                  // a replay ends: free move takes the joints over
+      this.play = this.jog = null;                       // a replay or gamepad control ends: free move takes over
       const free = { strength: 1, flip: {}, ...options, stops, last: null, wall: {}, sent: {} };
       const cur = freeMoveCurrents(this.states.map((s) => s.angle ?? 0), [0, 0, 0, 0], { ...free, ranges: this._ranges() });
       for (const st of sts) {
@@ -732,7 +738,7 @@ export class Arm {
    */
   async stopAll() {
     this.stops += 1;
-    this.free = this.play = this.grip = this.squeezing = null;
+    this.free = this.play = this.grip = this.squeezing = this.jog = null;
     for (const st of this.states) {
       st.speedDps = st.forceMa = 0;
       st.torque = false;
@@ -988,7 +994,7 @@ export class Arm {
       const sts = DOCK_JOINTS.map((k) => this.state(k));
       const missing = sts.filter((s) => !s.online).map((s) => s.label);
       if (missing.length) return [false, `Nothing saved: ${missing.join(', ')} not connected.`];
-      this.free = this.play = this.grip = null;
+      this.free = this.play = this.grip = this.jog = null;
       for (const s of sts) {
         await this.bus.w1(s.id, ADDR_TORQUE, 0);
         s.torque = false;
@@ -1024,7 +1030,7 @@ export class Arm {
     return this.lock.run(async () => {
       const st = this.state('J4');
       if (!st.online) return [false, `${st.label} is not connected.`];
-      this.play = this.grip = this.squeezing = null;
+      this.play = this.grip = this.squeezing = this.jog = null;
       await this.bus.w1(st.id, ADDR_TORQUE, 0);
       st.torque = false;
       const [ok, msg] = await this.bus.exclusive((t) => this._centerHere(st, t, stops, GRIPPER_CLOSED_DEG));
@@ -1044,7 +1050,7 @@ export class Arm {
     return this.lock.run(async () => {
       const st = this.state('J4');
       if (!st.online) return [false, `${st.label} is not connected.`];
-      this.play = this.grip = this.squeezing = null;
+      this.play = this.grip = this.squeezing = this.jog = null;
       await this.bus.w1(st.id, ADDR_TORQUE, 0);
       st.torque = false;
       const fb = await this.bus.feedback(st.id);
@@ -1125,7 +1131,7 @@ export class Arm {
       for (const st of this.states) {
         const sign = clean.joints[st.joint.key].sign;
         if (sign === st.joint.sign) continue;
-        this.free = this.play = this.grip = null;
+        this.free = this.play = this.grip = this.jog = null;
         if (st.online) await this.bus.w1(st.id, ADDR_TORQUE, 0);
         st.torque = false;
         st.speedDps = st.forceMa = 0;
@@ -1198,7 +1204,7 @@ export class Arm {
         let off = centres && Number.isInteger(saved.offset) ? saved.offset : null;
         if (off !== null && (await this.bus.r2(st.id, ADDR_OFFSET)) === off) off = null;
         if (!Object.keys(sets).length && off === null) continue;
-        this.free = this.play = this.grip = null;
+        this.free = this.play = this.grip = this.jog = null;
         await this.bus.w1(st.id, ADDR_TORQUE, 0);
         st.torque = false;
         let ok = true;
@@ -1300,7 +1306,7 @@ export class Arm {
       const probs = waypointProblems(wps, this._ranges());
       if (probs.length) return [false, `Not started. ${probs[0]}${probs.length > 1 ? ` (${probs.length - 1} more like it.)` : ''}`];
       if (this.stops !== stops) return stopped;
-      this.play = this.grip = null;                       // a squeeze being taught ends; the gripper still squeezes
+      this.play = this.grip = this.jog = null;            // a squeeze being taught or gamepad control ends
       if (this.free) {                                    // free move ends first; the shoulder and elbow hold
         this.free = null;
         await this._holdFreeJoints(stops, '');
@@ -1392,6 +1398,7 @@ export class Arm {
       }
       if (this.stops !== stops) return [false, 'Not started, because STOP was pressed.'];
       ma = await this._sendSqueeze(ma);
+      if (this.jog) delete this.jog.target.J4;            // the squeeze moves the gripper now, not the gamepad
       this.grip = { t: now(), said: null };
       return [true, `Squeezing with up to ${ma.toFixed(0)} mA: the gripper closes until it holds something.`];
     });
@@ -1410,6 +1417,7 @@ export class Arm {
     return this.lock.run(async () => {
       const st = this.state('J4');
       this.grip = this.squeezing = null;
+      if (this.jog) delete this.jog.target.J4;
       if (!(st.online && st.torque && st.mode === MODE_POSITION)) return [false, "The gripper's motor is off: open it by hand."];
       st.goalDeg = r1dp(st.minDeg);
       await this.bus.moveBlock(st.id, ACC, st.posFor(st.minDeg), this._units(st.strengthMa), dpsToSpeedUnits(TEACH.gripDps));
@@ -1418,6 +1426,82 @@ export class Arm {
   }
 
   get squeezeOn() { return this.grip !== null; }
+
+  /** While teaching or doing a squeeze: 'held' (it holds something), 'empty' (closed on nothing), or null. */
+  get gripHeld() { return this.grip ? this.grip.said : null; }
+
+  // ---- gamepad control ----
+  get jogOn() { return this.jog !== null; }
+
+  /** Gamepad control: free move and a replay end, every motor switches on holding where it is, then
+   *  setJogTarget moves the joints. Needs all four joints. -> [ok, message] */
+  startJog() {
+    const stops = this.stops;
+    const stopped = [false, 'Gamepad control not started, because STOP was pressed.'];
+    return this.lock.run(async () => {
+      const missing = this.states.filter((st) => !st.online || !st.fb).map((st) => st.label);
+      if (missing.length) return [false, `Not started: ${missing.join(', ')} not connected. The gamepad needs all four joints.`];
+      if (this.stops !== stops) return stopped;
+      this.play = this.grip = null;
+      if (this.free) {                                    // free move ends first; the shoulder and elbow hold
+        this.free = null;
+        await this._holdFreeJoints(stops, '');
+      }
+      for (const st of this.states) {
+        if (st.mode !== MODE_POSITION) await this._setMode(st, MODE_POSITION);   // motor off first
+        if (st.joint.key === 'J4' && st.torque && this.squeezing !== null) continue;   // keeps squeezing
+        const msg = await this._hold(st, true, stops);    // holds where it is: no jump
+        if (this.stops !== stops) return stopped;
+        if (!st.torque) return [false, `Not started: ${msg}`];
+      }
+      this.jog = { target: {}, sent: {}, stops };
+      return [true, 'Gamepad control on: every motor holds where it is.'];
+    });
+  }
+
+  /** New targets for some joints ({ key: angle }, the model's direction), kept inside each joint's range.
+   *  poll() sends them. A target for the gripper ends a squeeze. */
+  setJogTarget(deg) {
+    if (!this.jog) return;
+    for (const [k, v] of Object.entries(deg)) {
+      const st = this.state(k);
+      this.jog.target[k] = clamp(Number(v), st.minDeg, st.maxDeg);
+      if (k === 'J4') this.grip = this.squeezing = null;
+    }
+  }
+
+  /** End gamepad control: every joint holds where it is (a squeezing gripper keeps squeezing). */
+  stopJog(msg = 'Gamepad control off: the joints hold where they are.') {
+    const stops = this.stops;
+    return this.lock.run(async () => {
+      if (!this.jog) return [true, 'Gamepad control is off.'];
+      this.jog = null;
+      return [true, await this._holdAll(stops, msg)];
+    });
+  }
+
+  /** Gamepad control, after every reading: each joint is sent its target. */
+  async _jogStep() {
+    const j = this.jog;
+    if (this.stops !== j.stops) { this.jog = null; return []; }
+    const bad = this.states.find((st) => !st.online || !st.torque || st.mode !== MODE_POSITION);
+    if (bad) {
+      this.jog = null;
+      const why = !bad.online ? 'lost contact' : !bad.torque ? 'switched its motor off' : 'changed mode';
+      return [await this._holdAll(j.stops, `Gamepad control ended: ${bad.label} ${why}. The joints still on hold where they are.`)];
+    }
+    const units = dpsToSpeedUnits(JOG_DPS);
+    for (const [k, deg] of Object.entries(j.target)) {
+      const st = this.state(k);
+      const pos = st.posFor(deg);
+      if (j.sent[k] !== pos) {
+        await this.bus.moveBlock(st.id, ACC, pos, this._units(st.strengthMa), units);
+        j.sent[k] = pos;
+        st.goalDeg = r1dp(deg);
+      }
+    }
+    return [];
+  }
 
   /** While teaching a grab: what the gripper is doing, in plain words. */
   gripStatus() {
@@ -1619,7 +1703,7 @@ export class Arm {
 
   // ---- shutdown ----
   shutdown(relax) {
-    this.free = this.play = this.grip = null;
+    this.free = this.play = this.grip = this.jog = null;
     return this.lock.run(async () => {
       if (!relax) return;
       for (const st of this.states) {

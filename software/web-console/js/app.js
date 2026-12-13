@@ -7,6 +7,7 @@ import { createCameraPanel } from './camera-panel.js';
 import { createFreePanel } from './free-panel.js';
 import { createMovePanel } from './move-panel.js';
 import { createTeachPanel } from './teach-panel.js';
+import { createGamepadPanel } from './gamepad-panel.js';
 import {
   ADDR_MODE, Bus, SimTransport, sleep, statusProblems,
 } from './hd1910.js';
@@ -278,6 +279,7 @@ function showTab(name) {
   for (const b of $$('.tabs [role="tab"]')) b.setAttribute('aria-selected', String(b.dataset.tab === name));
   for (const p of $$('[role="tabpanel"]')) p.hidden = p.id !== `tab-${name}`;
   cameraPanel.show(name === 'camera');
+  gamepadPanel.show(name === 'gamepad');
   if (ui.arm) refresh([]);
 }
 
@@ -390,6 +392,7 @@ let movePanel;
 let cameraPanel;
 let freePanel;
 let teachPanel;
+let gamepadPanel;
 
 function showKeys() {
   const dlg = $('#keys');
@@ -668,7 +671,7 @@ function typingInField(e) {
   return t instanceof HTMLElement && (t.matches('input:not([type="radio"]):not([type="checkbox"]), select, textarea') || t.isContentEditable);
 }
 
-const TAB_ORDER = ['ids', 'center', 'move', 'readings', 'settings', 'camera', 'free', 'teach'];
+const TAB_ORDER = ['ids', 'center', 'move', 'readings', 'settings', 'camera', 'free', 'teach', 'gamepad'];
 
 function onKey(e) {
   if (e.code === 'Space') {
@@ -683,7 +686,7 @@ function onKey(e) {
     showKeys();
     return;
   }
-  const tab = /^Digit([1-8])$/.exec(e.code);
+  const tab = /^Digit([1-9])$/.exec(e.code);
   if (tab && e.shiftKey && ui.arm) {
     e.preventDefault();
     showTab(TAB_ORDER[Number(tab[1]) - 1]);
@@ -815,6 +818,9 @@ function wireEvents() {
     if (document.hidden && ui.arm?.freeMoveOn) {
       run(ui.arm.stopFreeMove(), () => say('Free move ended because the page went to the background.', 'warn'));
     }
+    if (document.hidden && ui.arm?.jogOn) {
+      run(ui.arm.stopJog('Gamepad control ended because the page went to the background. The joints hold where they are.'));
+    }
     if (document.hidden && ui.arm?.playOn) {
       run(ui.arm.stopPlay(), () => say('The replay ended because the page went to the background.', 'warn'));
     }
@@ -845,6 +851,7 @@ function init() {
   cameraPanel = createCameraPanel({ root: $('#tab-camera'), getArm: () => ui.arm, say });
   freePanel = createFreePanel({ root: $('#tab-free'), getArm: () => ui.arm, run, say, ask });
   teachPanel = createTeachPanel({ root: $('#tab-teach'), getArm: () => ui.arm, run, say, ask });
+  gamepadPanel = createGamepadPanel({ root: $('#tab-gamepad'), getArm: () => ui.arm, run, say, stopAll, teach: teachPanel });
   wireEvents();
   checkBrowser();
   if (new URLSearchParams(location.search).has('demo')) start(demoTransport());

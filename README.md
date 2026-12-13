@@ -15,7 +15,7 @@
 
 **▶ Try it in your browser:** the [RoboArm playground](https://huggingface.co/spaces/robomotic/roboarm-playground) on Hugging Face lets you move the joints and drag a target for inverse kinematics, using the real MuJoCo model running in WebAssembly.
 
-**▶ Drive the real arm from your browser:** the [RoboArm console](https://huggingface.co/spaces/robomotic/roboarm-console) sets up, calibrates and moves the servos from Chrome, with the USB board plugged into your laptop: move the arm by hand with *Free move*, teach it a sequence of poses and play it back, and compare it with the simulator over a webcam picture. Nothing to install; there's a demo mode too.
+**▶ Drive the real arm from your browser:** the [RoboArm console](https://huggingface.co/spaces/robomotic/roboarm-console) sets up, calibrates and moves the servos from Chrome, with the USB board plugged into your laptop: move the arm by hand with *Free move*, drive it with an Xbox gamepad, teach it a sequence of poses and play it back, and compare it with the simulator over a webcam picture. Nothing to install; there's a demo mode too.
 
 ## At a glance
 
@@ -45,8 +45,8 @@ Each servo has two bus connectors, so one cable runs from the URT-2 adapter to t
 | [`hardware/pcb`](hardware/pcb) | Electronics and PCB design |
 | [`software/simulation/mujoco`](software/simulation/mujoco) | MuJoCo model of the arm, with servo model and simulation scripts |
 | [`software/web`](software/web) | Browser playground (forward/inverse kinematics with MuJoCo WASM), published as a Hugging Face Space |
-| [`software/web-console`](software/web-console) | Web console (Chrome, over USB): servo IDs, calibration, moving, readings, settings, camera overlay, free move, teach and replay. [Online](https://huggingface.co/spaces/robomotic/roboarm-console) |
-| [`software/console`](software/console) | Terminal console: the same, without the camera and free move tabs |
+| [`software/web-console`](software/web-console) | Web console (Chrome, over USB): servo IDs, calibration, moving, readings, settings, camera overlay, free move, teach and replay, gamepad. [Online](https://huggingface.co/spaces/robomotic/roboarm-console) |
+| [`software/console`](software/console) | Terminal console: the same, without the camera, free move and gamepad tabs |
 | [`software`](software) | Host-side control software |
 | [`firmware`](firmware) | Controller firmware |
 | [`docs/calibration_dock.md`](docs/calibration_dock.md) | Calibration dock: where it holds the arm, DH table, joint angles in the dock |

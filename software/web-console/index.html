@@ -75,6 +75,7 @@
         <button role="tab" title="Shift+6" data-tab="camera">6 · Camera</button>
         <button role="tab" title="Shift+7" data-tab="free">7 · Free move</button>
         <button role="tab" title="Shift+8" data-tab="teach">8 · Teach</button>
+        <button role="tab" title="Shift+9" data-tab="gamepad">9 · Gamepad</button>
       </nav>
 
       <!-- 1 · Servo IDs -->
@@ -208,6 +209,8 @@
 
       <!-- 8 · Teach: filled in by js/teach-panel.js -->
       <section id="tab-teach" role="tabpanel" hidden></section>
+      <!-- 9 · Gamepad: filled in by js/gamepad-panel.js -->
+      <section id="tab-gamepad" role="tabpanel" hidden></section>
     </section>
 
     <article class="messages">
@@ -236,7 +239,7 @@
         <tbody>
           <tr><th colspan="2">Everywhere</th></tr>
           <tr><td><kbd>Space</kbd></td><td><strong>Stop every motor</strong></td></tr>
-          <tr><td><kbd>Shift</kbd> + <kbd>1</kbd>…<kbd>8</kbd></td><td>Go to tab 1…8</td></tr>
+          <tr><td><kbd>Shift</kbd> + <kbd>1</kbd>…<kbd>9</kbd></td><td>Go to tab 1…9</td></tr>
           <tr><td><kbd>?</kbd></td><td>This list</td></tr>
           <tr><th colspan="2">Move tab (on the selected joint)</th></tr>
           <tr><td><kbd>1</kbd>…<kbd>4</kbd> or <kbd>↑</kbd> <kbd>↓</kbd></td><td>Select Base, Shoulder, Elbow, Gripper</td></tr>
@@ -253,6 +256,10 @@
           <tr><td><kbd>A</kbd></td><td>Add the pose the arm is in</td></tr>
           <tr><td><kbd>P</kbd> / <kbd>L</kbd></td><td>Play once / Play in a loop</td></tr>
           <tr><td><kbd>S</kbd></td><td>Stop playing (the joints hold)</td></tr>
+          <tr><th colspan="2">Gamepad tab (on the pad)</th></tr>
+          <tr><td><kbd>Menu ☰</kbd></td><td>Start / stop controlling (hold 1 s: play the Teach sequence)</td></tr>
+          <tr><td><kbd>B</kbd></td><td>STOP all motors</td></tr>
+          <tr><td><kbd>RB</kbd></td><td>Save this pose as a waypoint (hold 1 s: remove the last one)</td></tr>
           <tr><th colspan="2">Mouse</th></tr>
           <tr><td>Click a joint</td><td>Select it</td></tr>
           <tr><td>Wheel over a slider</td><td>Move a little (with <kbd>Shift</kbd>: a lot)</td></tr>

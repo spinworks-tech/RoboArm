@@ -278,6 +278,15 @@ dialog footer button { margin: 0; }
 .teach-grip input[type="number"] { width: 4rem; margin-left: .3rem; }
 .teach-grip button { padding: .15rem .4rem; margin-left: .2rem; font-size: .8em; }
 .teach-grip .muted { margin-left: .3rem; font-size: .85em; }
+.pad-status { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
+.pad-status button { margin: 0; }
+.pad-status [data-ctrl].playing { color: var(--ok); font-weight: 600; }
+.pad-grid { display: grid; grid-template-columns: minmax(18rem, 1fr) 2fr; gap: 1rem; }
+@media (max-width: 900px) { .pad-grid { grid-template-columns: 1fr; } }
+.pad-grid article p { margin: .3rem 0; }
+.pad-map td { padding: .25rem .45rem; font-size: .9em; vertical-align: top; }
+.pad-map td:first-child { white-space: nowrap; }
+.pad-map tr.on td { background: color-mix(in srgb, var(--ok) 22%, transparent); }
 .teach-squeeze { display: grid; gap: .4rem; border-left: 4px solid var(--ok); }
 .teach-squeeze h4, .teach-squeeze ol, .teach-squeeze .row { margin: 0; }
 .teach-play { display: grid; gap: .4rem; }

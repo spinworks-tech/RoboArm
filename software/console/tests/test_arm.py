@@ -875,6 +875,17 @@ def test_teach_grab_with_nothing_in_the_gripper_says_so():
     assert any("Waypoint 2: the gripper closed without holding anything" in e for e in events), events
 
 
+def test_teach_grab_from_fully_open_has_time_to_close():
+    arm, t = make_arm()
+    g = arm.state("J4")
+    t.servos[3].raw = g.pos_for(g.min_deg)                       # fully open: the longest close
+    settle(arm, 0.2)
+    start = here(arm)
+    arm.start_play([wp(start), wp(start, 0, "grab")], 60)
+    events = play_out(arm, 15)
+    assert any("closed without holding anything" in e for e in events), events
+
+
 def test_teach_gripper_goes_to_a_set_opening():
     arm, _ = make_arm()
     start = here(arm)
@@ -970,3 +981,57 @@ def test_a_joint_that_cannot_reach_its_target_says_so_once():
     arm.set_strength(st, 800)                  # strong enough again: it gets there, and the warning clears
     settle(arm, 1.0)
     assert not st.stuck and abs(st.angle - st.goal_deg) < 1
+
+
+# ---- gamepad control (jog) ----
+def test_jog_holds_everything_then_follows_its_target_inside_the_ranges():
+    arm, _ = make_arm()
+    ok, msg = arm.start_jog()
+    assert ok, msg
+    assert arm.jog_on and all(st.torque and st.mode == MODE_POSITION for st in arm.states)
+    start = here(arm)
+    arm.set_jog_target({"J1": start["J1"] + 15, "J2": 500})       # far past the shoulder's range: clamped
+    settle(arm, 2.5)
+    assert abs(arm.state("J1").angle - (start["J1"] + 15)) < 1
+    j2 = arm.state("J2")
+    assert abs(j2.angle - j2.max_deg) < 1.5
+    ok, msg = arm.stop_jog()
+    assert ok and not arm.jog_on and "hold" in msg
+
+
+def test_jog_ends_with_the_joints_holding_when_a_motor_switches_off():
+    arm, _ = make_arm()
+    arm.start_jog()
+    arm.hold(arm.state("J3"), False)
+    events = settle_events(arm, 0.3)
+    assert any(e.startswith("Gamepad control ended: J3 Elbow switched its motor off") for e in events), events
+    assert not arm.jog_on and arm.state("J1").torque
+
+
+def test_jog_is_ended_by_stop_and_by_a_replay_and_a_squeeze_takes_the_gripper():
+    arm, _ = make_arm()
+    arm.start_jog()
+    arm.set_jog_target({"J4": -20})
+    arm.squeeze(300)
+    assert "J4" not in arm.jog["target"] and arm.squeeze_on
+    arm.set_jog_target({"J4": -30})                                 # the gamepad opens it: the squeeze ends
+    assert not arm.squeeze_on and arm.squeezing is None
+    arm.start_play([wp(here(arm))])
+    assert not arm.jog_on and arm.play_on
+    arm.stop_play()
+    arm.start_jog()
+    arm.stop_all()
+    assert not arm.jog_on and not any(st.torque for st in arm.states)
+
+
+def test_jog_keeps_a_squeezing_gripper_squeezing():
+    arm, t = make_arm()
+    wall_at(arm, 20)
+    arm.squeeze(350)
+    settle(arm, 1.2)
+    assert arm.grip_held == "held"
+    arm.start_jog()
+    g = arm.state("J4")
+    assert g.goal_deg == round(g.max_deg, 1) and arm.squeezing == 350
+    arm.stop_jog()
+    assert abs(t.servos[3].r2(ADDR_GOAL_CURRENT) * MA_PER_UNIT - 350) < MA_PER_UNIT

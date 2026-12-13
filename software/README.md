@@ -9,7 +9,7 @@ Host-side software for the RoboArm (control, simulation, tools).
 
 ## The consoles' tabs
 
-Both consoles share the same logic and file formats (arm profile, taught sequences). The web console has two tabs more.
+Both consoles share the same logic and file formats (arm profile, taught sequences). The web console has three tabs more.
 
 | What | Web console | Terminal console |
 |---|---|---|
@@ -21,5 +21,6 @@ Both consoles share the same logic and file formats (arm profile, taught sequenc
 | The MuJoCo arm over a webcam picture | 6 · Camera | — |
 | Free move: the motors carry the arm's weight | 7 · Free move | — |
 | Teach poses and play them back | 8 · Teach | 6 · Teach |
+| Drive the arm with an Xbox gamepad | 9 · Gamepad | — |
 
 How to use each tab, and what changed recently: [web console](web-console/README.md#the-tabs-one-by-one), [terminal console](console/README.md#the-tabs-one-by-one).

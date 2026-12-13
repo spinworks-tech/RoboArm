@@ -55,7 +55,7 @@ uv run python roboarm_console.py
 | 11 Dec 2026 | **2 · Centre** | The gripper's two ends (*Save closed*, *Save open*) |
 | 11 Dec 2026 | **3 · Move** | Force mode pushes the right way (the HD1910M turns against the current's sign) |
 
-The web console has two more tabs, **Camera** and **Free move**, and calls Teach tab 8: see [its README](../web-console/README.md).
+The web console has three more tabs, **Camera**, **Free move** and **Gamepad** (an Xbox pad), and calls Teach tab 8: see [its README](../web-console/README.md).
 
 ## The tabs, one by one
 

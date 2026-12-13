@@ -12,6 +12,7 @@ The [terminal console](../console) as a web page. Set up, centre, move and monit
 | **6 · Camera** | A webcam picture next to (or under) the MuJoCo model of the arm, which copies the real arm's angles: see at a glance whether the real arm is where the model thinks it is |
 | **7 · Free move** | The motors carry the arm's weight: push it by hand to any position, and it stays there when you let go |
 | **8 · Teach** | Teach the arm a sequence of poses (waypoints) and play it back, once or in a loop; save it to a file |
+| **9 · Gamepad** | Drive the arm with an Xbox gamepad: the sticks move the gripper's tip, the triggers squeeze and open, the pad rumbles when it grips something; save waypoints and play them from the pad |
 
 **The Space key stops every motor at any time.** The red button at the top does the same.
 
@@ -20,6 +21,7 @@ The [terminal console](../console) as a web page. Set up, centre, move and monit
 | Date | Tab | Change |
 |---|---|---|
 | 13 Dec 2026 | **3 · Move** | The shoulder starts with a 1300 mA strength limit (800 mA stalled it with the arm straight out). A joint that can't reach its target because it uses all the current it is allowed now says so, with what to do |
+| 13 Dec 2026 | **9 · Gamepad** (new) | Drive the arm with an Xbox pad, in crane or table mode, with the squeeze on the triggers, rumble, and waypoints saved and played from the pad |
 | 13 Dec 2026 | **8 · Teach** | **Teach a grab**: with the object in the gripper, press *Squeeze* and set how hard it holds; each waypoint keeps its own strength. Sequence files are now version 3; older files still load |
 | 13 Dec 2026 | **8 · Teach** | The gripper can also **grab** (close until it holds something, at a grab strength you set) or **open to** a set opening. Sequence files are now version 2; older files still load |
 | 13 Dec 2026 | **8 · Teach** (new) | Teach a sequence of poses and play it back, once or in a loop; save it to a file (issue #25) |
@@ -131,6 +133,32 @@ Teach the arm a sequence of poses (**waypoints**) and play it back (issue #25).
 - The replay ends, with the joints still on holding where they are, when you switch to another browser tab, when a joint loses contact or switches its motor off, or when a joint changes mode on tab 3. If a joint doesn't reach a waypoint (2° away, 1.5 s after it should have), the replay stops: something may be in the way, or the joint's strength limit on tab 3 is too low. Free move ends before a replay starts, and starting Free move ends a replay.
 - How it moves: every joint follows the same smooth curve (zero speed and acceleration at both ends), and the page sends each joint its next point on it at every reading, about 20 a second. A servo's own speed setting comes in steps of about 4.4°/s, too coarse to make every joint arrive together. The logic is `startPlay()` and `TeachSequence` in `js/arm.js`.
 
+### The Gamepad tab
+
+Drive the arm with an **Xbox gamepad** (USB or Bluetooth; most pads work, as Chrome reads them the same way). Plug it in, open tab **9 · Gamepad** and press any button on the pad: the tab shows its name and whether rumble works. Press **Menu ☰** to take control: every motor switches on, holding where it is. The sticks move the **gripper's tip**, and the page works out the joint angles (inverse kinematics). Let go of the sticks and the arm holds where it is.
+
+| On the pad | Does |
+|---|---|
+| **Menu ☰** | Start / stop controlling. **Hold it 1 s: play the Teach sequence** (no dialog: the long press is the confirmation) |
+| **B** (red) | **STOP all motors** (the arm drops), like Space |
+| **Left stick** | **Crane mode** (the default), as if you sat on the arm: ↔ swings the arm, ↕ reaches out / pulls in. **Table mode**, as you see it standing in front of the arm: ↕ moves the tip away from you / towards you, ↔ to your left / right |
+| **Right stick ↕** | Raise / lower the tip |
+| **LB** (hold) | Precision: one fifth of the speed |
+| **RT** | **Squeeze**: the further you pull, the harder (200–1000 mA). As soon as it holds something the pad gives a firm pulse and the grip **stays**: you can let go of the trigger. Pull harder to squeeze harder |
+| **LT** | Open the gripper, faster the further you pull; all the way: open fully |
+| **A** / **X** | Grab in one press (at the grab strength) / let go |
+| **Y** | Go slowly to the ready pose (arm leaning towards you, gripper forward) |
+| **RB** | **Save this pose as a waypoint** on the Teach tab, with what the gripper does: a grab at the strength it squeezes with, *open* if it is fully open. **Hold it 1 s: remove the last waypoint** |
+| **D-pad** | ↑ ↓ speed (slow, normal, fast); ← → grab strength for A, 25 mA a step |
+| **View ⧉** | Crane mode / table mode |
+
+**Rumble**: a firm pulse = got hold of something; two quick buzzes = closed on nothing; a gentle rumble while you pull RT on something held, stronger as it squeezes harder; a soft bump = an edge; a long buzz = STOP. If the computer passes no rumble to the pad, everything else still works.
+
+- **Edges**: the tip keeps at least 15 mm above the table, 70 mm high near the base, and out of the base's axis; each joint keeps to its allowed range (tab 3's limits). At an edge the tip stops there (and still slides along it), and the pad bumps.
+- The arm has **no wrist**: the sticks place the tip, and the fingers always point along the forearm.
+- Control ends, with the joints holding where they are, when you press Menu again, unplug the pad, leave the tab, switch to another browser tab, or when a joint is lost or switches its motor off. A gripper that is squeezing something keeps squeezing. Free move and a replay end when control starts.
+- How it works: `js/gamepad.js` reads the pad and moves the tip, `js/arm-ik.js` turns the tip into joint angles (the arm's sizes come from the MuJoCo model, checked by a test), and `Arm.startJog` / `setJogTarget` in `js/arm.js` send the target to the joints at every reading, like a replay. The terminal console has the same arm logic, but no gamepad tab.
+
 ### Shortcuts
 
 Press <kbd>?</kbd> on the page for this list.
@@ -138,7 +166,7 @@ Press <kbd>?</kbd> on the page for this list.
 | Keys | What they do |
 |---|---|
 | <kbd>Space</kbd> | Stop every motor |
-| <kbd>Shift</kbd>+<kbd>1</kbd>…<kbd>8</kbd> | Go to tab 1…8 |
+| <kbd>Shift</kbd>+<kbd>1</kbd>…<kbd>9</kbd> | Go to tab 1…9 |
 | <kbd>1</kbd>…<kbd>4</kbd>, <kbd>↑</kbd> <kbd>↓</kbd> | Move tab: select Base, Shoulder, Elbow, Gripper |
 | <kbd>←</kbd> <kbd>→</kbd> | Move the selected joint a little; with <kbd>Shift</kbd> (or <kbd>PgDn</kbd> <kbd>PgUp</kbd>) a lot |
 | <kbd>A</kbd> <kbd>S</kbd> <kbd>F</kbd> | Angle, Speed or Force |
@@ -195,7 +223,7 @@ The same rules as the terminal console:
 - Changing mode switches the motor off first.
 - Target angles are kept inside each joint's allowed range: the MuJoCo model's safe range, narrowed by the joint's limits (the gripper: its two calibrated ends).
 - In speed and force modes the page stops the joint before it reaches the end of its range.
-- Free move and a replay (Teach) end with the joints holding when the page goes to the background or a joint is lost or switches off.
+- Free move, a replay (Teach) and gamepad control end with the joints holding when the page goes to the background or a joint is lost or switches off. On the gamepad, B is STOP.
 - Saving to a servo's memory (IDs, centre, settings) always asks first.
 
 Specific to the browser:
@@ -218,6 +246,7 @@ Plain JavaScript modules. There is no build step and no npm dependencies. [Pico 
 | `js/move-panel.js` | The Move tab: one row per joint, sliders, the Move tab's keys and mouse wheel | `roboarm_console.py` (Move tab) |
 | `js/free-panel.js` | The Free move tab. The logic (`startFreeMove`, `freeMoveCurrents`, `gravityTorques`) is in `arm.js` | `arm.py` has the logic; the terminal console has no Free move screen yet |
 | `js/teach-panel.js` | The Teach tab. The logic (`TeachSequence`, `startPlay`, `poseNow`) is in `arm.js` | `roboarm_console.py` (Teach tab) |
+| `js/gamepad-panel.js`, `js/gamepad.js`, `js/arm-ik.js` | The Gamepad tab: the pad, the tip's moves and the inverse kinematics. Streaming to the joints is `startJog` / `setJogTarget` in `arm.js` | (no gamepad tab; `start_jog` in `arm.py`) |
 | `js/gravity-model.js` | Masses and centres of mass for the gravity formula, generated from the MuJoCo model | `gravity_model.py` |
 
 Why Web Serial and not WebUSB: the USB boards (CH343 chip on the URT-2) show up as serial ports, and the computer's own driver holds them, so WebUSB cannot open them.
@@ -242,11 +271,13 @@ npm test          # or: node --test tests/*.test.mjs
 ```
 
 - `tests/arm.test.mjs`: the cases from `../console/tests/test_arm.py`. Each one runs twice, straight on the simulated servos and through the packet code over the simulated cable.
+- `tests/gamepad.test.mjs`: the arm's sizes against the MuJoCo model, the inverse kinematics, the edges, the stick directions in both modes, and short / long presses.
 - `tests/feetech.test.mjs`: the bytes match what `scservo_sdk` sends, replies split across chunks, junk bytes, echoes from half-duplex adapters, bad checksums, timeouts and broadcast messages.
 
 ### Still to check on real hardware
 
 - The whole page with the URT-2 and the 6 V supply, in Chrome on Linux and on Windows (issue #10).
 - Whether 50 ms is the right time limit for a reply over USB in Chrome. It is in `PacketLink` (`js/feetech.js`).
+- Gamepad: the speeds and edges on the real arm, rumble in Chrome on Linux, and how well the tip follows (the IK assumes the model's sizes).
 - Teach (issue #25): how smoothly the real servos follow targets sent 20 times a second, and whether 2° is a fair "arrived" for the shoulder under load.
 - Free move (issue #15): the real torque per mA (kt) and gearbox friction (`../console/measure_free_move.py`), and the real link masses. The current's direction is known (reversed, built in) for the shoulder and elbow. The base and gripper are assumed the same, since it is the servo's own convention.

@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { describe, test } from 'node:test';
 
 import {
-  GRIPPER_ACTIONS, TEACH, TEACH_FORMAT, TEACH_VERSION, TeachSequence, checkSequence, moveTime, smoothStep, waypointProblems,
+  GRIPPER_ACTIONS, JOG_DPS, TEACH, TEACH_FORMAT, TEACH_VERSION, TeachSequence, checkSequence, moveTime, smoothStep, waypointProblems,
   Arm, DOCK_JOINTS, DOCK_POSE, FREE_MOVE, PROFILE_FORMAT, checkProfile, defaultProfile, GRIPPER_CLOSED_DEG, GRIPPER_OPEN_MARGIN_DEG, JOINTS, addSimGravity, degFromPos, freeMoveCurrents, gravityTorques, posFromDeg,
 } from '../js/arm.js';
 import { PacketLink, PacketTransport, SimWire } from '../js/feetech.js';
@@ -217,6 +217,7 @@ test('teach: same numbers and file format as the terminal console', () => {
   assert.ok(src.includes('"speed_dps": self.speed_dps, "waypoints"'));
   assert.ok(src.includes('"gripper": None,\n            "grab_ma": TEACH_GRAB_MA}'));
   assert.ok(src.includes(`TEACH_VERSION = ${TEACH_VERSION} `));
+  assert.ok(src.includes(`JOG_DPS = ${JOG_DPS.toFixed(1)} `));
   assert.ok(src.includes(`GRIPPER_ACTIONS = (None, ${GRIPPER_ACTIONS.slice(1).map((a) => `"${a}"`).join(', ')})`));
 });
 
@@ -921,12 +922,80 @@ for (const [stackName, makeTransport] of Object.entries(STACKS)) {
       assert.ok(Math.abs(t.servos[3].r2(ADDR_GOAL_CURRENT) * MA_PER_UNIT - 350) < MA_PER_UNIT);
     });
 
+    test('jog: holds everything, then follows its target inside the ranges', async () => {
+      const { arm } = await makeArm();
+      const [ok, msg] = await arm.startJog();
+      assert.ok(ok, msg);
+      assert.ok(arm.jogOn && arm.states.every((st) => st.torque && st.mode === MODE_POSITION));
+      const start = here(arm);
+      arm.setJogTarget({ J1: start.J1 + 15, J2: 500 });          // far past the shoulder's range: clamped
+      await settle(arm, 2.5);
+      assert.ok(Math.abs(arm.state('J1').angle - (start.J1 + 15)) < 1, `${arm.state('J1').angle}`);
+      const j2 = arm.state('J2');
+      assert.ok(Math.abs(j2.angle - j2.maxDeg) < 1.5, `${j2.angle}`);
+      const [ok2, msg2] = await arm.stopJog();
+      assert.ok(ok2 && !arm.jogOn && msg2.includes('hold'));
+    });
+
+    test('jog: ends with the joints holding when a motor switches off', async () => {
+      const { arm } = await makeArm();
+      await arm.startJog();
+      await arm.hold(arm.state('J3'), false);
+      const events = await settle(arm, 0.3);
+      assert.ok(events.some((e) => e.startsWith('Gamepad control ended: J3 Elbow switched its motor off')), events.join('; '));
+      assert.ok(!arm.jogOn && arm.state('J1').torque);
+    });
+
+    test('jog: ended by STOP and by a replay; a squeeze takes the gripper; not started after a STOP', async () => {
+      const { arm } = await makeArm();
+      await arm.startJog();
+      arm.setJogTarget({ J4: -20 });
+      await arm.squeeze(300);
+      assert.ok(!('J4' in arm.jog.target) && arm.squeezeOn);
+      arm.setJogTarget({ J4: -30 });                             // the gamepad opens it: the squeeze ends
+      assert.ok(!arm.squeezeOn && arm.squeezing === null);
+      await arm.startPlay([{ deg: here(arm), pause_s: 0, gripper: null }]);
+      assert.ok(!arm.jogOn && arm.playOn);
+      await arm.stopPlay();
+      await arm.startJog();
+      await arm.stopAll();
+      assert.ok(!arm.jogOn && !arm.states.some((st) => st.torque));
+      const p = arm.startJog();                                  // pressed, then STOP before it runs
+      await arm.stopAll();
+      const [ok] = await p;
+      assert.ok(!ok && !arm.jogOn && !arm.states.some((st) => st.torque));
+    });
+
+    test('jog: keeps a squeezing gripper squeezing', async () => {
+      const { arm, t } = await makeArm();
+      wallAt(arm, t, 20);
+      await arm.squeeze(350);
+      await settle(arm, 1.2);
+      assert.equal(arm.gripHeld, 'held');
+      await arm.startJog();
+      const g = arm.state('J4');
+      assert.ok(g.goalDeg === Math.round(g.maxDeg * 10) / 10 && arm.squeezing === 350);
+      await arm.stopJog();
+      assert.ok(Math.abs(t.servos[3].r2(ADDR_GOAL_CURRENT) * MA_PER_UNIT - 350) < MA_PER_UNIT);
+    });
+
     test('teach: a grab with nothing in the gripper says so', async () => {
       const { arm } = await makeArm();
       const start = here(arm);
       await arm.startPlay([{ deg: start, pause_s: 0, gripper: null }, { deg: start, pause_s: 0, gripper: 'grab' }], { speedDps: 60 });
       const events = await playOut(arm, 10);
       assert.ok(events.some((e) => e.includes('Waypoint 2: the gripper closed without holding anything')), events.join('; '));
+    });
+
+    test('teach: a grab from fully open has time to close', async () => {
+      const { arm, t } = await makeArm();
+      const g = arm.state('J4');
+      t.servos[3].raw = g.posFor(g.minDeg);                      // fully open: the longest close
+      await settle(arm, 0.2);
+      const start = here(arm);
+      await arm.startPlay([{ deg: start, pause_s: 0, gripper: null }, { deg: start, pause_s: 0, gripper: 'grab' }], { speedDps: 60 });
+      const events = await playOut(arm, 15);
+      assert.ok(events.some((e) => e.includes('closed without holding anything')), events.join('; '));
     });
 
     test('teach: the gripper goes to a set opening', async () => {
