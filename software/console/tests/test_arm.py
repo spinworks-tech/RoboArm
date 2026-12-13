@@ -438,3 +438,137 @@ def test_free_move_needs_shoulder_and_elbow():
     arm, _ = make_arm([SimServo(2)])
     msg = arm.start_free_move()
     assert not arm.free_move_on and "J3 Elbow" in msg
+
+
+# ---- the arm profile and the gripper's calibrated range ----
+from arm import (  # noqa: E402
+    PROFILE_FORMAT, check_profile, default_profile, read_profile_file, write_profile_file,
+)
+
+
+def calibrated_gripper(start=900, travel=123):
+    arm, t = make_arm([SimServo(4, start_pos=start)])
+    assert arm.gripper_closed_here()[0]
+    t.servos[0].raw += travel / 360 * 4096                    # opened by hand (the servo counts up)
+    ok, msg = arm.gripper_open_here()
+    assert ok, msg
+    return arm, t
+
+
+def test_gripper_range_comes_from_its_calibration():
+    arm, t = make_arm([SimServo(4)])
+    st = arm.state("J4")
+    assert (st.min_deg, st.max_deg) == (JOINTS[3].min_deg, JOINTS[3].max_deg)   # not calibrated: the model's
+    arm, t = calibrated_gripper()
+    st = arm.state("J4")
+    assert st.max_deg == GRIPPER_CLOSED_DEG and abs(st.min_deg - (GRIPPER_CLOSED_DEG - 123 + 2)) < 0.2
+    arm.hold(st, True)
+    msg = arm.go_to(st, -170)
+    assert "limited" in msg and st.goal_deg == round(st.min_deg, 1)
+    # a new connection reads it back from the servo
+    arm2 = Arm(Bus(t))
+    arm2.connect()
+    assert arm2.state("J4").range == st.range
+
+
+def test_save_closed_clears_an_old_open_limit():
+    arm, t = make_arm([SimServo(4, start_pos=900)])
+    t.servos[0].mem[ADDR_MAX_ANGLE:ADDR_MAX_ANGLE + 2] = le16(pos_from_deg(100))   # left over, in the way
+    assert arm.gripper_closed_here()[0]
+    st = arm.state("J4")
+    assert st.max_deg == GRIPPER_CLOSED_DEG and st.min_deg == JOINTS[3].min_deg   # open side: the model's, until Save open
+
+
+def test_profile_defaults_and_checks():
+    p = default_profile()
+    assert check_profile(p)[0] == p
+    assert all(p["joints"][j.key]["sign"] == j.sign for j in JOINTS) and p["dock_pose"] == DOCK_POSE
+    assert check_profile({"format": "something else"})[0] is None
+    assert "newer" in check_profile({**p, "version": 99})[1]
+    assert check_profile({**p, "joints": {"J2": {"sign": 2}}})[0] is None
+    assert check_profile({**p, "dock_pose": {"J2": 500}})[0] is None
+    partial, _ = check_profile({"format": PROFILE_FORMAT, "version": 1, "joints": {"J1": {"sign": 1}}})
+    assert partial["joints"]["J1"]["sign"] == 1 and partial["joints"]["J2"]["sign"] == JOINTS[1].sign
+
+
+def test_apply_profile_flips_a_joint_and_switches_it_off():
+    arm, _ = make_arm([SimServo(1, start_pos=pos_from_deg(30)), SimServo(2)])
+    base = arm.state("J1")
+    arm.hold(base, True)
+    a = base.angle
+    p = default_profile()
+    p["joints"]["J1"]["sign"] = -base.joint.sign
+    p["dock_pose"]["J2"] = -45.0
+    ok, msg = arm.apply_profile(p)
+    assert ok and "Base" in msg and "Dock angle of the shoulder" in msg, msg
+    assert abs(base.angle + a) < 0.1 and not base.torque
+    assert arm.dock_pose["J2"] == -45.0
+    assert arm.apply_profile(p) == (True, "Profile in use: nothing changed.")
+
+
+def test_calibrate_in_the_dock_uses_the_profile():
+    arm, t = make_arm([SimServo(i, start_pos=2000 + 50 * i) for i in (1, 2, 3)])
+    p = default_profile()
+    p["dock_pose"] = {"J1": 80.0, "J2": -40.0, "J3": 120.0}
+    assert arm.apply_profile(p)[0]
+    ok, msg = arm.center_all_here(dock=True)
+    assert ok and "shoulder -40°" in msg, msg
+    for k, deg in p["dock_pose"].items():
+        assert abs(arm.state(k).angle - deg) <= 0.2
+
+
+def test_profile_file_round_trip_puts_back_the_calibration(tmp_path):
+    arm, t = calibrated_gripper()
+    j4 = t.servos[0]
+    good_off, good_range = j4.r2(ADDR_OFFSET), arm.state("J4").range
+    path = str(tmp_path / "profile.json")
+    write_profile_file(path, arm.export_profile())
+    p, why = read_profile_file(path)
+    assert p and p["servos"]["J4"]["offset"] == good_off, why
+    # the servo loses its calibration (a factory reset, or another console)
+    ok, _ = arm.write_settings(4, {"min_angle": -180, "max_angle": 179.9, "kp": 50})
+    assert ok
+    j4.mem[ADDR_OFFSET:ADDR_OFFSET + 2] = le16(0)
+    changes = arm.servo_changes(p)
+    assert any("Lowest angle" in c for c in changes) and any("Highest angle" in c for c in changes), changes
+    assert not any("centre" in c for c in changes)
+    ok, msg = arm.restore_servos(p)                           # without the centres
+    assert ok, msg
+    assert arm.state("J4").range == good_range and j4.r2(ADDR_OFFSET) == 0
+    assert arm.read_settings(4)["kp"] == 32
+    assert "centre" in arm.servo_changes(p, centres=True)[-1]
+    ok, msg = arm.restore_servos(p, centres=True)
+    assert ok and j4.r2(ADDR_OFFSET) == good_off and j4.mem[ADDR_LOCK] == 1, msg
+    assert arm.restore_servos(p, centres=True) == (True, "The servos already hold the values in the file: nothing to write.")
+
+
+def test_profile_file_errors(tmp_path):
+    assert "no file" in read_profile_file(str(tmp_path / "missing.json"))[1]
+    bad = tmp_path / "bad.json"
+    bad.write_text("{not json")
+    assert read_profile_file(str(bad))[0] is None
+
+
+def test_angle_limits_narrow_a_joint_for_the_console_too():
+    """Short cables: the shoulder is limited to -60..+30 on tab 5; moves, the watchdog and the free-move wall
+    keep to it, and a new connection reads it back."""
+    arm, t = make_arm([SimServo(2, start_pos=raw("J2", 0))])
+    st = arm.state("J2")
+    ok, msg = arm.write_settings(2, {"min_angle": -60, "max_angle": 30})
+    assert ok, msg
+    assert (st.min_deg, st.max_deg) == (-60, 30)
+    arm.hold(st, True)
+    assert "limited" in arm.go_to(st, 80) and st.goal_deg == 30
+    arm.set_mode(st, MODE_SPEED)
+    arm.hold(st, True)
+    arm.set_speed(st, -60)
+    events = settle_events(arm, 1.5)
+    assert any("safe limit (-60" in e for e in events), events
+    assert st.angle > -62
+    wall = free_move_currents([0, -55, 0, 0], [0] * 4, strength=0, ranges={"J2": (-60, 30)})["J2"]
+    assert wall[1] and wall[0] > 0                               # pushes back towards the allowed range
+    arm2 = Arm(Bus(t))
+    arm2.connect()
+    assert arm2.state("J2").range == (-60, 30)
+    ok, _ = arm.write_settings(2, {"min_angle": -180, "max_angle": 179.9})   # wider than the model: no change
+    assert ok and st.range is None and (st.min_deg, st.max_deg) == (-120, 120)

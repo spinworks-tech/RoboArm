@@ -5,10 +5,10 @@ The [terminal console](../console) as a web page. Set up, centre, move and monit
 | Tab | What it does |
 |---|---|
 | **1 · Servo IDs** | Finds the servos on the cable and gives each one its ID (Base 1, Shoulder 2, Elbow 3, Gripper 4) |
-| **2 · Centre** | Moves a servo to its centre so you can fit the arm upright, or saves the present position as the centre. **Centre ALL** saves the base, shoulder and elbow in one press with the [centre bracket](../../hardware/print/README.md#centre-bracket) on; **Centre ALL (in the dock)** does the same with the arm resting in the [calibration dock](../../docs/calibration_dock.md) (base +90°, shoulder −50°, elbow +130°, whatever tool is mounted). The gripper is set from its two ends: *Save closed*, then *Save open* |
+| **2 · Centre** | Calibrates the arm: tells each servo where its 0° (straight up) is. **Calibrate in the dock** with the arm resting in the [calibration dock](../../docs/calibration_dock.md) (base +90°, shoulder −50°, elbow +130° by default: see the arm profile), **Calibrate with the bracket** with the [centre bracket](../../hardware/print/README.md#centre-bracket) on, or *Save this as 0°* one joint at a time. Calibrating doesn't move the arm; **Stand the arm straight up** then checks it. The gripper is set from its two ends: *Save closed*, then *Save open* |
 | **3 · Move** | All four joints at once, each with a motor switch, *Angle / Speed / Force* buttons and a slider |
 | **4 · Readings** | Live angle, speed, current, effort, voltage, temperature and health of every servo, a chart of the total current, and recording to a CSV file |
-| **5 · Settings** | Stiffness and damping (P, D, I), angle limits, current and power limits, temperature and voltage limits |
+| **5 · Settings** | Stiffness and damping (P, D, I), angle limits, current and power limits, temperature and voltage limits. The **arm profile**: each joint's direction and the dock's angles, saved to and loaded from a file with every servo's calibration |
 | **6 · Camera** | A webcam picture next to (or under) the MuJoCo model of the arm, which copies the real arm's angles: see at a glance whether the real arm is where the model thinks it is |
 | **7 · Free move** | The motors carry the arm's weight: push it by hand to any position, and it stays there when you let go |
 
@@ -68,7 +68,7 @@ Press <kbd>?</kbd> on the page for this list.
 | <kbd>A</kbd> <kbd>S</kbd> <kbd>F</kbd> | Angle, Speed or Force |
 | <kbd>H</kbd> / <kbd>R</kbd> | Hold (motor on) / Relax; with <kbd>Shift</kbd>: all joints |
 | <kbd>0</kbd> | Stop the selected joint where it is |
-| <kbd>C</kbd> | Move the selected joint to its centre; <kbd>Shift</kbd>+<kbd>C</kbd>: all (asks first) |
+| <kbd>C</kbd> | Move the selected joint to 0°; <kbd>Shift</kbd>+<kbd>C</kbd>: stand the arm straight up (asks first) |
 | <kbd>F</kbd>, <kbd>↑</kbd> <kbd>↓</kbd> | Free move tab: on / off, carry more / less of the weight |
 
 With the mouse: click a row to select it, turn the **wheel over a slider** to nudge it (<kbd>Shift</kbd> for big steps), and **double-click a slider** to go back to 0.
@@ -100,6 +100,15 @@ It is also online, at the [RoboArm console Space](https://huggingface.co/spaces/
 - **Linux:** your user must be in the `dialout` group, as for the terminal console: `sudo usermod -aG dialout $USER`, then log out and back in.
 - **Ubuntu's Chromium (a snap):** if Chrome's list says *no compatible devices found* although the board is plugged in, the snap is not allowed to use USB devices. Run `sudo snap connect chromium:raw-usb`, then quit Chromium completely and start it again. Google Chrome installed from its `.deb` does not need this.
 - Only one program can use the board at a time. Close the terminal console, or another tab with this page, first.
+
+
+## Arm profile, and limits for short cables
+
+**Where things are kept.** Centres, the gripper's two ends, angle limits and every other setting on tab 5 are stored **inside the servos**: they stay after power-off, whichever computer or console you use. The **arm profile** holds what the servos can't: which way each joint turns compared with the simulator, and the dock's angles. The page keeps it in the browser, so a new version of the console keeps it. With no profile, the console uses its built-in values.
+
+**Save profile to file** (tab 5) writes one small file (`roboarm_profile_<date>.json`) with the profile and a copy of every servo's calibration. **Load profile from file** shows what would change and asks first; then it offers to put back the servos' settings, and, separately, their centres (only right for the very same servos: a replaced servo needs calibrating again). Both consoles read and write the same file.
+
+**Limits.** If a cable is short, or a joint must keep away from something, set **Lowest / Highest angle allowed** for that servo on tab 5. The console keeps to them as well as the servo: moves are clamped, speed and force modes stop before them, free move pushes back near them, and tab 3's slider ends there. They can only narrow the simulator's safe range. On the gripper they are its two ends, set by *Save closed* / *Save open*: tab 3 then shows the gripper from **open** to **closed**.
 
 ## Safety
 

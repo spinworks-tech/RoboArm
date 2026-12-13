@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 import time
 from collections import deque
@@ -26,8 +27,8 @@ from textual.widgets import (
 from textual.worker import get_current_worker
 
 from arm import (
-    BRACKET_JOINTS, DOCK_POSE, GRIPPER_CLOSED_DEG, JOINTS, MAX_SPEED_DPS, MODE_LABELS, SETTINGS, Arm, JointState,
-    deg_from_pos,
+    BRACKET_JOINTS, GRIPPER_CLOSED_DEG, JOINTS, MAX_SPEED_DPS, MODE_LABELS, PROFILE_PATH, SETTINGS, Arm, JointState,
+    check_profile, default_profile, deg_from_pos, profile_changes, read_profile_file, write_profile_file,
 )
 from hd1910 import (
     ADDR_MODE, ADDR_OFFSET, ADDR_TORQUE, MODE_CURRENT, MODE_POSITION, MODE_SPEED, Bus, SerialTransport,
@@ -57,6 +58,15 @@ def health(st: JointState) -> str:
     if f.temp >= 60:
         problems.append("getting hot")
     return "[yellow]" + ", ".join(problems) + "[/]" if problems else "[green]OK[/]"
+
+
+def range_text(st: JointState) -> str:
+    """The joint's range in words: the gripper from its two ends, the others with their limits."""
+    if st.joint.key == "J4":
+        how = "from its calibration" if st.range else "not calibrated yet: Centre tab"
+        return f"Range: open {st.min_deg:+.0f}° … closed {st.max_deg:+.0f}° ({how})"
+    how = " (narrowed in Settings)" if st.range else ""
+    return f"Allowed range {st.min_deg:+.0f}° to {st.max_deg:+.0f}°{how}"
 
 
 def angle_bar(angle: float | None, lo: float, hi: float, goal: float | None = None, width: int = 41) -> str:
@@ -115,6 +125,8 @@ class RoboArmConsole(App):
     .row Button { width: auto; min-width: 5; margin: 0 1 0 0; }
     #movespeed-label, #strength-label { width: auto; }
     .row Select { width: 36; }
+    .row Input.dock { width: 10; }
+    #prof-path { width: 40; }
     #id-custom { width: 18; }
     .row > Label { height: 3; content-align: left middle; }
     #topbar { height: 3; padding: 0 1; }
@@ -155,9 +167,11 @@ class RoboArmConsole(App):
         Binding("q", "quit", "Quit"),
     ]
 
-    def __init__(self, arm: Arm):
+    def __init__(self, arm: Arm, profile_note: str = ""):
         super().__init__()
         self.arm = arm
+        self.profile_note = profile_note         # where the profile in use came from, said at start
+        self.profile_source = "the profile kept on this computer" if profile_note.startswith("Using") else ""
         self.sel = "J1"                          # joint selected on the Move tab
         self.loaded: dict[str, float] = {}       # settings as read from the servo
         self.total_hist: deque[float] = deque([0.0] * 120, maxlen=120)
@@ -209,34 +223,36 @@ class RoboArmConsole(App):
     def compose_center(self) -> ComposeResult:
         with VerticalScroll():
             yield Static(
-                "The [b]centre (0°)[/b] is where a joint points [b]straight up[/b]. With every joint at 0° "
-                "the arm stands upright, as in the simulator.\n"
-                "  • [b]Before fitting the printed parts:[/b] press [b]Move to centre[/b], then attach the "
-                "part so that the arm points straight up.\n"
-                "  • [b]Already assembled?[/b] Nudge the joint until it points straight up, then press "
-                "[b]Save as centre[/b]. The servo remembers it after power-off.\n"
-                "  • [b]Have the centre bracket?[/b] Put the arm straight up and fit the bracket: it holds the "
-                "base, shoulder and elbow at 0°. Then press [b]Centre ALL[/b]: one press saves all three. "
-                "The gripper is not changed.\n"
-                "  • [b]Have the calibration dock?[/b] Slide it onto the base, switch the motors off and lay the "
-                "arm in it: the gripper servo sits in the fork, facing down. Then press [b]Centre ALL[/b] "
-                "[b](in the dock)[/b]: the dock holds the base at +90°, the shoulder at -50° and the elbow at "
-                "+130°, whatever tool is on the arm. The gripper is not changed.\n"
+                "[b]0°[/b] is where a joint points [b]straight up[/b]: with every joint at 0° the arm stands "
+                "upright, as in the simulator. [b]Calibrating[/b] tells each servo where its 0° is. It does not "
+                "move the arm, and the servos remember it after power-off. Pick one way:\n"
+                "  • [b]With the calibration dock:[/b] slide it onto the base, switch the motors off and lay the "
+                "arm in it, the gripper servo in the fork, facing down. Press [b]Calibrate in the dock[/b]: the "
+                "servos learn the dock's angles (see Settings, arm profile).\n"
+                "  • [b]With the centre bracket:[/b] stand the arm straight up and fit the bracket. Press "
+                "[b]Calibrate with the bracket[/b]: the base, shoulder and elbow learn that this is 0°.\n"
+                "  • [b]One joint at a time:[/b] nudge the joint until it points straight up, then press "
+                "[b]Save this as 0°[/b].\n"
+                "  • [b]Before fitting the printed parts:[/b] press [b]Go to 0°[/b], then attach the part so "
+                "that it points straight up.\n"
+                "[b]To check:[/b] take the arm out of the dock (or the bracket off) and press [b]Stand the arm "
+                "straight up[/b]. It should stand upright and match the simulator. The gripper is set further "
+                "down, from its two ends.\n"
                 "The nudge buttons switch the motor on. Press [b]Relax[/b] (or Space) to switch it off.",
                 classes="intro")
             with Horizontal(classes="row"):
-                yield Button("Centre ALL (bracket on)", variant="warning", id="cbracket")
-                yield Button("Centre ALL (in the dock)", variant="warning", id="cdock")
+                yield Button("Calibrate in the dock", variant="warning", id="cdock")
+                yield Button("Calibrate with the bracket", variant="warning", id="cbracket")
             for j in JOINTS:
                 with Horizontal(classes="row"):
                     yield Label(f"{j.key} {j.name}", classes="name")
                     yield Static("—", id=f"cangle-{j.key}", classes="angle")
-                    yield Button("Move to centre", id=f"cgo-{j.key}", compact=True)
+                    yield Button("Go to 0°", id=f"cgo-{j.key}", compact=True)
                     for d in (-5, -1, 1, 5):
                         yield Button(f"{d:+d}°", id=f"cnudge-{j.key}-{d + 10}", compact=True)
-                    yield Button("Save as centre", variant="warning", id=f"cset-{j.key}", compact=True)
+                    yield Button("Save this as 0°", variant="warning", id=f"cset-{j.key}", compact=True)
                     yield Button("Relax", id=f"crelax-{j.key}", compact=True)
-            yield Button("Move ALL joints to centre", variant="primary", id="cgo-all")
+            yield Button("Stand the arm straight up (all joints to 0°)", variant="primary", id="cgo-all")
             yield Static(
                 "[b]Gripper: closed and open[/b]. The gripper has no 'straight up', so it is set from its two "
                 "ends. Its motor stays off: move it by hand.\n"
@@ -313,6 +329,33 @@ class RoboArmConsole(App):
                 yield Button("Save to servo", variant="warning", id="set-save", disabled=True)
                 yield Button("Undo my changes", id="set-revert", disabled=True)
                 yield Button("Fill in factory values", id="set-factory", disabled=True)
+            yield Static(
+                "[b]Arm profile[/b]: what the console knows about this arm besides what the servos store: "
+                "which way each joint turns, and the dock's angles. It is kept on this computer, so a new "
+                "version of the console keeps it. [b]Save to file[/b] keeps a copy, together with each "
+                "servo's calibration (centre, gripper ends and settings), to load again later or on "
+                "another computer.",
+                classes="intro")
+            yield Static("", id="prof-source")
+            for j in JOINTS:
+                with Horizontal(classes="row"):
+                    yield Label(f"{j.key} {j.name}", classes="name")
+                    yield Select([("turns the same way as the simulator", 1), ("turns the other way", -1)],
+                                 value=j.sign, allow_blank=False, id=f"prof-sign-{j.key}")
+            with Horizontal(classes="row"):
+                yield Label("Dock angles", classes="name")
+                for j in JOINTS:
+                    if j.key in BRACKET_JOINTS:
+                        yield Label(j.name.lower())
+                        yield Input(id=f"prof-dock-{j.key}", type="number", classes="dock")
+            with Horizontal(classes="row"):
+                yield Button("Use these values", variant="warning", id="prof-apply")
+                yield Button("Back to the built-in values", id="prof-default")
+            with Horizontal(classes="row"):
+                yield Label("File", classes="name")
+                yield Input(value="~/roboarm_profile.json", id="prof-path")
+                yield Button("Save to file", variant="primary", id="prof-save")
+                yield Button("Load from file", variant="warning", id="prof-load")
 
     # ---- start / stop ----
     def on_mount(self) -> None:
@@ -323,6 +366,9 @@ class RoboArmConsole(App):
         r.add_columns("Joint", "ID", "Motor", "Mode", "Angle", "Speed", "Current", "Effort",
                       "Supply", "Temp", "Health")
         self.say("Welcome! Press [b]Space[/b] at any time to switch every motor off.")
+        if self.profile_note:
+            self.say(escape(self.profile_note))
+        self.show_profile()
         self.connect_and_poll()
 
     @work(thread=True, exclusive=True, group="poll")
@@ -357,6 +403,94 @@ class RoboArmConsole(App):
                 self.arm.shutdown(relax=(choice == "relax"))
                 self.exit()
         self.push_screen(QuitDialog(), done)
+
+    # ---- the arm profile ----
+    def show_profile(self, source: str | None = None) -> None:
+        if source is not None:
+            self.profile_source = source
+        p = self.arm.profile
+        for j in JOINTS:
+            self.query_one(f"#prof-sign-{j.key}", Select).value = p["joints"][j.key]["sign"]
+            if j.key in p["dock_pose"]:
+                self.query_one(f"#prof-dock-{j.key}", Input).value = f"{p['dock_pose'][j.key]:g}"
+        src = getattr(self, "profile_source", "")
+        self.query_one("#prof-source", Static).update(f"In use: [b]{escape(src or 'the built-in values')}[/b]")
+
+    def profile_from_screen(self) -> None:
+        p = default_profile()
+        for j in JOINTS:
+            p["joints"][j.key]["sign"] = self.query_one(f"#prof-sign-{j.key}", Select).value
+            if j.key in p["dock_pose"]:
+                try:
+                    p["dock_pose"][j.key] = float(self.query_one(f"#prof-dock-{j.key}", Input).value)
+                except ValueError:
+                    self.say(f"[red]Dock angle of the {j.name.lower()}: type a number.[/]")
+                    return
+        self.use_profile(p, "values set on this screen")
+
+    def use_profile(self, p: dict, source: str, forget: bool = False) -> None:
+        """Ask, then use a profile (keeping it on this computer), then offer to put back the servos' copy."""
+        clean, why = check_profile(p)
+        if clean is None:
+            self.say(f"[red]{escape(why)}[/]")
+            return
+        changes = profile_changes(self.arm.profile, clean)
+        servos = clean.get("servos")
+        if not changes and not servos:
+            self.say("Nothing to change: these are the values in use.")
+            return
+
+        def go():
+            ok, msg = self.arm.apply_profile(clean)
+            self.say(("[green]" if ok else "[red]") + escape(msg) + "[/]")
+            if not ok:
+                return
+            try:
+                if forget:
+                    if os.path.exists(PROFILE_PATH):
+                        os.remove(PROFILE_PATH)
+                else:
+                    write_profile_file(PROFILE_PATH, self.arm.profile)
+            except OSError as e:
+                self.say(f"[yellow]In use, but it could not be kept on this computer: {escape(str(e))}[/]")
+            self.show_profile(source)
+            if servos:
+                self.offer_servo_restore(clean)
+
+        if not changes:
+            go()
+            return
+        self.ask("Use this arm profile?",
+                 "It changes:\n  • " + "\n  • ".join(escape(c) for c in changes) + "\n"
+                 "A joint whose direction changes switches its motor off. Nothing is written to the servos.",
+                 go, "Use it")
+
+    def offer_servo_restore(self, p: dict) -> None:
+        def ask_settings(changes):
+            if not changes:
+                self.say("The servos already hold the settings in the file.")
+                ask_centres()
+                return
+            self.ask("Put back the servos' settings from the file?",
+                     "  • " + "\n  • ".join(escape(c) for c in changes[:14])
+                     + ("\n  …" if len(changes) > 14 else "")
+                     + "\nThe centres are not changed. The motors of these joints switch off. "
+                     "The settings are stored inside the servos.",
+                     lambda: self.run_bus(self.arm.restore_servos, p, False, then=lambda _: ask_centres()),
+                     "Put them back")
+
+        def ask_centres():
+            def got(changes):
+                if changes:
+                    self.ask("Also put back the centres from the file?",
+                             "Only if these are [b]the same servos[/b] as when the file was saved: a replaced "
+                             "servo needs to be calibrated again instead.\n  • "
+                             + "\n  • ".join(escape(c) for c in changes),
+                             lambda: self.run_bus(self.arm.restore_servos, p, True), "Put back the centres")
+            self.run_bus(lambda: [c for c in self.arm.servo_changes(p, True) if c.endswith("centre")],
+                         then=got)
+
+        self.run_bus(self.arm.servo_changes, p, then=ask_settings)
 
     # ---- helpers ----
     def say(self, text: str) -> None:
@@ -438,7 +572,7 @@ class RoboArmConsole(App):
                 f"[b]{j.key} {j.name}[/b] ({j.role})   motor {motor}   [i]{mode_name(st.mode)}[/i]\n"
                 f"Angle now [b]{st.angle:+7.1f}°[/b]     {target}\n"
                 f"Speed {st.speed_dps_now:+6.1f}°/s   current {f.current:5.0f} mA   effort {f.load:+5.1f} %   "
-                f"{f.temp} °C\nSafe range {j.min_deg:+.0f}° to {j.max_deg:+.0f}°    health: {health(st)}")
+                f"{f.temp} °C\n{range_text(st)}    health: {health(st)}")
         self.query_one("#movespeed-label", Static).update(f"Move speed [b]{st.move_dps:.0f}°/s[/b]")
         self.query_one("#strength-label", Static).update(f"   Strength limit [b]{st.strength_ma:.0f} mA[/b]")
         self.query_one("#pos-extras").display = st.mode in (MODE_POSITION, MODE_SPEED)
@@ -462,7 +596,7 @@ class RoboArmConsole(App):
             a = s.angle if s.online else None
             val = f"{a:+7.1f}°" if a is not None else "   —   "
             lines.append(f"{mark} {s.joint.key} {s.joint.name:<9} {val} "
-                         f"{angle_bar(a, s.joint.min_deg, s.joint.max_deg, goal)}")
+                         f"{angle_bar(a, s.min_deg, s.max_deg, goal)}")
         self.query_one("#overview", Static).update("\n".join(lines))
 
     def refresh_readings(self, on: list[JointState], total: float) -> None:
@@ -579,21 +713,21 @@ class RoboArmConsole(App):
             sts = [self.arm.state(k) for k in BRACKET_JOINTS]
             missing = [s.label for s in sts if not s.online]
             if missing:
-                self.say(f"{', '.join(missing)} not connected: Centre ALL needs the base, shoulder and elbow.")
+                self.say(f"{', '.join(missing)} not connected: calibrating needs the base, shoulder and elbow.")
                 return
             now = ", ".join(f"{s.joint.name.lower()} {s.angle:+.1f}°" for s in sts)
             if dock:
-                then = ", ".join(f"{s.joint.name.lower()} {DOCK_POSE[s.joint.key]:+.0f}°" for s in sts)
+                then = ", ".join(f"{s.joint.name.lower()} {self.arm.dock_pose[s.joint.key]:+.0f}°" for s in sts)
                 body = (f"Now: {now}. After saving, this exact position reads {then}.\n"
                         "Only do this with the arm [b]resting in the calibration dock[/b], the gripper servo "
                         "in the fork, facing down.\n")
             else:
                 body = (f"Now: {now}. After saving, this exact position becomes 0° for all three.\n"
                         "Only do this with the [b]centre bracket on[/b] and the arm straight up.\n")
-            self.ask("Save the centre of the base, shoulder and elbow?",
-                     body + "Their motors switch off. The settings are stored inside the servos. "
-                     "The gripper is not changed.",
-                     lambda: self.run_bus(self.arm.center_all_here, dock), "Centre ALL")
+            self.ask("Calibrate in the dock?" if dock else "Calibrate with the bracket?",
+                     body + "The arm does not move: their motors switch off. The settings are stored inside "
+                     "the servos. The gripper is not changed.",
+                     lambda: self.run_bus(self.arm.center_all_here, dock), "Calibrate")
         elif bid in ("cgrip-closed", "cgrip-open"):
             s = self.arm.state("J4")
             if not s.online:
@@ -634,7 +768,7 @@ class RoboArmConsole(App):
                      f"The joint is at {s.angle:+.1f}° now. After saving, this exact position becomes 0°.\n"
                      f"Only do this when the {s.joint.name.lower()} points [b]straight up[/b].\n"
                      "The setting is stored inside the servo.",
-                     lambda: self.run_bus(self.arm.center_here, s), "Save as centre")
+                     lambda: self.run_bus(self.arm.center_here, s), "Save as 0°")
         # ids tab
         elif bid == "scan":
             self.scan()
@@ -653,6 +787,25 @@ class RoboArmConsole(App):
         elif bid == "peaks":
             for s in self.arm.states:
                 s.peak_ma = 0.0
+        # arm profile
+        elif bid == "prof-apply":
+            self.profile_from_screen()
+        elif bid == "prof-default":
+            self.use_profile(default_profile(), "the built-in values", forget=True)
+        elif bid == "prof-save":
+            path = os.path.expanduser(self.query_one("#prof-path", Input).value.strip())
+
+            def save():
+                write_profile_file(path, self.arm.export_profile())
+                return True, f"Saved the arm profile and the servos' calibration to {path}."
+            self.run_bus(save)
+        elif bid == "prof-load":
+            path = os.path.expanduser(self.query_one("#prof-path", Input).value.strip())
+            p, why = read_profile_file(path)
+            if p is None:
+                self.say(f"[red]{escape(why)}[/]")
+            else:
+                self.use_profile(p, os.path.basename(path))
         # settings tab
         elif bid == "set-read":
             self.read_settings()
@@ -703,7 +856,7 @@ class RoboArmConsole(App):
             for i, f, mode in rows:
                 j = JOINT_BY_ID.get(i)
                 t.add_row(str(i), f"{j.key} {j.name}" if j else "[yellow]no joint uses this ID[/]",
-                          f"{(j.sign if j else 1) * deg_from_pos(f.pos):+.1f}°" if f else "—", f"{f.volt:.1f} V" if f else "—",
+                          f"{(self.arm.state(j.key).joint.sign if j else 1) * deg_from_pos(f.pos):+.1f}°" if f else "—", f"{f.volt:.1f} V" if f else "—",
                           f"{f.temp} °C" if f else "—", mode_name(mode))
             if not rows:
                 self.say("[yellow]No servo found.[/] Is the 6 V power on? If two servos share an ID, neither "
@@ -842,11 +995,17 @@ def main() -> None:
                     "(then log out and back in)." if sys.platform.startswith("linux") else "")
             sys.exit(f"Could not open the USB board: {e}{hint}")
     arm = Arm(Bus(transport))
+    note = ""
+    if os.path.exists(PROFILE_PATH):
+        p, why = read_profile_file(PROFILE_PATH)
+        ok, msg = arm.apply_profile(p) if p else (False, why)
+        note = (f"Using the arm profile kept on this computer ({PROFILE_PATH})." if ok
+                else f"The arm profile kept on this computer was not used: {why}")
     try:
         if a.check:
             check(arm)
         else:
-            RoboArmConsole(arm).run()
+            RoboArmConsole(arm, note).run()
     finally:
         arm.bus.close()
 

@@ -1,6 +1,6 @@
 // RoboArm console in the browser: the page. Port of the screens in software/console/roboarm_console.py.
 import {
-  Arm, BRACKET_JOINTS, DOCK_POSE, GRIPPER_CLOSED_DEG, JOINTS, MODE_LABELS, SETTINGS, SETTINGS_BY_KEY, addSimGravity, degFromPos,
+  Arm, BRACKET_JOINTS, GRIPPER_CLOSED_DEG, JOINTS, checkProfile, defaultProfile, profileChanges, MODE_LABELS, SETTINGS, SETTINGS_BY_KEY, addSimGravity, degFromPos,
 } from './arm.js';
 import { WebSerialTransport, choosePort, webSerialSupported } from './feetech.js';
 import { createCameraPanel } from './camera-panel.js';
@@ -13,6 +13,7 @@ import {
 const POLL_MS = 50;
 const HIST_LEN = 120;                                   // 6 s of total current at 20 readings a second
 const JOINT_BY_ID = Object.fromEntries(JOINTS.map((j) => [j.id, j]));
+const PROFILE_STORE = 'roboarm-profile-v1';   // the arm profile kept in this browser (same format as the file)
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -157,6 +158,14 @@ async function connectUsb() {
 async function start(transport) {
   ui.transport = transport;
   ui.arm = new Arm(new Bus(transport));
+  const kept = keptProfile();
+  ui.profileSource = '';
+  if (kept) {
+    const [ok, msg] = await ui.arm.applyProfile(kept);
+    ui.profileSource = ok ? 'the profile kept in this browser' : '';
+    if (!ok) say(`The arm profile kept in this browser was not used: ${msg}`, 'warn');
+  }
+  showProfile();
   ui.hist.fill(0);
   ui.loaded = {};
   ui.scan = [];
@@ -303,11 +312,12 @@ function renderScan() {
   body.innerHTML = ui.scan.map((r, i) => {
     const j = JOINT_BY_ID[r.id];
     const f = r.fb;
+    const sign = j ? ui.arm.state(j.key).joint.sign : 1;
     return `<tr data-i="${i}" class="${i === ui.scanSel ? 'selected' : ''}">
       <td><input type="radio" name="scan-pick" ${i === ui.scanSel ? 'checked' : ''} aria-label="select ID ${r.id}"></td>
       <td><strong>${r.id}</strong></td>
       <td>${j ? `${j.key} ${j.name}` : '<span class="h-warn">no joint uses this ID</span>'}</td>
-      <td>${f ? `${sgn((j?.sign ?? 1) * degFromPos(f.pos))}°` : '—'}</td>
+      <td>${f ? `${sgn(sign * degFromPos(f.pos))}°` : '—'}</td>
       <td>${f ? `${f.volt.toFixed(1)} V` : '—'}</td>
       <td>${f ? `${f.temp} °C` : '—'}</td>
       <td>${esc(modeName(r.mode))}</td></tr>`;
@@ -336,9 +346,9 @@ function buildCenter() {
     <div class="center-row" data-key="${j.key}">
       <strong>${j.key} ${j.name}</strong>
       <span class="cangle">—</span>
-      <button class="secondary" data-act="go">Move to centre</button>
+      <button class="secondary" data-act="go">Go to 0°</button>
       <div role="group">${[-5, -1, 1, 5].map((d) => `<button class="secondary outline" data-act="nudge" data-d="${d}">${d > 0 ? '+' : '−'}${Math.abs(d)}°</button>`).join('')}</div>
-      <button class="warning" data-act="set">Save as centre</button>
+      <button class="warning" data-act="set">Save this as 0°</button>
       <button class="secondary outline" data-act="relax">Relax</button>
     </div>`).join('');
 }
@@ -368,7 +378,7 @@ async function onCenterClick(e) {
     const ok = await ask(`Save this position as the centre of ${s.label}?`,
       `The joint is at ${sgn(s.angle)}° now. After saving, this exact position becomes 0°.\n`
       + `Only do this when the ${s.joint.name.toLowerCase()} points straight up.\n`
-      + 'The setting is stored inside the servo.', 'Save as centre');
+      + 'The setting is stored inside the servo.', 'Save as 0°');
     if (ok) await run(ui.arm.centerHere(s));
   }
 }
@@ -468,6 +478,108 @@ function stopRecording() {
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 5000);
   say(`Recording saved as ${r.name} (${r.samples} readings), in your Downloads folder.`, 'ok');
+}
+
+// ---- the arm profile (tab 5) ----------------------------------------------------------------
+function keptProfile() {
+  try {
+    const p = JSON.parse(localStorage.getItem(PROFILE_STORE) || 'null');
+    return p ? checkProfile(p)[0] : null;
+  } catch { return null; }
+}
+
+function buildProfile() {
+  const dockKeys = Object.keys(defaultProfile().dock_pose);
+  const cell = 'style="width: auto; margin: 0; padding: 0.25rem 0.5rem"';
+  $('#prof-rows').innerHTML = `<table class="striped" style="width: auto"><tbody>${JOINTS.map((j) => `
+    <tr><th>${j.key} ${j.name}</th><td>
+      <select data-sign="${j.key}" aria-label="${j.name} direction" ${cell}>
+        <option value="1">turns the same way as the simulator</option>
+        <option value="-1">turns the other way</option>
+      </select></td></tr>`).join('')}
+    <tr><th>Dock angles</th><td>${dockKeys.map((k) => {
+      const j = JOINTS.find((x) => x.key === k);
+      return `${j.name.toLowerCase()} <input type="number" step="0.1" data-dock-in="${k}" aria-label="dock angle of the ${j.name.toLowerCase()}" style="width: 5.5rem; display: inline-block; margin: 0 0.75rem 0 0.25rem; padding: 0.25rem 0.5rem">°`;
+    }).join(' ')}</td></tr></tbody></table>`;
+}
+
+function showProfile() {
+  const p = ui.arm?.profile ?? defaultProfile();
+  for (const j of JOINTS) $(`[data-sign=${j.key}]`).value = String(p.joints[j.key].sign);
+  for (const [k, v] of Object.entries(p.dock_pose)) {
+    $(`[data-dock-in=${k}]`).value = String(v);
+    const span = $(`[data-dock=${k}]`);
+    if (span) span.textContent = sgn(v, 0);
+  }
+  $('#prof-source').innerHTML = `In use: <strong>${esc(ui.profileSource || 'the built-in values')}</strong>`;
+}
+
+function profileFromScreen() {
+  const p = defaultProfile();
+  for (const j of JOINTS) p.joints[j.key].sign = Number($(`[data-sign=${j.key}]`).value);
+  for (const k of Object.keys(p.dock_pose)) p.dock_pose[k] = Number($(`[data-dock-in=${k}]`).value);
+  return p;
+}
+
+/** Ask, then use a profile (keeping it in this browser), then offer to put back the servos' copy. */
+async function useProfile(p, source, forget = false) {
+  if (!ui.arm) return;
+  const [clean, why] = checkProfile(p);
+  if (!clean) { say(why, 'err'); return; }
+  const changes = profileChanges(ui.arm.profile, clean);
+  if (!changes.length && !clean.servos) { say('Nothing to change: these are the values in use.'); return; }
+  if (changes.length && !(await ask('Use this arm profile?',
+    `It changes:\n• ${changes.join('\n• ')}\nA joint whose direction changes switches its motor off. Nothing is written to the servos.`,
+    'Use it'))) return;
+  const [ok, msg] = await ui.arm.applyProfile(clean);
+  say(msg, ok ? 'ok' : 'err');
+  if (!ok) return;
+  if (forget) localStorage.removeItem(PROFILE_STORE);
+  else localStorage.setItem(PROFILE_STORE, JSON.stringify(ui.arm.profile));
+  ui.profileSource = forget ? '' : source;
+  showProfile();
+  if (clean.servos) await offerServoRestore(clean);
+}
+
+async function offerServoRestore(p) {
+  const changes = await ui.arm.servoChanges(p);
+  if (!changes.length) say('The servos already hold the settings in the file.');
+  else if (await ask("Put back the servos' settings from the file?",
+    `• ${changes.slice(0, 14).join('\n• ')}${changes.length > 14 ? '\n…' : ''}\n`
+    + 'The centres are not changed. The motors of these joints switch off. The settings are stored inside the servos.',
+    'Put them back')) {
+    await run(ui.arm.restoreServos(p, false));
+  }
+  const centres = (await ui.arm.servoChanges(p, true)).filter((c) => c.endsWith('centre'));
+  if (centres.length && await ask('Also put back the centres from the file?',
+    `Only if these are the same servos as when the file was saved: a replaced servo needs to be calibrated again instead.\n• ${centres.join('\n• ')}`,
+    'Put back the centres')) {
+    await run(ui.arm.restoreServos(p, true));
+  }
+}
+
+async function saveProfileFile() {
+  if (!ui.arm) return;
+  const p = await ui.arm.exportProfile();
+  const name = `roboarm_profile_${p.saved.slice(0, 10)}.json`;
+  const url = URL.createObjectURL(new Blob([`${JSON.stringify(p, null, 2)}\n`], { type: 'application/json' }));
+  const a = Object.assign(document.createElement('a'), { href: url, download: name });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+  say(`Saved the arm profile and the servos' calibration as ${name}, in your Downloads folder.`, 'ok');
+}
+
+async function loadProfileFile(file) {
+  let p;
+  try {
+    p = JSON.parse(await file.text());
+  } catch (e) {
+    say(`Could not read ${file.name}: ${e.message}`, 'err');
+    return;
+  }
+  await useProfile(p, file.name);
 }
 
 // ---- 5 · Settings --------------------------------------------------------------------------
@@ -614,17 +726,17 @@ function wireEvents() {
     if (!ui.arm) return;
     const missing = sts.filter((s) => !s.online).map((s) => s.label);
     if (missing.length) {
-      say(`${missing.join(', ')} not connected: Centre ALL needs the base, shoulder and elbow.`, 'warn');
+      say(`${missing.join(', ')} not connected: calibrating needs the base, shoulder and elbow.`, 'warn');
       return;
     }
     const now = sts.map((s) => `${s.joint.name.toLowerCase()} ${sgn(s.angle)}°`).join(', ');
     const body = dock
-      ? `Now: ${now}. After saving, this exact position reads ${sts.map((s) => `${s.joint.name.toLowerCase()} ${sgn(DOCK_POSE[s.joint.key], 0)}°`).join(', ')}.\n`
+      ? `Now: ${now}. After saving, this exact position reads ${sts.map((s) => `${s.joint.name.toLowerCase()} ${sgn(ui.arm.dockPose[s.joint.key], 0)}°`).join(', ')}.\n`
         + 'Only do this with the arm resting in the calibration dock, the gripper servo in the fork, facing down.\n'
       : `Now: ${now}. After saving, this exact position becomes 0° for all three.\n`
         + 'Only do this with the centre bracket on and the arm straight up.\n';
-    if (await ask('Save the centre of the base, shoulder and elbow?',
-      `${body}Their motors switch off. The settings are stored inside the servos. The gripper is not changed.`, 'Centre ALL')) {
+    if (await ask(dock ? 'Calibrate in the dock?' : 'Calibrate with the bracket?',
+      `${body}The arm does not move: their motors switch off. The settings are stored inside the servos. The gripper is not changed.`, 'Calibrate')) {
       await run(ui.arm.centerAllHere(dock));
     }
   };
@@ -676,6 +788,15 @@ function wireEvents() {
     say('Factory values filled in. Press Save to servo to write them.');
   });
   $('#set-save').addEventListener('click', saveSettings);
+  $('#prof-apply').addEventListener('click', () => useProfile(profileFromScreen(), 'values set on this page'));
+  $('#prof-default').addEventListener('click', () => useProfile(defaultProfile(), '', true));
+  $('#prof-save').addEventListener('click', saveProfileFile);
+  $('#prof-load').addEventListener('click', () => $('#prof-file').click());
+  $('#prof-file').addEventListener('change', (e) => {
+    const f = e.target.files[0];
+    e.target.value = '';
+    if (f) loadProfileFile(f);
+  });
   $('#settings-rows').addEventListener('input', markChanged);
   $('#set-adv').addEventListener('change', (e) => $('#settings-rows').classList.toggle('show-adv', e.target.checked));
 
@@ -716,6 +837,8 @@ function init() {
   buildCenter();
   movePanel = createMovePanel({ root: $('#tab-move'), getArm: () => ui.arm, run, say, ask, showKeys });
   buildSettings();
+  buildProfile();
+  showProfile();
   cameraPanel = createCameraPanel({ root: $('#tab-camera'), getArm: () => ui.arm, say });
   freePanel = createFreePanel({ root: $('#tab-free'), getArm: () => ui.arm, run, say, ask });
   wireEvents();

@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { describe, test } from 'node:test';
 
 import {
-  Arm, BRACKET_JOINTS, DOCK_POSE, FREE_MOVE, GRIPPER_CLOSED_DEG, GRIPPER_OPEN_MARGIN_DEG, JOINTS, addSimGravity, degFromPos, freeMoveCurrents, gravityTorques, posFromDeg,
+  Arm, BRACKET_JOINTS, DOCK_POSE, FREE_MOVE, PROFILE_FORMAT, checkProfile, defaultProfile, GRIPPER_CLOSED_DEG, GRIPPER_OPEN_MARGIN_DEG, JOINTS, addSimGravity, degFromPos, freeMoveCurrents, gravityTorques, posFromDeg,
 } from '../js/arm.js';
 import { PacketLink, PacketTransport, SimWire } from '../js/feetech.js';
 import {
@@ -93,6 +93,28 @@ test('free-move currents: gravity share, soft wall, flip, cap', () => {
   const moving = freeMoveCurrents([0, -112, 0, 0], [0, -40, 0, 0], { strength: 0 });
   assert.ok(moving.J2.ma > freeMoveCurrents([0, -112, 0, 0], still, { strength: 0 }).J2.ma);
   assert.ok(freeMoveCurrents([0, -119, 0, 0], [0, -200, 0, 0], { strength: 3 }).J2.ma <= FREE_MOVE.capMa);
+});
+
+const r1 = (x) => Math.round(x * 10) / 10;
+
+test('profile defaults and checks', () => {
+  const p = defaultProfile();
+  assert.deepEqual(checkProfile(p)[0], p);
+  assert.ok(JOINTS.every((j) => p.joints[j.key].sign === j.sign));
+  assert.deepEqual(p.dock_pose, DOCK_POSE);
+  assert.equal(checkProfile({ format: 'something else' })[0], null);
+  assert.ok(checkProfile({ ...p, version: 99 })[1].includes('newer'));
+  assert.equal(checkProfile({ ...p, joints: { J2: { sign: 2 } } })[0], null);
+  assert.equal(checkProfile({ ...p, dock_pose: { J2: 500 } })[0], null);
+  const [partial] = checkProfile({ format: PROFILE_FORMAT, version: 1, joints: { J1: { sign: 1 } } });
+  assert.ok(partial.joints.J1.sign === 1 && partial.joints.J2.sign === JOINTS[1].sign);
+});
+
+test('the profile format is the same as the terminal console\'s', () => {
+  // arm.py writes the same keys: a file saved by one console loads in the other
+  const src = readFileSync(new URL('../../console/arm.py', import.meta.url), 'utf8');
+  assert.ok(src.includes(`PROFILE_FORMAT = "${PROFILE_FORMAT}"`));
+  assert.ok(src.includes('"joints": {j.key: {"sign": j.sign}') && src.includes('"dock_pose": dict(DOCK_POSE)'));
 });
 
 for (const [stackName, makeTransport] of Object.entries(STACKS)) {
@@ -336,6 +358,108 @@ for (const [stackName, makeTransport] of Object.entries(STACKS)) {
       assert.equal(t.servos[0].r2(ADDR_MAX_ANGLE), posFromDeg(100));
       [ok, msg] = await arm.writeSettings(2, { max_angle: -110 });
       assert.ok(!ok && msg.includes('below'), msg);
+    });
+
+    async function calibratedGripper(start = 900, travel = 123) {
+      const { arm, t } = await makeArm([new SimServo(4, { startPos: start })]);
+      assert.ok((await arm.gripperClosedHere())[0]);
+      t.servos[0].raw += (travel / 360) * 4096;             // opened by hand (the servo counts up)
+      const [ok, msg] = await arm.gripperOpenHere();
+      assert.ok(ok, msg);
+      return { arm, t };
+    }
+
+    test('the gripper range comes from its calibration', async () => {
+      let { arm, t } = await makeArm([new SimServo(4)]);
+      let st = arm.state('J4');
+      assert.deepEqual([st.minDeg, st.maxDeg], [JOINTS[3].minDeg, JOINTS[3].maxDeg]);
+      ({ arm, t } = await calibratedGripper());
+      st = arm.state('J4');
+      assert.ok(st.maxDeg === GRIPPER_CLOSED_DEG && Math.abs(st.minDeg - (GRIPPER_CLOSED_DEG - 123 + 2)) < 0.2, String(st.range));
+      await arm.hold(st, true);
+      const msg = await arm.goTo(st, -170);
+      assert.ok(msg.includes('limited') && st.goalDeg === r1(st.minDeg), msg);
+      const arm2 = new Arm(new Bus(t));
+      await arm2.connect();
+      assert.deepEqual(arm2.state('J4').range, st.range);
+    });
+
+    test('save closed clears an old open limit', async () => {
+      const { arm, t } = await makeArm([new SimServo(4, { startPos: 900 })]);
+      t.servos[0].mem.set(le16(posFromDeg(100)), ADDR_MAX_ANGLE);   // left over, in the way
+      assert.ok((await arm.gripperClosedHere())[0]);
+      const st = arm.state('J4');
+      assert.ok(st.maxDeg === GRIPPER_CLOSED_DEG && st.minDeg === JOINTS[3].minDeg, String(st.range));
+    });
+
+    test('angle limits narrow a joint for the console too', async () => {
+      const { arm, t } = await makeArm([new SimServo(2, { startPos: raw('J2', 0) })]);
+      const st = arm.state('J2');
+      let [ok, msg] = await arm.writeSettings(2, { min_angle: -60, max_angle: 30 });
+      assert.ok(ok, msg);
+      assert.deepEqual([st.minDeg, st.maxDeg], [-60, 30]);
+      await arm.hold(st, true);
+      assert.ok((await arm.goTo(st, 80)).includes('limited') && st.goalDeg === 30);
+      await arm.setMode(st, MODE_SPEED);
+      await arm.hold(st, true);
+      await arm.setSpeed(st, -60);
+      const events = await settle(arm, 1.5);
+      assert.ok(events.some((e) => e.includes('safe limit (−60')), JSON.stringify(events));
+      assert.ok(st.angle > -62);
+      const wall = freeMoveCurrents([0, -55, 0, 0], [0, 0, 0, 0], { strength: 0, ranges: { J2: [-60, 30] } }).J2;
+      assert.ok(wall.wall && wall.ma > 0);
+      const arm2 = new Arm(new Bus(t));
+      await arm2.connect();
+      assert.deepEqual(arm2.state('J2').range, [-60, 30]);
+      [ok] = await arm.writeSettings(2, { min_angle: -180, max_angle: 179.9 });
+      assert.ok(ok && st.range === null && st.minDeg === -120 && st.maxDeg === 120);
+    });
+
+    test('apply profile flips a joint and switches it off', async () => {
+      const { arm } = await makeArm([new SimServo(1, { startPos: posFromDeg(30) }), new SimServo(2)]);
+      const base = arm.state('J1');
+      await arm.hold(base, true);
+      const a = base.angle;
+      const p = defaultProfile();
+      p.joints.J1.sign = -base.joint.sign;
+      p.dock_pose.J2 = -45;
+      const [ok, msg] = await arm.applyProfile(p);
+      assert.ok(ok && msg.includes('Base') && msg.includes('Dock angle of the shoulder'), msg);
+      assert.ok(Math.abs(base.angle + a) < 0.1 && !base.torque);
+      assert.equal(arm.dockPose.J2, -45);
+      assert.deepEqual(await arm.applyProfile(p), [true, 'Profile in use: nothing changed.']);
+    });
+
+    test('calibrate in the dock uses the profile', async () => {
+      const { arm } = await makeArm([1, 2, 3].map((i) => new SimServo(i, { startPos: 2000 + 50 * i })));
+      const p = defaultProfile();
+      p.dock_pose = { J1: 80, J2: -40, J3: 120 };
+      assert.ok((await arm.applyProfile(p))[0]);
+      const [ok, msg] = await arm.centerAllHere(true);
+      assert.ok(ok && msg.includes('shoulder −40°'), msg);
+      for (const [k, deg] of Object.entries(p.dock_pose)) assert.ok(Math.abs(arm.state(k).angle - deg) <= 0.2, k);
+    });
+
+    test('profile file round trip puts back the calibration', async () => {
+      const { arm, t } = await calibratedGripper();
+      const j4 = t.servos[0];
+      const goodOff = j4.r2(ADDR_OFFSET), goodRange = arm.state('J4').range;
+      const [p, why] = checkProfile(JSON.parse(JSON.stringify(await arm.exportProfile())));
+      assert.ok(p && p.servos.J4.offset === goodOff, why);
+      assert.ok((await arm.writeSettings(4, { min_angle: -180, max_angle: 179.9, kp: 50 }))[0]);
+      j4.mem.set(le16(0), ADDR_OFFSET);
+      const changes = await arm.servoChanges(p);
+      assert.ok(changes.some((c) => c.includes('Lowest angle')) && changes.some((c) => c.includes('Highest angle')), JSON.stringify(changes));
+      assert.ok(!changes.some((c) => c.includes('centre')));
+      let [ok, msg] = await arm.restoreServos(p);
+      assert.ok(ok, msg);
+      assert.deepEqual(arm.state('J4').range, goodRange);
+      assert.equal(j4.r2(ADDR_OFFSET), 0);
+      assert.equal((await arm.readSettings(4)).kp, 32);
+      assert.ok((await arm.servoChanges(p, true)).at(-1).includes('centre'));
+      [ok, msg] = await arm.restoreServos(p, true);
+      assert.ok(ok && j4.r2(ADDR_OFFSET) === goodOff && j4.mem[ADDR_LOCK] === 1, msg);
+      assert.deepEqual(await arm.restoreServos(p, true), [true, 'The servos already hold the values in the file: nothing to write.']);
     });
 
     test('the shoulder and elbow count the other way', async () => {

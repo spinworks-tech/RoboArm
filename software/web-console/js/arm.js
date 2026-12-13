@@ -85,16 +85,18 @@ export function gravityTorques(deg) {
 /**
  * Free-move currents for the shoulder and elbow: the share `strength` of the gravity current,
  * plus the soft wall near the ends of the range. deg: angles J1..J4; dps: speeds J1..J4 (deg/s);
- * flip: { J2: true } if that motor turned out to push the other way. -> { J2: { ma, wall }, J3: ... }
+ * flip: { J2: true } if that motor turned out to push the other way. ranges: { J2: [lo, hi] } where a joint's
+ * range is narrower than the model's (its limits). -> { J2: { ma, wall }, J3: ... }
  */
-export function freeMoveCurrents(deg, dps, { strength = 1, flip = {} } = {}) {
+export function freeMoveCurrents(deg, dps, { strength = 1, flip = {}, ranges = {} } = {}) {
   const tau = gravityTorques(deg);
   const out = {};
   for (const key of FREE_JOINTS) {
     const i = JOINTS.findIndex((j) => j.key === key);
     const j = JOINTS[i];
     let ma = (strength * tau[i] / KT_NM_PER_A) * 1000;
-    const past = Math.min(deg[i] - (j.minDeg + FREE_MOVE.wallDeg), 0) + Math.max(deg[i] - (j.maxDeg - FREE_MOVE.wallDeg), 0);
+    const [lo, hi] = ranges[key] ?? [j.minDeg, j.maxDeg];
+    const past = Math.min(deg[i] - (lo + FREE_MOVE.wallDeg), 0) + Math.max(deg[i] - (hi - FREE_MOVE.wallDeg), 0);
     if (past) ma -= clamp(past * FREE_MOVE.wallMaPerDeg + (dps[i] ?? 0) * FREE_MOVE.wallMaPerDps, -FREE_MOVE.wallMaxMa, FREE_MOVE.wallMaxMa);
     if (flip[key]) ma = -ma;
     ma = clamp(ma, -FREE_MOVE.capMa, FREE_MOVE.capMa);
@@ -149,7 +151,12 @@ export class JointState {
     this.misses = 0;
     this.lastTry = 0;
     this.peakMa = 0;
+    this.range = null;           // [lo, hi] where the servo's angle limits narrow the range (the gripper: its two ends)
   }
+
+  /** Lowest angle the console drives this joint to: the model's safe range, narrowed by the servo's limits. */
+  get minDeg() { return this.range ? this.range[0] : this.joint.minDeg; }
+  get maxDeg() { return this.range ? this.range[1] : this.joint.maxDeg; }
 
   get angle() { return this.fb ? this.joint.sign * degFromPos(this.fb.pos) : null; }
   get speedDpsNow() { return this.fb ? this.joint.sign * speedUnitsToDps(this.fb.speed) : null; }
@@ -176,8 +183,8 @@ export const SETTINGS = [
   setting({ key: 'kp', label: 'Stiffness (P)', unit: '', help: 'How hard the motor pushes back toward its target. Higher = snappier and holds better; too high and the joint shakes.', addr: ADDR_KP, size: 1, lo: 0, hi: 254, live: ADDR_KP_LIVE, factory: 32 }),
   setting({ key: 'kd', label: 'Damping (D)', unit: '', help: 'Brakes the motor as it nears the target, to stop overshoot and wobble. Too high and it buzzes.', addr: ADDR_KD, size: 1, lo: 0, hi: 254, live: ADDR_KD_LIVE, factory: 40 }),
   setting({ key: 'ki', label: 'Drift correction (I)', unit: '', help: 'Slowly adds push when the joint stays a little off target, e.g. under gravity. Leave at 0 unless needed.', addr: ADDR_KI, size: 1, lo: 0, hi: 254, live: ADDR_KI_LIVE, advanced: true, factory: 0 }),
-  setting({ key: 'min_angle', label: 'Lowest angle allowed', unit: '°', help: 'The servo will not go below this angle (0 = upright). −180 means no limit on this side.', addr: ADDR_MIN_ANGLE, size: 2, lo: -180, hi: 180, angle: true, decimals: 1, factory: -180 }),
-  setting({ key: 'max_angle', label: 'Highest angle allowed', unit: '°', help: 'The servo will not go above this angle. +180 means no limit on this side.', addr: ADDR_MAX_ANGLE, size: 2, lo: -180, hi: 180, angle: true, decimals: 1, factory: 179.9 }),
+  setting({ key: 'min_angle', label: 'Lowest angle allowed', unit: '°', help: 'Neither the servo nor the console goes below this angle (0 = upright): use it for short cables, or to keep a joint away from something. −180 means no limit on this side. On the gripper, Save open sets it.', addr: ADDR_MIN_ANGLE, size: 2, lo: -180, hi: 180, angle: true, decimals: 1, factory: -180 }),
+  setting({ key: 'max_angle', label: 'Highest angle allowed', unit: '°', help: 'Neither the servo nor the console goes above this angle. +180 means no limit on this side. On the gripper, Save closed sets it.', addr: ADDR_MAX_ANGLE, size: 2, lo: -180, hi: 180, angle: true, decimals: 1, factory: 179.9 }),
   setting({ key: 'prot_current', label: 'Current limit', unit: 'mA', help: 'Most current the motor may draw. Lower = gentler and safer for fingers; too low and the arm cannot lift itself.', addr: ADDR_PROT_CURRENT, size: 2, lo: 0, hi: 13300, scale: MA_PER_UNIT, factory: 3250 }),
   setting({ key: 'max_torque', label: 'Maximum power', unit: '%', help: 'Caps the motor drive. 100 = full strength.', addr: ADDR_MAX_TORQUE, size: 2, lo: 0, hi: 100, scale: 0.1, live: ADDR_TORQUE_LIMIT, decimals: 1, factory: 100 }),
   setting({ key: 'max_temp', label: 'Shut-off temperature', unit: '°C', help: 'Above this the servo switches its motor off to protect itself.', addr: ADDR_MAX_TEMP, size: 1, lo: 30, hi: 100, factory: 80 }),
@@ -199,6 +206,65 @@ class Mutex {
   }
 }
 
+// ---- the arm profile ------------------------------------------------------------------------
+// What the console knows about this arm beyond what the servos store: which way each joint counts, and the
+// dock's angles. The page keeps it in the browser (the terminal console in a file), so a new version of the
+// console keeps it, and saves it to a file with a copy of each servo's calibration. Same format as arm.py.
+export const PROFILE_FORMAT = 'roboarm-profile';
+export const PROFILE_VERSION = 1;
+
+/** The built-in values: what this version of the console assumes when no profile is kept. */
+export function defaultProfile() {
+  return {
+    format: PROFILE_FORMAT, version: PROFILE_VERSION,
+    joints: Object.fromEntries(JOINTS.map((j) => [j.key, { sign: j.sign }])),
+    dock_pose: { ...DOCK_POSE },
+  };
+}
+
+/** A profile from a file or typed in -> [clean profile, ''] or [null, what is wrong]. Missing values take the
+ *  built-in ones; a copy of the servos' calibration (servos) is kept as it is. */
+export function checkProfile(p) {
+  if (!p || typeof p !== 'object' || p.format !== PROFILE_FORMAT) return [null, 'This is not a RoboArm profile file.'];
+  if (!Number.isInteger(p.version) || p.version > PROFILE_VERSION) {
+    return [null, 'This profile was made by a newer version of the console. Update the console first.'];
+  }
+  const out = defaultProfile();
+  const joints = p.joints ?? {};
+  for (const j of JOINTS) {
+    const sign = joints[j.key]?.sign ?? j.sign;
+    if (sign !== 1 && sign !== -1) return [null, `${j.key} ${j.name}: the direction must be 1 or -1, not ${JSON.stringify(sign)}.`];
+    out.joints[j.key].sign = sign;
+  }
+  const dock = p.dock_pose ?? {};
+  for (const j of JOINTS) {
+    if (!(j.key in out.dock_pose)) continue;
+    const v = dock[j.key] ?? out.dock_pose[j.key];
+    if (typeof v !== 'number' || !Number.isFinite(v) || v < j.minDeg || v > j.maxDeg) {
+      return [null, `Dock angle of the ${j.name.toLowerCase()}: ${JSON.stringify(v)} is outside ${sgn(j.minDeg, 0)}..${sgn(j.maxDeg, 0)}°.`];
+    }
+    out.dock_pose[j.key] = v;
+  }
+  if (p.servos && typeof p.servos === 'object') out.servos = p.servos;
+  return [out, ''];
+}
+
+/** Plain-words list of what applying `next` changes, for the question asked first. */
+export function profileChanges(old, next) {
+  const out = [];
+  for (const j of JOINTS) {
+    const a = old.joints[j.key].sign, b = next.joints[j.key].sign;
+    if (a !== b) out.push(`${j.name}: turns ${b < 0 ? 'the other way to' : 'the same way as'} the simulator`);
+  }
+  for (const [k, v] of Object.entries(next.dock_pose)) {
+    if (old.dock_pose[k] !== v) {
+      const name = JOINTS.find((j) => j.key === k).name.toLowerCase();
+      out.push(`Dock angle of the ${name}: ${sgn(old.dock_pose[k] ?? 0)} -> ${sgn(v)}°`);
+    }
+  }
+  return out;
+}
+
 export class Arm {
   constructor(bus, joints = JOINTS) {
     this.bus = bus;
@@ -208,6 +274,8 @@ export class Arm {
     this.stops = 0;              // counts STOP presses: a task started before a STOP must not switch a motor on
     this.rec = null;             // { name, rows } while recording
     this.free = null;            // free move settings and state while it is on
+    this.dockPose = { ...DOCK_POSE };
+    this.profile = defaultProfile();
     this.t0 = now();
   }
 
@@ -243,8 +311,34 @@ export class Arm {
     st.fb = await this.bus.feedback(st.id);
     st.online = st.fb !== null;
     st.misses = 0;
+    if (st.online) st.range = await this._servoRange(st);
     return st.online;
   }
+
+  /**
+   * The range set by the servo's own angle limits ("Lowest / Highest angle allowed", tab 5), in the model's
+   * direction, or null where they leave the model's safe range as it is. For the base, shoulder and elbow
+   * they can only narrow it (short cables, or a user's choice). For the gripper they are its two ends from
+   * Save closed / Save open, which replace the model's; a side without a limit yet keeps the model's end.
+   */
+  async _servoRange(st) {
+    const d = await this.bus.read(st.id, ADDR_MIN_ANGLE, 4);
+    if (d === null) return null;
+    let lo = stepsToDeg(u16(d, 0) - CENTER), hi = stepsToDeg(u16(d, 2) - CENTER);
+    if (st.joint.sign < 0) [lo, hi] = [-hi, -lo];
+    const j = st.joint;
+    if (j.key === 'J4') {
+      lo = lo <= -179.8 ? j.minDeg : r1dp(lo);
+      hi = hi >= 179.8 ? j.maxDeg : r1dp(hi);
+    } else {
+      lo = Math.max(j.minDeg, r1dp(lo));
+      hi = Math.min(j.maxDeg, r1dp(hi));
+    }
+    if ((lo === j.minDeg && hi === j.maxDeg) || lo >= hi) return null;
+    return [lo + 0, hi + 0];
+  }
+
+  _ranges() { return Object.fromEntries(this.states.map((s) => [s.joint.key, [s.minDeg, s.maxDeg]])); }
 
   scan(top = 20) {
     return this.lock.run(async () => {
@@ -301,10 +395,9 @@ export class Arm {
     if (cmd === 0) return [];
     const a = st.angle;
     const ahead = a + (st.speedDpsNow ?? 0) * LOOKAHEAD_S;
-    const j = st.joint;
-    if ((cmd > 0 && Math.max(a, ahead) >= j.maxDeg - 1) || (cmd < 0 && Math.min(a, ahead) <= j.minDeg + 1)) {
+    if ((cmd > 0 && Math.max(a, ahead) >= st.maxDeg - 1) || (cmd < 0 && Math.min(a, ahead) <= st.minDeg + 1)) {
       await this._zeroCommand(st);
-      const edge = cmd > 0 ? j.maxDeg : j.minDeg;
+      const edge = cmd > 0 ? st.maxDeg : st.minDeg;
       return [`${st.label} stopped: it reached its safe limit (${sgn(edge, 0)}°).`];
     }
     return [];
@@ -334,7 +427,7 @@ export class Arm {
       }
       if (this.stops !== stops) return 'Free move not started, because STOP was pressed.';
       const free = { strength: 1, flip: {}, ...options, stops, last: null, wall: {}, sent: {} };
-      const cur = freeMoveCurrents(this.states.map((s) => s.angle ?? 0), [0, 0, 0, 0], free);
+      const cur = freeMoveCurrents(this.states.map((s) => s.angle ?? 0), [0, 0, 0, 0], { ...free, ranges: this._ranges() });
       for (const st of sts) {
         await this._setMode(st, MODE_CURRENT);          // motor off first, as for every mode change
         const { ma } = cur[st.joint.key];
@@ -393,7 +486,7 @@ export class Arm {
     const dt = t - free.last.t;
     const dps = deg.map((d, i) => (dt > 0.005 ? (d - free.last.deg[i]) / dt : 0));
     free.last = { t, deg };
-    const cur = freeMoveCurrents(deg, dps, free);
+    const cur = freeMoveCurrents(deg, dps, { ...free, ranges: this._ranges() });
     const events = [];
     for (const st of sts) {
       const key = st.joint.key, c = cur[key];
@@ -488,10 +581,9 @@ export class Arm {
 
   /** Position mode: move to an angle, clamped to the joint's safe range. */
   async _goTo(st, deg) {
-    const j = st.joint;
-    const clamped = clamp(deg, j.minDeg, j.maxDeg);
+    const clamped = clamp(deg, st.minDeg, st.maxDeg);
     st.goalDeg = r1dp(clamped);
-    const note = clamped === deg ? '' : ` (limited to the safe range ${sgn(j.minDeg, 0)}..${sgn(j.maxDeg, 0)}°)`;
+    const note = clamped === deg ? '' : ` (limited to the safe range ${sgn(st.minDeg, 0)}..${sgn(st.maxDeg, 0)}°)`;
     if (st.mode !== MODE_POSITION || !st.torque) {
       return `Target set to ${sgn(st.goalDeg)}°${note}. Press Hold to power the motor.`;
     }
@@ -678,7 +770,7 @@ export class Arm {
    */
   centerAllHere(dock = false) {
     const stops = this.stops;
-    const pose = dock ? DOCK_POSE : Object.fromEntries(BRACKET_JOINTS.map((k) => [k, 0]));
+    const pose = dock ? this.dockPose : Object.fromEntries(BRACKET_JOINTS.map((k) => [k, 0]));
     const holder = dock ? 'the arm rests in the dock' : 'the bracket is on';
     return this.lock.run(async () => {
       const sts = BRACKET_JOINTS.map((k) => this.state(k));
@@ -692,7 +784,7 @@ export class Arm {
       const done = [];
       const saved = () => (done.length ? ` Saved before it: ${done.join(', ')}.` : ' Nothing was saved.');
       for (const s of sts) {
-        if (this.stops !== stops) return [false, `Centre ALL stopped, because STOP was pressed.${saved()}`];
+        if (this.stops !== stops) return [false, `Calibrating stopped, because STOP was pressed.${saved()}`];
         const [ok, msg] = await this.bus.exclusive((t) => this._centerHere(s, t, stops, pose[s.joint.key]));
         if (!ok) return [false, `${msg}${saved()} The joints after it were not changed.`];
         done.push(s.label);
@@ -704,12 +796,13 @@ export class Arm {
         else s.fb = fb;
       }
       if (bad.length) {
-        return [false, `Saved, but ${bad.join(', ')} do not read the right angle now. Check that ${holder} and the arm didn't move, then press Centre ALL again.`];
+        return [false, `Saved, but ${bad.join(', ')} do not read the right angle now. Check that ${holder} and the arm didn't move, then calibrate again.`];
       }
       if (dock) {
-        return [true, 'Base, shoulder and elbow: saved in the servos from the dock (base +90°, shoulder −50°, elbow +130°). Their motors are off. Lift the arm out of the dock before you move it with the motors. The gripper was not changed.'];
+        const poseTxt = sts.map((s) => `${s.joint.name.toLowerCase()} ${sgn(pose[s.joint.key], 0)}°`).join(', ');
+        return [true, `Calibrated in the dock (${poseTxt}), saved in the servos. Their motors are off. To check: lift the arm out of the dock, then press Stand the arm straight up. The gripper was not changed.`];
       }
-      return [true, 'Base, shoulder and elbow: this position is now their centre (0°), saved in the servos. Their motors are off. The gripper was not changed.'];
+      return [true, 'Calibrated with the bracket: this position is now 0° for the base, shoulder and elbow, saved in the servos. Their motors are off. To check: take the bracket off, then press Stand the arm straight up. The gripper was not changed.'];
     });
   }
 
@@ -726,7 +819,8 @@ export class Arm {
       st.torque = false;
       const [ok, msg] = await this.bus.exclusive((t) => this._centerHere(st, t, stops, GRIPPER_CLOSED_DEG));
       if (!ok) return [false, msg];
-      const [ok2, msg2] = await this._writeSettings(st.id, { max_angle: GRIPPER_CLOSED_DEG });
+      // the open side has no limit until Save open: an old one could fence the servo in the wrong place
+      const [ok2, msg2] = await this._writeSettings(st.id, { min_angle: -180, max_angle: GRIPPER_CLOSED_DEG });
       if (!ok2) return [false, `Gripper: closed is set, but saving it as the highest angle failed: ${msg2}`];
       return [true, `Gripper: closed is saved (it reads ${sgn(GRIPPER_CLOSED_DEG)}°, as in the simulator). Now open it fully by hand and press Save open.`];
     });
@@ -785,6 +879,116 @@ export class Arm {
     });
   }
 
+  // ---- the arm profile ----
+  /** Use a profile (see checkProfile): the joints' directions and the dock's angles. Nothing is written to the
+   *  servos. A joint whose direction changes is switched off first, and free move ends. -> [ok, message] */
+  applyProfile(p) {
+    const [clean, why] = checkProfile(p);
+    if (!clean) return Promise.resolve([false, why]);
+    const changes = profileChanges(this.profile, clean);
+    return this.lock.run(async () => {
+      for (const st of this.states) {
+        const sign = clean.joints[st.joint.key].sign;
+        if (sign === st.joint.sign) continue;
+        this.free = null;
+        if (st.online) await this.bus.w1(st.id, ADDR_TORQUE, 0);
+        st.torque = false;
+        st.speedDps = st.forceMa = 0;
+        st.joint = { ...st.joint, sign };
+        if (st.online) st.range = await this._servoRange(st);
+        if (st.angle !== null) st.goalDeg = r1dp(st.angle);
+      }
+      this.dockPose = { ...clean.dock_pose };
+      const { servos, ...rest } = clean;   // eslint-disable-line no-unused-vars
+      this.profile = rest;
+      if (!changes.length) return [true, 'Profile in use: nothing changed.'];
+      return [true, `Profile in use. Changed: ${changes.join('; ')}.`];
+    });
+  }
+
+  /** The profile in use, with a copy of each connected servo's calibration: its centre (the raw position
+   *  offset) and every setting, as read now. */
+  exportProfile() {
+    return this.lock.run(async () => {
+      const servos = {};
+      for (const st of this.states) {
+        if (!st.online) continue;
+        const off = await this.bus.r2(st.id, ADDR_OFFSET);
+        const sets = await this._readSettings(st.id);
+        if (off !== null && sets !== null) servos[st.joint.key] = { id: st.id, offset: off, settings: sets };
+      }
+      const d = new Date();
+      const pad = (n) => String(n).padStart(2, '0');
+      const saved = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+      return { ...this.profile, saved, servos };
+    });
+  }
+
+  /** What restoreServos would change on the connected servos, in plain words. */
+  servoChanges(p, centres = false) {
+    return this.lock.run(async () => {
+      const out = [];
+      for (const [key, saved] of Object.entries(p.servos ?? {})) {
+        const st = this.states.find((s) => s.joint.key === key);
+        if (!st?.online) continue;
+        const cur = (await this._readSettings(st.id)) ?? {};
+        for (const [k, v] of Object.entries(saved.settings ?? {})) {
+          if (k in SETTINGS_BY_KEY && cur[k] !== undefined && Math.abs(cur[k] - v) > 1e-6) {
+            out.push(`${st.joint.name}: ${SETTINGS_BY_KEY[k].label} ${cur[k]} -> ${v}`);
+          }
+        }
+        if (centres && Number.isInteger(saved.offset)) {
+          const off = await this.bus.r2(st.id, ADDR_OFFSET);
+          if (off !== null && off !== saved.offset) out.push(`${st.joint.name}: centre`);
+        }
+      }
+      return out;
+    });
+  }
+
+  /** Write a profile file's copy of the servos' calibration back into the connected servos: every setting,
+   *  and with centres also each centre (only right for the very same servos). The joints written to are
+   *  switched off first, and each value is read back. -> [ok, message] */
+  restoreServos(p, centres = false) {
+    const stops = this.stops;
+    return this.lock.run(async () => {
+      const done = [], bad = [];
+      for (const [key, saved] of Object.entries(p.servos ?? {})) {
+        const st = this.states.find((s) => s.joint.key === key);
+        if (!st?.online) continue;
+        if (this.stops !== stops) return [false, `Stopped, because STOP was pressed. Put back before it: ${done.join(', ') || 'nothing'}.`];
+        const cur = (await this._readSettings(st.id)) ?? {};
+        const sets = Object.fromEntries(Object.entries(saved.settings ?? {})
+          .filter(([k, v]) => k in SETTINGS_BY_KEY && cur[k] !== undefined && Math.abs(cur[k] - v) > 1e-6));
+        let off = centres && Number.isInteger(saved.offset) ? saved.offset : null;
+        if (off !== null && (await this.bus.r2(st.id, ADDR_OFFSET)) === off) off = null;
+        if (!Object.keys(sets).length && off === null) continue;
+        this.free = null;
+        await this.bus.w1(st.id, ADDR_TORQUE, 0);
+        st.torque = false;
+        let ok = true;
+        if (Object.keys(sets).length) {
+          [ok] = await this._writeSettings(st.id, sets);
+          const back = (await this._readSettings(st.id)) ?? {};
+          ok = ok && Object.entries(sets).every(([k, v]) => Math.abs((back[k] ?? 1e9) - v) < 0.2);
+        }
+        if (off !== null) {
+          await this.bus.exclusive(async (t) => {
+            await t.write(st.id, ADDR_LOCK, [0]);
+            try { await t.write(st.id, ADDR_OFFSET, le16(off)); } finally { await t.write(st.id, ADDR_LOCK, [1]); }
+          });
+          ok = ok && (await this.bus.r2(st.id, ADDR_OFFSET)) === off;
+          st.fb = (await this.bus.feedback(st.id)) ?? st.fb;
+        }
+        st.range = await this._servoRange(st);
+        (ok ? done : bad).push(st.joint.name);
+      }
+      if (bad.length) return [false, `Could not put back everything in: ${bad.join(', ')}. Check the cables and try again.`];
+      if (!done.length) return [true, 'The servos already hold the values in the file: nothing to write.'];
+      return [true, `Put back into the servos: ${done.join(', ')}. Their motors are off.`];
+    });
+  }
+
   // ---- settings ----
   readSettings(sid) { return this.lock.run(() => this._readSettings(sid)); }
 
@@ -832,6 +1036,9 @@ export class Arm {
         if (st.id === sid && 'prot_current' in values) {
           st.protMa = values.prot_current;
           st.strengthMa = Math.min(st.strengthMa, st.protMa);
+        }
+        if (st.id === sid && st.online && ('min_angle' in values || 'max_angle' in values)) {
+          st.range = await this._servoRange(st);   // the console keeps to the new limits at once
         }
       }
       const names = Object.keys(values).map((k) => SETTINGS_BY_KEY[k].label).join(', ');

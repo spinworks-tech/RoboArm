@@ -6,11 +6,12 @@ Angles are joint angles in degrees from upright: 0 deg = the servo's middle posi
 from __future__ import annotations
 
 import csv
+import json
 import math
 import os
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from hd1910 import (
     ADDR_DEADZONE_NEG, ADDR_DEADZONE_POS, ADDR_GOAL_CURRENT, ADDR_ID, ADDR_KD, ADDR_KD_LIVE, ADDR_KI,
@@ -102,10 +103,11 @@ def gravity_torques(deg: list[float]) -> list[float]:
 
 
 def free_move_currents(deg: list[float], dps: list[float], strength: float = 1.0,
-                       flip: dict | None = None) -> dict:
+                       flip: dict | None = None, ranges: dict | None = None) -> dict:
     """Free-move currents for the shoulder and elbow: the share `strength` of the gravity current,
     plus the soft wall near the ends of the range. flip: {"J2": True} if that motor turned out to push
-    the other way. -> {"J2": (mA, in_wall), "J3": ...}"""
+    the other way. ranges: {"J2": (lo, hi)} where a joint's range is narrower than the model's (its limits).
+    -> {"J2": (mA, in_wall), "J3": ...}"""
     tau = gravity_torques(deg)
     flip = flip or {}
     out = {}
@@ -113,7 +115,8 @@ def free_move_currents(deg: list[float], dps: list[float], strength: float = 1.0
         i = next(n for n, j in enumerate(JOINTS) if j.key == key)
         j = JOINTS[i]
         ma = strength * tau[i] / KT_NM_PER_A * 1000.0
-        past = min(deg[i] - (j.min_deg + WALL_DEG), 0.0) + max(deg[i] - (j.max_deg - WALL_DEG), 0.0)
+        lo, hi = (ranges or {}).get(key, (j.min_deg, j.max_deg))
+        past = min(deg[i] - (lo + WALL_DEG), 0.0) + max(deg[i] - (hi - WALL_DEG), 0.0)
         if past:
             push = past * WALL_MA_PER_DEG + (dps[i] if i < len(dps) else 0.0) * WALL_MA_PER_DPS
             ma -= max(-WALL_MAX_MA, min(WALL_MAX_MA, push))
@@ -173,6 +176,16 @@ class JointState:
     misses: int = 0
     last_try: float = 0.0
     peak_ma: float = 0.0
+    range: tuple[float, float] | None = None   # the gripper's range from its calibration (Save open / closed)
+
+    @property
+    def min_deg(self) -> float:
+        """Lowest angle the console drives this joint to: the model's safe range, or the gripper's calibration."""
+        return self.range[0] if self.range else self.joint.min_deg
+
+    @property
+    def max_deg(self) -> float:
+        return self.range[1] if self.range else self.joint.max_deg
 
     @property
     def angle(self) -> float | None:
@@ -235,11 +248,12 @@ SETTINGS = [
     Setting("ki", "Drift correction (I)", "", "Slowly adds push when the joint stays a little off target, "
             "e.g. under gravity. Leave at 0 unless needed.", ADDR_KI, 1, 0, 254, live=ADDR_KI_LIVE, advanced=True,
             factory=0),
-    Setting("min_angle", "Lowest angle allowed", "deg", "The servo will not go below this angle "
-            "(0 = upright). -180 means no limit on this side.", ADDR_MIN_ANGLE, 2, -180, 180, angle=True,
+    Setting("min_angle", "Lowest angle allowed", "deg", "Neither the servo nor the console goes "
+            "below this angle (0 = upright): use it for short cables, or to keep a joint away from something. "
+            "-180 means no limit on this side. On the gripper, Save open sets it.", ADDR_MIN_ANGLE, 2, -180, 180, angle=True,
             decimals=1, factory=-180),
-    Setting("max_angle", "Highest angle allowed", "deg", "The servo will not go above this angle. "
-            "+180 means no limit on this side.", ADDR_MAX_ANGLE, 2, -180, 180, angle=True, decimals=1,
+    Setting("max_angle", "Highest angle allowed", "deg", "Neither the servo nor the console goes "
+            "above this angle. +180 means no limit on this side. On the gripper, Save closed sets it.", ADDR_MAX_ANGLE, 2, -180, 180, angle=True, decimals=1,
             factory=179.9),
     Setting("prot_current", "Current limit", "mA", "Most current the motor may draw. Lower = gentler "
             "and safer for fingers; too low and the arm cannot lift itself.", ADDR_PROT_CURRENT, 2, 0, 13300,
@@ -264,6 +278,81 @@ SETTINGS = [
 SETTINGS_BY_KEY = {s.key: s for s in SETTINGS}
 
 
+# ---- the arm profile ----------------------------------------------------------------------
+# What the console knows about this arm beyond what the servos store: which way each joint counts, and the
+# dock's angles. Kept on this computer (PROFILE_PATH; the web console keeps it in the browser), so a new
+# version of the console keeps it, and saved to a file with a copy of each servo's calibration. The web
+# console reads and writes the same file format.
+PROFILE_FORMAT = "roboarm-profile"
+PROFILE_VERSION = 1
+PROFILE_PATH = os.path.join(os.path.expanduser("~"), ".config", "roboarm", "profile.json")
+
+
+def default_profile() -> dict:
+    """The built-in values: what this version of the console assumes when no profile is kept."""
+    return {"format": PROFILE_FORMAT, "version": PROFILE_VERSION,
+            "joints": {j.key: {"sign": j.sign} for j in JOINTS},
+            "dock_pose": dict(DOCK_POSE)}
+
+
+def check_profile(p) -> tuple[dict | None, str]:
+    """A profile read from a file or typed in -> (the clean profile, "") or (None, what is wrong). Missing
+    values take the built-in ones; a copy of the servos' calibration ("servos") is kept as it is."""
+    if not isinstance(p, dict) or p.get("format") != PROFILE_FORMAT:
+        return None, "This is not a RoboArm profile file."
+    if not isinstance(p.get("version"), int) or p["version"] > PROFILE_VERSION:
+        return None, "This profile was made by a newer version of the console. Update the console first."
+    out = default_profile()
+    joints = p.get("joints") or {}
+    for j in JOINTS:
+        sign = (joints.get(j.key) or {}).get("sign", j.sign)
+        if sign not in (1, -1):
+            return None, f"{j.key} {j.name}: the direction must be 1 or -1, not {sign!r}."
+        out["joints"][j.key]["sign"] = sign
+    dock = p.get("dock_pose") or {}
+    for j in JOINTS:
+        if j.key not in out["dock_pose"]:
+            continue
+        v = dock.get(j.key, out["dock_pose"][j.key])
+        if not isinstance(v, (int, float)) or isinstance(v, bool) or not j.min_deg <= v <= j.max_deg:
+            return None, f"Dock angle of the {j.name.lower()}: {v!r} is outside {j.min_deg:+.0f}..{j.max_deg:+.0f} deg."
+        out["dock_pose"][j.key] = float(v)
+    if isinstance(p.get("servos"), dict):
+        out["servos"] = p["servos"]
+    return out, ""
+
+
+def profile_changes(old: dict, new: dict) -> list[str]:
+    """Plain-words list of what applying `new` changes, for the question asked first."""
+    out = []
+    for j in JOINTS:
+        a, b = old["joints"][j.key]["sign"], new["joints"][j.key]["sign"]
+        if a != b:
+            out.append(f"{j.name}: turns {'the other way to' if b < 0 else 'the same way as'} the simulator")
+    for k, v in new["dock_pose"].items():
+        if old["dock_pose"].get(k) != v:
+            name = next(j.name for j in JOINTS if j.key == k).lower()
+            out.append(f"Dock angle of the {name}: {old['dock_pose'].get(k, 0):+.1f} -> {v:+.1f} deg")
+    return out
+
+
+def read_profile_file(path: str) -> tuple[dict | None, str]:
+    try:
+        with open(path) as f:
+            return check_profile(json.load(f))
+    except FileNotFoundError:
+        return None, f"There is no file {path}."
+    except (OSError, ValueError) as e:
+        return None, f"Could not read {path}: {e}"
+
+
+def write_profile_file(path: str, p: dict) -> None:
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    with open(path, "w") as f:
+        json.dump(p, f, indent=2)
+        f.write("\n")
+
+
 class Arm:
     def __init__(self, bus: Bus, joints: list[Joint] = JOINTS):
         self.bus = bus
@@ -275,6 +364,8 @@ class Arm:
         self.rec_path: str | None = None
         self.t0 = time.monotonic()
         self.free: dict | None = None   # free move settings and state while it is on
+        self.dock_pose = dict(DOCK_POSE)
+        self.profile = default_profile()
 
     # ---- connection ----
     def state(self, key: str) -> JointState:
@@ -305,7 +396,31 @@ class Arm:
         st.fb = self.bus.feedback(st.id)
         st.online = st.fb is not None
         st.misses = 0
+        if st.online:
+            st.range = self._servo_range(st)
         return st.online
+
+    def _servo_range(self, st: JointState) -> tuple[float, float] | None:
+        """The range set by the servo's own angle limits ("Lowest / Highest angle allowed", tab 5), in the
+        model's direction, or None where they leave the model's safe range as it is. For the base, shoulder
+        and elbow they can only narrow it (short cables, or a user's choice). For the gripper they are its
+        two ends from Save closed / Save open, which replace the model's; a side without a limit yet (after
+        Save closed, before Save open) keeps the model's end."""
+        d = self.bus.read(st.id, ADDR_MIN_ANGLE, 4)
+        if d is None:
+            return None
+        lo, hi = (steps_to_deg(u16(d, i) - CENTER) for i in (0, 2))
+        if st.joint.sign < 0:
+            lo, hi = -hi, -lo
+        j = st.joint
+        if st.joint.key == "J4":
+            lo = j.min_deg if lo <= -179.8 else round(lo, 1)
+            hi = j.max_deg if hi >= 179.8 else round(hi, 1)
+        else:
+            lo, hi = max(j.min_deg, round(lo, 1)), min(j.max_deg, round(hi, 1))
+        if (lo, hi) == (j.min_deg, j.max_deg) or lo >= hi:
+            return None
+        return (lo, hi)
 
     def scan(self, top: int = 20) -> list[int]:
         with self.lock:
@@ -356,10 +471,9 @@ class Arm:
             return []
         a = st.angle
         ahead = a + (st.speed_dps_now or 0.0) * LOOKAHEAD_S
-        j = st.joint
-        if (cmd > 0 and max(a, ahead) >= j.max_deg - 1) or (cmd < 0 and min(a, ahead) <= j.min_deg + 1):
+        if (cmd > 0 and max(a, ahead) >= st.max_deg - 1) or (cmd < 0 and min(a, ahead) <= st.min_deg + 1):
             self._zero_command(st)
-            edge = j.max_deg if cmd > 0 else j.min_deg
+            edge = st.max_deg if cmd > 0 else st.min_deg
             return [f"{st.label} stopped: it reached its safe limit ({edge:+.0f} deg)."]
         return []
 
@@ -386,7 +500,8 @@ class Arm:
                     return f"{st.label} does not answer."
                 st.fb = fb
             free = {"strength": strength, "flip": dict(flip or {}), "last": None, "wall": {}, "sent": {}}
-            cur = free_move_currents([s.angle or 0.0 for s in self.states], [0.0] * 4, strength, free["flip"])
+            cur = free_move_currents([s.angle or 0.0 for s in self.states], [0.0] * 4, strength, free["flip"],
+                                     self._ranges())
             for st in sts:
                 self.set_mode(st, MODE_CURRENT)          # motor off first, as for every mode change
                 ma = cur[st.joint.key][0]
@@ -440,7 +555,7 @@ class Arm:
         dt = t - t0
         dps = [(d - d0) / dt if dt > 0.005 else 0.0 for d, d0 in zip(deg, deg0)]
         free["last"] = (t, deg)
-        cur = free_move_currents(deg, dps, free["strength"], free["flip"])
+        cur = free_move_currents(deg, dps, free["strength"], free["flip"], self._ranges())
         events = []
         for st in sts:
             key = st.joint.key
@@ -452,6 +567,9 @@ class Arm:
                 events.append(f"{st.label} is near the end of its safe range: it pushes back.")
             free["wall"][key] = wall
         return events
+
+    def _ranges(self) -> dict:
+        return {s.joint.key: (s.min_deg, s.max_deg) for s in self.states}
 
     # ---- commands ----
     def _units(self, ma: float) -> int:
@@ -520,10 +638,9 @@ class Arm:
     def go_to(self, st: JointState, deg: float) -> str:
         """Position mode: move to an angle, clamped to the joint's safe range."""
         with self.lock:
-            j = st.joint
-            clamped = max(j.min_deg, min(j.max_deg, deg))
+            clamped = max(st.min_deg, min(st.max_deg, deg))
             st.goal_deg = round(clamped, 1)
-            note = "" if clamped == deg else f" (limited to the safe range {j.min_deg:+.0f}..{j.max_deg:+.0f} deg)"
+            note = "" if clamped == deg else f" (limited to the safe range {st.min_deg:+.0f}..{st.max_deg:+.0f} deg)"
             if st.mode != MODE_POSITION or not st.torque:
                 return f"Target set to {st.goal_deg:+.1f} deg{note}. Press Hold to power the motor."
             self.bus.move_block(st.id, ACC, st.pos_for(clamped), self._units(st.strength_ma),
@@ -646,7 +763,7 @@ class Arm:
         by one with center_here, stopping at the first that fails, then read back: each must read its
         angle. The gripper is not changed: neither the bracket nor the dock sets it.
         """
-        pose = DOCK_POSE if dock else {k: 0.0 for k in BRACKET_JOINTS}
+        pose = self.dock_pose if dock else {k: 0.0 for k in BRACKET_JOINTS}
         holder = "the arm rests in the dock" if dock else "the bracket is on"
         with self.lock:
             sts = [self.state(k) for k in BRACKET_JOINTS]
@@ -673,13 +790,15 @@ class Arm:
                     s.fb = fb
             if bad:
                 return False, (f"Saved, but {', '.join(bad)} do not read the right angle now. Check that "
-                               f"{holder} and the arm didn't move, then press Centre ALL again.")
+                               f"{holder} and the arm didn't move, then calibrate again.")
             if dock:
-                return True, ("Base, shoulder and elbow: saved in the servos from the dock (base +90°, shoulder "
-                              "-50°, elbow +130°). Their motors are off. Lift the arm out of the dock before "
-                              "you move it with the motors. The gripper was not changed.")
-            return True, ("Base, shoulder and elbow: this position is now their centre (0 deg), saved in "
-                          "the servos. Their motors are off. The gripper was not changed.")
+                pose_txt = ", ".join(f"{s.joint.name.lower()} {pose[s.joint.key]:+.0f}°" for s in sts)
+                return True, (f"Calibrated in the dock ({pose_txt}), saved in the servos. Their motors are off. "
+                              "To check: lift the arm out of the dock, then press Stand the arm straight up. "
+                              "The gripper was not changed.")
+            return True, ("Calibrated with the bracket: this position is now 0° for the base, shoulder and "
+                          "elbow, saved in the servos. Their motors are off. To check: take the bracket off, then "
+                          "press Stand the arm straight up. The gripper was not changed.")
 
     def gripper_closed_here(self) -> tuple[bool, str]:
         """Gripper calibration, step 1: the gripper is closed tight (by hand, motor off). This position
@@ -693,9 +812,11 @@ class Arm:
             ok, msg = self.center_here(st, GRIPPER_CLOSED_DEG)
             if not ok:
                 return False, msg
-            ok, msg = self.write_settings(st.id, {"max_angle": GRIPPER_CLOSED_DEG})
+            # the open side has no limit until Save open: an old one could fence the servo in the wrong place
+            ok, msg = self.write_settings(st.id, {"min_angle": -180.0, "max_angle": GRIPPER_CLOSED_DEG})
             if not ok:
                 return False, f"Gripper: closed is set, but saving it as the highest angle failed: {msg}"
+            st.range = self._servo_range(st)
         return True, (f"Gripper: closed is saved (it reads {GRIPPER_CLOSED_DEG:+.1f} deg, as in the simulator). "
                       "Now open it fully by hand and press Save open.")
 
@@ -721,6 +842,7 @@ class Arm:
             ok, msg = self.write_settings(st.id, {"min_angle": lo})
             if not ok:
                 return False, f"Gripper: saving the open setting failed: {msg}"
+            st.range = self._servo_range(st)
         note = ""
         if abs(travel - GRIPPER_TRAVEL_DEG) > 10:
             note = (f" That is {travel - GRIPPER_TRAVEL_DEG:+.0f} deg off the simulator's {GRIPPER_TRAVEL_DEG:.0f} deg: "
@@ -753,6 +875,115 @@ class Arm:
             if ok:
                 return True, f"Done: the servo that was ID {old} is now ID {new} (saved in the servo)."
             return False, f"ID change {old} -> {new} could not be confirmed. Scan the bus again."
+
+    # ---- the arm profile ----
+    def apply_profile(self, p: dict) -> tuple[bool, str]:
+        """Use a profile (see check_profile): the joints' directions and the dock's angles. Nothing is written
+        to the servos. A joint whose direction changes is switched off first, and free move ends."""
+        clean, why = check_profile(p)
+        if clean is None:
+            return False, why
+        changes = profile_changes(self.profile, clean)
+        with self.lock:
+            for st in self.states:
+                sign = clean["joints"][st.joint.key]["sign"]
+                if sign != st.joint.sign:
+                    self.free = None
+                    if st.online:
+                        self.bus.w1(st.id, ADDR_TORQUE, 0)
+                    st.torque = False
+                    st.speed_dps = st.force_ma = 0.0
+                    st.joint = replace(st.joint, sign=sign)
+                    if st.online:
+                        st.range = self._servo_range(st)
+                    if st.angle is not None:
+                        st.goal_deg = round(st.angle, 1)
+            self.dock_pose = dict(clean["dock_pose"])
+            self.profile = {k: v for k, v in clean.items() if k != "servos"}
+        if not changes:
+            return True, "Profile in use: nothing changed."
+        return True, "Profile in use. Changed: " + "; ".join(changes) + "."
+
+    def export_profile(self) -> dict:
+        """The profile in use, with a copy of each connected servo's calibration: its centre (the raw
+        position offset) and every setting, as read now."""
+        out = dict(self.profile)
+        out["saved"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        servos = {}
+        for st in self.states:
+            if not st.online:
+                continue
+            with self.lock:
+                off = self.bus.r2(st.id, ADDR_OFFSET)
+            sets = self.read_settings(st.id)
+            if off is not None and sets is not None:
+                servos[st.joint.key] = {"id": st.id, "offset": off, "settings": sets}
+        out["servos"] = servos
+        return out
+
+    def servo_changes(self, p: dict, centres: bool = False) -> list[str]:
+        """What restore_servos would change on the connected servos, in plain words."""
+        out = []
+        for key, saved in (p.get("servos") or {}).items():
+            st = next((s for s in self.states if s.joint.key == key), None)
+            if st is None or not st.online:
+                continue
+            now = self.read_settings(st.id) or {}
+            for k, v in (saved.get("settings") or {}).items():
+                if k in SETTINGS_BY_KEY and now.get(k) is not None and abs(now[k] - v) > 1e-6:
+                    out.append(f"{st.joint.name}: {SETTINGS_BY_KEY[k].label} {now[k]:g} -> {v:g}")
+            if centres and saved.get("offset") is not None:
+                with self.lock:
+                    off = self.bus.r2(st.id, ADDR_OFFSET)
+                if off is not None and off != saved["offset"]:
+                    out.append(f"{st.joint.name}: centre")
+        return out
+
+    def restore_servos(self, p: dict, centres: bool = False) -> tuple[bool, str]:
+        """Write a profile file's copy of the servos' calibration back into the connected servos: every
+        setting, and with centres=True also each centre (only right for the very same servos). The joints
+        written to are switched off first. Each value is read back."""
+        done, bad = [], []
+        for key, saved in (p.get("servos") or {}).items():
+            st = next((s for s in self.states if s.joint.key == key), None)
+            if st is None or not st.online:
+                continue
+            now = self.read_settings(st.id) or {}
+            sets = {k: v for k, v in (saved.get("settings") or {}).items()
+                    if k in SETTINGS_BY_KEY and now.get(k) is not None and abs(now[k] - v) > 1e-6}
+            off = saved.get("offset") if centres else None
+            if off is not None:
+                with self.lock:
+                    if self.bus.r2(st.id, ADDR_OFFSET) == off:
+                        off = None
+            if not sets and off is None:
+                continue
+            with self.lock:
+                self.free = None
+                self.bus.w1(st.id, ADDR_TORQUE, 0)
+                st.torque = False
+            ok = True
+            if sets:
+                ok, _ = self.write_settings(st.id, sets)
+                back = self.read_settings(st.id) or {}
+                ok = ok and all(abs(back.get(k, 1e9) - v) < 0.2 for k, v in sets.items())
+            if off is not None:
+                with self.lock, self.bus.lock:
+                    self.bus.w1(st.id, ADDR_LOCK, 0)
+                    try:
+                        self.bus.w2(st.id, ADDR_OFFSET, off)
+                    finally:
+                        self.bus.w1(st.id, ADDR_LOCK, 1)
+                    ok = ok and self.bus.r2(st.id, ADDR_OFFSET) == off
+                    st.fb = self.bus.feedback(st.id) or st.fb
+            with self.lock:
+                st.range = self._servo_range(st)
+            (done if ok else bad).append(st.joint.name)
+        if bad:
+            return False, f"Could not put back everything in: {', '.join(bad)}. Check the cables and try again."
+        if not done:
+            return True, "The servos already hold the values in the file: nothing to write."
+        return True, f"Put back into the servos: {', '.join(done)}. Their motors are off."
 
     # ---- settings ----
     def read_settings(self, sid: int) -> dict[str, float] | None:
@@ -802,6 +1033,8 @@ class Arm:
                 if st.id == sid and "prot_current" in values:
                     st.prot_ma = values["prot_current"]
                     st.strength_ma = min(st.strength_ma, st.prot_ma)
+                if st.id == sid and st.online and ("min_angle" in values or "max_angle" in values):
+                    st.range = self._servo_range(st)      # the console keeps to the new limits at once
         return ok, (f"Saved to servo ID {sid}: {names}." if ok else f"Some writes to ID {sid} failed.")
 
     # ---- recording ----

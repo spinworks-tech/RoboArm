@@ -57,7 +57,7 @@ export function createMovePanel({ root, getArm, run, say, ask, showKeys }) {
       <div role="group">
         <button class="ok" data-all="hold" title="Shift+H">Hold all</button>
         <button class="secondary" data-all="relax" title="Shift+R">Relax all</button>
-        <button class="secondary outline" data-all="center" title="Shift+C">Move all to centre</button>
+        <button class="secondary outline" data-all="center" title="Shift+C">Stand straight up (all to 0°)</button>
       </div>
       <small class="muted">Click a joint or press <kbd>1</kbd>–<kbd>4</kbd>, then <kbd>←</kbd> <kbd>→</kbd> to move it.
         <kbd>Space</kbd> stops everything. <a href="#" data-act="keys">All shortcuts <kbd>?</kbd></a></small>
@@ -88,7 +88,7 @@ export function createMovePanel({ root, getArm, run, say, ask, showKeys }) {
           <button type="button" class="secondary outline" data-step="1" aria-label="more" title="→  (Shift+→ big step)">+</button>
         </form>
         <button class="secondary stopj" data-act="zero" title="key 0">Stop</button>
-        <button class="secondary outline centrej" data-act="centre" title="key C">Centre</button>
+        <button class="secondary outline centrej" data-act="centre" title="key C: go to 0°">0°</button>
         </div>
       </div>
       <div class="jfoot">
@@ -124,15 +124,17 @@ export function createMovePanel({ root, getArm, run, say, ask, showKeys }) {
     const s = $('input[type=range]', row.el);
     const num = $('.fine input', row.el);
     let lo = -1, hi = 1;
-    if (st.mode === MODE_POSITION) { lo = st.joint.minDeg; hi = st.joint.maxDeg; }
+    if (st.mode === MODE_POSITION) { lo = st.minDeg; hi = st.maxDeg; }
     else if (st.mode === MODE_SPEED) { lo = -MAX_SPEED_DPS; hi = MAX_SPEED_DPS; }
     else if (st.mode === MODE_CURRENT) { hi = forceCap(st); lo = -hi; }
     const key = `${st.mode}:${lo}:${hi}`;
     if (row.configured === key) return;
     row.configured = key;
     for (const el of [s, num]) { el.min = lo; el.max = hi; el.step = m?.step ?? 1; }
-    $('.lim.lo', row.el).textContent = m ? `${fmt(lo, m)}${m.unit}` : '';
-    $('.lim.hi', row.el).textContent = m ? `${fmt(hi, m)}${m.unit}` : '';
+    // the gripper's angle ends are its two ends: say which is which
+    const grip = st.joint.key === 'J4' && st.mode === MODE_POSITION;
+    $('.lim.lo', row.el).textContent = m ? `${grip ? 'open ' : ''}${fmt(lo, m)}${m.unit}` : '';
+    $('.lim.hi', row.el).textContent = m ? `${grip ? 'closed ' : ''}${fmt(hi, m)}${m.unit}` : '';
     $('.zero', row.el).style.setProperty('--p', (0 - lo) / (hi - lo));
     $('.hint', row.el).textContent = m ? m.hint : 'Pick Angle, Speed or Force to move this joint.';
   }

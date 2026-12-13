@@ -108,28 +108,31 @@
 
       <!-- 2 · Centre -->
       <section id="tab-center" role="tabpanel" hidden>
-        <p class="intro">The <strong>centre (0°)</strong> is where a joint points <strong>straight up</strong>.
-          With every joint at 0° the arm stands upright, as in the simulator.</p>
+        <p class="intro"><strong>0°</strong> is where a joint points <strong>straight up</strong>: with every joint
+          at 0° the arm stands upright, as in the simulator. <strong>Calibrating</strong> tells each servo where its 0°
+          is. It does not move the arm, and the servos remember it after power-off. Pick one way:</p>
         <ul class="intro">
-          <li><strong>Before fitting the printed parts:</strong> press <strong>Move to centre</strong>, then attach
-            the part so that the arm points straight up.</li>
-          <li><strong>Already assembled?</strong> Nudge the joint until it points straight up, then press
-            <strong>Save as centre</strong>. The servo remembers it after power-off.</li>
-          <li><strong>Have the centre bracket?</strong> Put the arm straight up and fit the bracket: it holds the base,
-            shoulder and elbow at 0°. Then press <strong>Centre ALL</strong>: one press saves all three. The gripper
-            is not changed.</li>
-          <li><strong>Have the calibration dock?</strong> Slide it onto the base, switch the motors off and lay the arm
-            in it: the gripper servo sits in the fork, facing down. Then press <strong>Centre ALL (in the dock)</strong>:
-            the dock holds the base at +90°, the shoulder at −50° and the elbow at +130°, whatever tool is on the arm.
-            The gripper is not changed.</li>
+          <li><strong>With the calibration dock:</strong> slide it onto the base, switch the motors off and lay the arm
+            in it, the gripper servo in the fork, facing down. Press <strong>Calibrate in the dock</strong>: the servos
+            learn that the dock holds the base at <span data-dock="J1">+90</span>°, the shoulder at
+            <span data-dock="J2">−50</span>° and the elbow at <span data-dock="J3">+130</span>°.</li>
+          <li><strong>With the centre bracket:</strong> stand the arm straight up and fit the bracket. Press
+            <strong>Calibrate with the bracket</strong>: the base, shoulder and elbow learn that this is 0°.</li>
+          <li><strong>One joint at a time:</strong> nudge the joint until it points straight up, then press
+            <strong>Save this as 0°</strong>.</li>
+          <li><strong>Before fitting the printed parts:</strong> press <strong>Go to 0°</strong>, then attach the part
+            so that it points straight up.</li>
         </ul>
+        <p class="intro"><strong>To check:</strong> take the arm out of the dock (or take the bracket off) and press
+          <strong>Stand the arm straight up</strong>. It should stand upright and match the simulator. The gripper is
+          set further down, from its two ends.</p>
         <p class="intro">The nudge buttons switch the motor on. Press <strong>Relax</strong> (or Space) to switch it off.</p>
-        <div role="group" style="max-width: 32rem">
-          <button id="cbracket" class="warning">Centre ALL (bracket on)</button>
-          <button id="cdock" class="warning">Centre ALL (in the dock)</button>
+        <div role="group" style="max-width: 34rem">
+          <button id="cdock" class="warning">Calibrate in the dock</button>
+          <button id="cbracket" class="warning">Calibrate with the bracket</button>
         </div>
         <div id="center-rows"></div>
-        <button id="cgo-all">Move ALL joints to centre</button>
+        <button id="cgo-all">Stand the arm straight up (all joints to 0°)</button>
         <h4>Gripper: closed and open</h4>
         <p class="intro">The gripper has no “straight up”, so it is set from its two ends. Its motor stays off: move it by hand.</p>
         <ol class="intro">
@@ -181,6 +184,22 @@
           <button id="set-revert" class="secondary outline" disabled>Undo my changes</button>
           <button id="set-factory" class="secondary outline" disabled>Fill in factory values</button>
         </div>
+        <h4>Arm profile</h4>
+        <p class="intro">What the console knows about this arm besides what the servos store: which way each joint
+          turns, and the dock's angles. It is kept in this browser, so a new version of the console keeps it.
+          <strong>Save profile to file</strong> keeps a copy, together with each servo's calibration (centre, gripper
+          ends, angle limits and the settings above), to load again later or on another computer.</p>
+        <p class="intro" id="prof-source"></p>
+        <div id="prof-rows"></div>
+        <div class="row">
+          <button id="prof-apply" class="warning">Use these values</button>
+          <button id="prof-default" class="secondary outline">Back to the built-in values</button>
+        </div>
+        <div class="row">
+          <button id="prof-save">Save profile to file</button>
+          <button id="prof-load" class="warning">Load profile from file</button>
+          <input type="file" id="prof-file" accept=".json,application/json" hidden>
+        </div>
       </section>
 
       <!-- 6 · Camera: filled in by js/camera-panel.js -->
@@ -225,7 +244,7 @@
           <tr><td><kbd>H</kbd> / <kbd>R</kbd></td><td>Hold (motor on) / Relax (motor off)</td></tr>
           <tr><td><kbd>0</kbd></td><td>Stop this joint where it is</td></tr>
           <tr><td><kbd>C</kbd></td><td>Move this joint to its centre</td></tr>
-          <tr><td><kbd>Shift</kbd> + <kbd>H</kbd> / <kbd>R</kbd> / <kbd>C</kbd></td><td>Hold all / Relax all / All to centre</td></tr>
+          <tr><td><kbd>Shift</kbd> + <kbd>H</kbd> / <kbd>R</kbd> / <kbd>C</kbd></td><td>Hold all / Relax all / Stand straight up (all to 0°)</td></tr>
           <tr><th colspan="2">Free move tab</th></tr>
           <tr><td><kbd>F</kbd></td><td>Free move on / off</td></tr>
           <tr><td><kbd>↑</kbd> <kbd>↓</kbd></td><td>Motors carry more / less of the weight</td></tr>

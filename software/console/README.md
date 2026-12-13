@@ -5,10 +5,10 @@ A program that runs in the terminal to set up and drive the arm's four Feetech H
 | Tab | What it does |
 |---|---|
 | **1 · Servo IDs** | Finds the servos on the cable and gives each one its ID (Base 1, Shoulder 2, Elbow 3, Gripper 4) |
-| **2 · Centre** | Moves a servo to its centre so you can fit the arm upright, or saves the present position as the centre. **Centre ALL** saves the base, shoulder and elbow in one press with the [centre bracket](../../hardware/print/README.md#centre-bracket) on; **Centre ALL (in the dock)** does the same with the arm resting in the [calibration dock](../../docs/calibration_dock.md) (base +90°, shoulder −50°, elbow +130°, whatever tool is mounted). The gripper is set from its two ends: *Save closed*, then *Save open* |
+| **2 · Centre** | Calibrates the arm: tells each servo where its 0° (straight up) is. **Calibrate in the dock** with the arm resting in the [calibration dock](../../docs/calibration_dock.md) (base +90°, shoulder −50°, elbow +130° by default: see the arm profile), **Calibrate with the bracket** with the [centre bracket](../../hardware/print/README.md#centre-bracket) on, or *Save this as 0°* one joint at a time. Calibrating doesn't move the arm; **Stand the arm straight up** then checks it. The gripper is set from its two ends: *Save closed*, then *Save open* |
 | **3 · Move** | Drives one joint to an angle, at a steady speed, or with a set force, and shows the whole arm |
 | **4 · Readings** | Live angle, speed, current, effort, voltage, temperature and health of every servo; records them to a CSV file |
-| **5 · Settings** | Stiffness and damping (P, D, I), angle limits, current and power limits, temperature and voltage limits |
+| **5 · Settings** | Stiffness and damping (P, D, I), angle limits, current and power limits, temperature and voltage limits. The **arm profile**: each joint's direction and the dock's angles, saved to and loaded from a file with every servo's calibration |
 
 **Space stops every motor at any time.** The red button at the top does the same.
 
@@ -37,10 +37,19 @@ uv run python roboarm_console.py
 - **Windows:** pass the COM port with `--port`.
 - The servos must have their own power supply (6 V) to move. Powered only through the USB board they answer at about 4 V: enough to read them and set their IDs, but not to drive the arm.
 
+
+## Arm profile, and limits for short cables
+
+**Where things are kept.** Centres, the gripper's two ends, angle limits and every other setting on tab 5 are stored **inside the servos**: they stay after power-off, whichever computer or console you use. The **arm profile** holds what the servos can't: which way each joint turns compared with the simulator, and the dock's angles. The terminal console keeps it in `~/.config/roboarm/profile.json`, so a new version of the console keeps it. With no profile, the console uses its built-in values.
+
+**Save profile to file** (tab 5) writes one small file (`roboarm_profile_<date>.json`) with the profile and a copy of every servo's calibration. **Load profile from file** shows what would change and asks first; then it offers to put back the servos' settings, and, separately, their centres (only right for the very same servos: a replaced servo needs calibrating again). Both consoles read and write the same file.
+
+**Limits.** If a cable is short, or a joint must keep away from something, set **Lowest / Highest angle allowed** for that servo on tab 5. The console keeps to them as well as the servo: moves are clamped, speed and force modes stop before them, free move pushes back near them, and tab 3's slider ends there. They can only narrow the simulator's safe range. On the gripper they are its two ends, set by *Save closed* / *Save open*: tab 3 then shows the gripper from **open** to **closed**.
+
 ## First time with a new arm
 
 1. **IDs.** All new servos come with the same ID. Connect them **one at a time**, open *Servo IDs*, press *Scan*, pick the joint and press *Give it this ID*. Label each servo, then chain them: Base → Shoulder → Elbow → Gripper.
-2. **Centre.** Before fitting the printed parts, press *Move to centre* on each servo and attach the part so that the arm points straight up. If the arm is already assembled, nudge each joint until it points straight up and press *Save as centre*. With the [centre bracket](../../hardware/print/README.md#centre-bracket) on, press *Centre ALL* instead: it saves the base, shoulder and elbow at once. With the [calibration dock](../../docs/calibration_dock.md) on the one-piece base, lay the arm in it with the motors off and press *Centre ALL (in the dock)*: the dock holds the base at +90°, the shoulder at −50° and the elbow at +130°, whatever tool is mounted. For the gripper, close it tight and press *Save closed*, then open it all the way and press *Save open*: closed reads +71.4° (as in the simulator), and the two ends become the servo's angle limits.
+2. **Centre.** Before fitting the printed parts, press *Go to 0°* on each servo and attach the part so that the arm points straight up. If the arm is already assembled, nudge each joint until it points straight up and press *Save this as 0°*. With the [centre bracket](../../hardware/print/README.md#centre-bracket) on, press *Calibrate with the bracket* instead: it saves the base, shoulder and elbow at once. With the [calibration dock](../../docs/calibration_dock.md) on the one-piece base, lay the arm in it with the motors off and press *Calibrate in the dock*: the dock holds the base at +90°, the shoulder at −50° and the elbow at +130°, whatever tool is mounted. Calibrating doesn't move the arm: take it out of the dock (or the bracket off) and press *Stand the arm straight up* to check it. For the gripper, close it tight and press *Save closed*, then open it all the way and press *Save open*: closed reads +71.4° (as in the simulator), and the two ends become the servo's angle limits.
 3. **Move.** Pick a joint, keep *Go to an angle*, press *Hold* and type an angle. 0° is upright.
 
 ## How it works
@@ -63,7 +72,7 @@ uv run python roboarm_console.py
 
 ### Centring and the position offset
 
-The STS servos (e.g. STS3215) have a "set this as the middle" command. The HLS table used by the HD1910M doesn't document one. So *Save as centre* writes the **position offset** (address 31) instead. It isn't yet confirmed on the HD1910M which bit holds the offset's sign (bit 15 per the HLS table, bit 11 on STS servos), or which direction the servo applies it in. The console therefore tries each possibility, checks the servo's own position reading after each one, and puts the old offset back if none gives 0°. The message after saving says which encoding worked.
+The STS servos (e.g. STS3215) have a "set this as the middle" command. The HLS table used by the HD1910M doesn't document one. So *Save this as 0°* writes the **position offset** (address 31) instead. It isn't yet confirmed on the HD1910M which bit holds the offset's sign (bit 15 per the HLS table, bit 11 on STS servos), or which direction the servo applies it in. The console therefore tries each possibility, checks the servo's own position reading after each one, and puts the old offset back if none gives 0°. The message after saving says which encoding worked.
 
 **Found on the first arm (11 December 2026):** the shoulder's saved offset reads `0x8384` (900 steps, sign in **bit 15**) and the arm reads 0° upright, so the HD1910M uses bit 15, as the HLS table says. The console keeps trying all four encodings anyway.
 
