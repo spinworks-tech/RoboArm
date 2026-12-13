@@ -18,8 +18,9 @@ import { GRAVITY_MODEL } from './gravity-model.js';
 // turns it in the simulator. The shoulder and elbow servos are mounted so that they count the other way
 // (measured on the arm in the calibration dock, 2026-12-13: shoulder +46, elbow -133° where the model has
 // -50 and +130), so sign: -1 flips them at the servo. Nothing in the servo changes.
+// The base counts the other way too (seen against the simulator in the web console, 2026-12-13).
 export const JOINTS = [
-  { key: 'J1', name: 'Base', role: 'turns the whole arm left and right', id: 1, minDeg: -180, maxDeg: 180, sign: 1 },
+  { key: 'J1', name: 'Base', role: 'turns the whole arm left and right', id: 1, minDeg: -180, maxDeg: 180, sign: -1 },
   { key: 'J2', name: 'Shoulder', role: 'tilts the upper arm forward and back', id: 2, minDeg: -120, maxDeg: 120, sign: -1 },
   { key: 'J3', name: 'Elbow', role: 'bends the forearm', id: 3, minDeg: -149, maxDeg: 149, sign: -1 },
   { key: 'J4', name: 'Gripper', role: 'opens and closes the fingers', id: 4, minDeg: -79.8, maxDeg: 71.4, sign: 1 },
