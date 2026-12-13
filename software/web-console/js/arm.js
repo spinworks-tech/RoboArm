@@ -1434,13 +1434,14 @@ export class Arm {
   get jogOn() { return this.jog !== null; }
 
   /** Gamepad control: free move and a replay end, every motor switches on holding where it is, then
-   *  setJogTarget moves the joints. Needs all four joints. -> [ok, message] */
-  startJog() {
+   *  setJogTarget moves the joints. Needs all four joints. who names the control in the messages (the
+   *  Point tab streams through this too). -> [ok, message] */
+  startJog(who = 'Gamepad control') {
     const stops = this.stops;
-    const stopped = [false, 'Gamepad control not started, because STOP was pressed.'];
+    const stopped = [false, `${who} not started, because STOP was pressed.`];
     return this.lock.run(async () => {
       const missing = this.states.filter((st) => !st.online || !st.fb).map((st) => st.label);
-      if (missing.length) return [false, `Not started: ${missing.join(', ')} not connected. The gamepad needs all four joints.`];
+      if (missing.length) return [false, `Not started: ${missing.join(', ')} not connected. ${who} needs all four joints.`];
       if (this.stops !== stops) return stopped;
       this.play = this.grip = null;
       if (this.free) {                                    // free move ends first; the shoulder and elbow hold
@@ -1454,8 +1455,8 @@ export class Arm {
         if (this.stops !== stops) return stopped;
         if (!st.torque) return [false, `Not started: ${msg}`];
       }
-      this.jog = { target: {}, sent: {}, stops };
-      return [true, 'Gamepad control on: every motor holds where it is.'];
+      this.jog = { target: {}, sent: {}, stops, who };
+      return [true, `${who} on: every motor holds where it is.`];
     });
   }
 
@@ -1474,7 +1475,7 @@ export class Arm {
   stopJog(msg = 'Gamepad control off: the joints hold where they are.') {
     const stops = this.stops;
     return this.lock.run(async () => {
-      if (!this.jog) return [true, 'Gamepad control is off.'];
+      if (!this.jog) return [true, 'Nothing to stop: no control is on.'];
       this.jog = null;
       return [true, await this._holdAll(stops, msg)];
     });
@@ -1488,7 +1489,7 @@ export class Arm {
     if (bad) {
       this.jog = null;
       const why = !bad.online ? 'lost contact' : !bad.torque ? 'switched its motor off' : 'changed mode';
-      return [await this._holdAll(j.stops, `Gamepad control ended: ${bad.label} ${why}. The joints still on hold where they are.`)];
+      return [await this._holdAll(j.stops, `${j.who} ended: ${bad.label} ${why}. The joints still on hold where they are.`)];
     }
     const units = dpsToSpeedUnits(JOG_DPS);
     for (const [k, deg] of Object.entries(j.target)) {

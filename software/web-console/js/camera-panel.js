@@ -42,13 +42,13 @@ export function createCameraPanel({ root, getArm, say }) {
   let searching = false;
   let marksTimer = 0;
   let saveTimer = 0;
-  let lent = null;             // the Gamepad tab's box, while the view is shown there
+  let lent = null;             // the Gamepad or Point tab's box, while the view is shown there
   let lentCamera = false;      // ...and the camera was started for it
   let onLentChange = () => {};
   let padOwn = false;          // the Gamepad tab shows its own view, not the camera picture (until 📷)
   let padCam = null;           // which view the 3D camera has there: 'overlay' (the line-up) or 'own'
   let tabView = null;          // this tab's view, put back when the Gamepad tab gives it back
-  let nav = null;              // view-cube.js, on the Gamepad tab only
+  let nav = null;              // view-cube.js, on the Gamepad and Point tabs only
   let DEFAULT_VIEW = null;
   const lastDeg = [0, 0, 0, 0];
 
@@ -180,8 +180,10 @@ export function createCameraPanel({ root, getArm, say }) {
   function placePadView(host) {
     if (!lent) {
       if (nav) nav.el.hidden = true;
+      view.setControls(true);
       return;
     }
+    view.setControls(!overlayOn());               // over the camera picture, dragging would undo the line-up
     const want = overlayOn() ? 'overlay' : 'own';
     if (want !== padCam) {
       if (padCam === null) tabView = view.getView();
@@ -447,9 +449,9 @@ export function createCameraPanel({ root, getArm, say }) {
   video.addEventListener('loadedmetadata', resize);
   showValues();
 
-  // ---- lending the view to the Gamepad tab ---------------------------------------------------------
+  // ---- lending the view to the Gamepad and Point tabs ---------------------------------------------------------
   /** Show the 3D arm in host (the Gamepad tab): over the camera picture if this tab was lined up (the
-   *  camera starts if the browser already allows it), or on its own. Dragging it does nothing there. */
+   *  camera starts if the browser already allows it), or on its own, with the view cube. The Point tab too. */
   async function lend(host, onChange = () => {}) {
     lent = host;
     onLentChange = onChange;
@@ -497,6 +499,10 @@ export function createCameraPanel({ root, getArm, say }) {
   return {
     lend,
     giveBack,
+    /** The 3D view (sim-view.js) once loaded, for the Point tab; null before. */
+    get view() { return view; },
+    /** How high the arm's base stands above the sheet / table, mm (tab 6 setting). */
+    get raise() { return opts.raise; },
     /** For the Gamepad tab: is the arm drawn over the camera picture? */
     get overlayOn() { return overlayOn(); },
     get linedUp() { return linedUp(); },

@@ -8,6 +8,7 @@ import { createFreePanel } from './free-panel.js';
 import { createMovePanel } from './move-panel.js';
 import { createTeachPanel } from './teach-panel.js';
 import { createGamepadPanel } from './gamepad-panel.js';
+import { createPointPanel } from './point-panel.js';
 import {
   ADDR_MODE, Bus, SimTransport, sleep, statusProblems,
 } from './hd1910.js';
@@ -272,6 +273,7 @@ function refresh(events) {
   else if (ui.tab === 'free') freePanel.refresh();
   else if (ui.tab === 'teach') teachPanel.refresh();
   else if (ui.tab === 'gamepad') cameraPanel.refresh();   // the 3D arm on the Gamepad tab copies the real one
+  else if (ui.tab === 'point') { cameraPanel.refresh(); pointPanel.refresh(); }
 }
 
 // ---- tabs ----------------------------------------------------------------------------------
@@ -280,8 +282,10 @@ function showTab(name) {
   for (const b of $$('.tabs [role="tab"]')) b.setAttribute('aria-selected', String(b.dataset.tab === name));
   for (const p of $$('[role="tabpanel"]')) p.hidden = p.id !== `tab-${name}`;
   if (name !== 'gamepad') gamepadPanel.show(false);    // gives the 3D view back to the Camera tab first
+  if (name !== 'point') pointPanel.show(false);
   cameraPanel.show(name === 'camera');
   if (name === 'gamepad') gamepadPanel.show(true);
+  if (name === 'point') pointPanel.show(true);
   if (ui.arm) refresh([]);
 }
 
@@ -395,6 +399,7 @@ let cameraPanel;
 let freePanel;
 let teachPanel;
 let gamepadPanel;
+let pointPanel;
 
 function showKeys() {
   const dlg = $('#keys');
@@ -673,7 +678,7 @@ function typingInField(e) {
   return t instanceof HTMLElement && (t.matches('input:not([type="radio"]):not([type="checkbox"]), select, textarea') || t.isContentEditable);
 }
 
-const TAB_ORDER = ['ids', 'center', 'move', 'readings', 'settings', 'camera', 'free', 'teach', 'gamepad'];
+const TAB_ORDER = ['ids', 'center', 'move', 'readings', 'settings', 'camera', 'free', 'teach', 'gamepad', 'point'];
 
 function onKey(e) {
   if (e.code === 'Space') {
@@ -688,10 +693,10 @@ function onKey(e) {
     showKeys();
     return;
   }
-  const tab = /^Digit([1-9])$/.exec(e.code);
+  const tab = /^Digit([0-9])$/.exec(e.code);
   if (tab && e.shiftKey && ui.arm) {
     e.preventDefault();
-    showTab(TAB_ORDER[Number(tab[1]) - 1]);
+    showTab(TAB_ORDER[(Number(tab[1]) + 9) % 10]);     // Shift+0 = tab 10
     return;
   }
   if (ui.arm && ui.tab === 'move' && movePanel.handleKey(e)) e.preventDefault();
@@ -821,7 +826,7 @@ function wireEvents() {
       run(ui.arm.stopFreeMove(), () => say('Free move ended because the page went to the background.', 'warn'));
     }
     if (document.hidden && ui.arm?.jogOn) {
-      run(ui.arm.stopJog('Gamepad control ended because the page went to the background. The joints hold where they are.'));
+      run(ui.arm.stopJog(`${ui.arm.jog.who} ended because the page went to the background. The joints hold where they are.`));
     }
     if (document.hidden && ui.arm?.playOn) {
       run(ui.arm.stopPlay(), () => say('The replay ended because the page went to the background.', 'warn'));
@@ -853,6 +858,7 @@ function init() {
   cameraPanel = createCameraPanel({ root: $('#tab-camera'), getArm: () => ui.arm, say });
   freePanel = createFreePanel({ root: $('#tab-free'), getArm: () => ui.arm, run, say, ask });
   teachPanel = createTeachPanel({ root: $('#tab-teach'), getArm: () => ui.arm, run, say, ask });
+  pointPanel = createPointPanel({ root: $('#tab-point'), getArm: () => ui.arm, run, say, camera: cameraPanel });
   gamepadPanel = createGamepadPanel({ root: $('#tab-gamepad'), getArm: () => ui.arm, run, say, stopAll, teach: teachPanel, camera: cameraPanel });
   wireEvents();
   checkBrowser();

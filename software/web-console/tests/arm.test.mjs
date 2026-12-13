@@ -946,6 +946,15 @@ for (const [stackName, makeTransport] of Object.entries(STACKS)) {
       assert.ok(!arm.jogOn && arm.state('J1').torque);
     });
 
+    test('jog: another control (the Point tab) names itself in the messages', async () => {
+      const { arm } = await makeArm();
+      const [ok, msg] = await arm.startJog('Point control');
+      assert.ok(ok && msg.startsWith('Point control on'), msg);
+      await arm.hold(arm.state('J2'), false);
+      const events = await settle(arm, 0.3);
+      assert.ok(events.some((e) => e.startsWith('Point control ended: J2 Shoulder switched its motor off')), events.join('; '));
+    });
+
     test('jog: ended by STOP and by a replay; a squeeze takes the gripper; not started after a STOP', async () => {
       const { arm } = await makeArm();
       await arm.startJog();

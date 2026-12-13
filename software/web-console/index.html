@@ -76,6 +76,7 @@
         <button role="tab" title="Shift+7" data-tab="free">7 · Free move</button>
         <button role="tab" title="Shift+8" data-tab="teach">8 · Teach</button>
         <button role="tab" title="Shift+9" data-tab="gamepad">9 · Gamepad</button>
+        <button role="tab" title="Shift+0 · experimental" data-tab="point">10 · Point <small class="exp-tag">experimental</small></button>
       </nav>
 
       <!-- 1 · Servo IDs -->
@@ -211,6 +212,8 @@
       <section id="tab-teach" role="tabpanel" hidden></section>
       <!-- 9 · Gamepad: filled in by js/gamepad-panel.js -->
       <section id="tab-gamepad" role="tabpanel" hidden></section>
+      <!-- 10 · Point (experimental): filled in by js/point-panel.js -->
+      <section id="tab-point" role="tabpanel" hidden></section>
     </section>
 
     <article class="messages">
@@ -239,7 +242,7 @@
         <tbody>
           <tr><th colspan="2">Everywhere</th></tr>
           <tr><td><kbd>Space</kbd></td><td><strong>Stop every motor</strong></td></tr>
-          <tr><td><kbd>Shift</kbd> + <kbd>1</kbd>…<kbd>9</kbd></td><td>Go to tab 1…9</td></tr>
+          <tr><td><kbd>Shift</kbd> + <kbd>1</kbd>…<kbd>9</kbd>, <kbd>0</kbd></td><td>Go to tab 1…9, and 10 with <kbd>0</kbd></td></tr>
           <tr><td><kbd>?</kbd></td><td>This list</td></tr>
           <tr><th colspan="2">Move tab (on the selected joint)</th></tr>
           <tr><td><kbd>1</kbd>…<kbd>4</kbd> or <kbd>↑</kbd> <kbd>↓</kbd></td><td>Select Base, Shoulder, Elbow, Gripper</td></tr>

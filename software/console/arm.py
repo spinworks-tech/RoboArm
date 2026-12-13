@@ -1474,13 +1474,14 @@ class Arm:
     def jog_on(self) -> bool:
         return self.jog is not None
 
-    def start_jog(self) -> tuple[bool, str]:
+    def start_jog(self, who: str = "Gamepad control") -> tuple[bool, str]:
         """Gamepad control: free move and a replay end, every motor switches on holding where it is, then
-        set_jog_target moves the joints. Needs all four joints."""
+        set_jog_target moves the joints. Needs all four joints. who names the control in the messages (the web
+        console's Point tab streams through this too)."""
         with self.lock:
             missing = [st.label for st in self.states if not st.online or st.fb is None]
             if missing:
-                return False, f"Not started: {', '.join(missing)} not connected. The gamepad needs all four joints."
+                return False, f"Not started: {', '.join(missing)} not connected. {who} needs all four joints."
             self.play = self.grip = None
             if self.free is not None:                    # free move ends first; the shoulder and elbow hold
                 self.free = None
@@ -1493,8 +1494,8 @@ class Arm:
                 msg = self.hold(st, True)                # holds where it is: no jump
                 if not st.torque:
                     return False, f"Not started: {msg}"
-            self.jog = {"target": {}, "sent": {}}
-        return True, "Gamepad control on: every motor holds where it is."
+            self.jog = {"target": {}, "sent": {}, "who": who}
+        return True, f"{who} on: every motor holds where it is."
 
     def set_jog_target(self, deg: dict) -> None:
         """New targets for some joints ({key: angle}, the model's direction), kept inside each joint's range.
@@ -1512,7 +1513,7 @@ class Arm:
         """End gamepad control: every joint holds where it is (a squeezing gripper keeps squeezing)."""
         with self.lock:
             if self.jog is None:
-                return True, "Gamepad control is off."
+                return True, "Nothing to stop: no control is on."
             self.jog = None
             return True, self._hold_all(msg)
 
@@ -1520,9 +1521,10 @@ class Arm:
         """Gamepad control, after every reading: each joint is sent its target."""
         bad = next((st for st in self.states if not st.online or not st.torque or st.mode != MODE_POSITION), None)
         if bad:
+            who = self.jog.get("who", "Gamepad control")
             self.jog = None
             why = "lost contact" if not bad.online else "switched its motor off" if not bad.torque else "changed mode"
-            return [self._hold_all(f"Gamepad control ended: {bad.label} {why}. The joints still on hold where "
+            return [self._hold_all(f"{who} ended: {bad.label} {why}. The joints still on hold where "
                                    "they are.")]
         units = dps_to_speed_units(JOG_DPS)
         for k, deg in self.jog["target"].items():

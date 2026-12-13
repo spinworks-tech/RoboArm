@@ -185,6 +185,25 @@ export async function createSimView({ status = () => {}, onUserMove = () => {}, 
     parts.push([g, mesh]);
   }
 
+  // marks drawn in the arm's frame (mm / 1000), over everything: the Point tab's spot and path
+  const marks = new THREE.Group();
+  marks.renderOrder = 20;
+  arm.add(marks);
+  function clearMarks() {
+    for (const o of [...marks.children]) {
+      marks.remove(o);
+      o.geometry?.dispose();
+      o.material?.dispose();
+    }
+  }
+  const markMat = (color, opacity = 1) => new THREE.LineBasicMaterial({ color, depthTest: false, transparent: true, opacity });
+  const markLine = (pts, mat, loop = false) => {
+    const g = new THREE.BufferGeometry().setFromPoints(pts.map((p) => new THREE.Vector3(p.x / 1000, p.y / 1000, p.z / 1000)));
+    const l = loop ? new THREE.LineLoop(g, mat) : new THREE.Line(g, mat);
+    l.renderOrder = 20;
+    marks.add(l);
+  };
+
   const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
   function pose(deg) {
     const q = data.qpos;
@@ -288,6 +307,42 @@ export async function createSimView({ status = () => {}, onUserMove = () => {}, 
       view.setFov(v.fov);
       controls.update();
     },
+    /** The table point (world, metres: [x, y]) under a click at clientX / clientY on the canvas, or null if
+     *  the click looks above the horizon. The table is z = 0, the sheet's plane (the arm's base stands on it,
+     *  or setBaseRaise above it). */
+    pickTable(clientX, clientY) {
+      const rect = canvas.getBoundingClientRect();
+      if (!rect.width || !rect.height) return null;
+      const ndc = new THREE.Vector2((clientX - rect.left) / rect.width * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
+      camera.updateMatrixWorld();
+      const ray = new THREE.Raycaster();
+      ray.setFromCamera(ndc, camera);
+      const { origin: o, direction: d } = ray.ray;
+      if (d.z > -1e-6) return null;
+      const t = -o.z / d.z;
+      return [o.x + t * d.x, o.y + t * d.y];
+    },
+    /** Draws a spot on the table and the path to it, in the arm's frame (mm; z from the base's level).
+     *  marks = { spot: {x, y, z}, goal: {x, y, z}, path: [{x, y, z}], ok } or null to clear. */
+    setMarks(m) {
+      clearMarks();
+      if (!m) return;
+      const color = m.ok ? 0x2ecc40 : 0xff4136;
+      if (m.spot) {
+        const ring = (r) => Array.from({ length: 40 }, (_, i) => {
+          const a = i / 40 * 2 * Math.PI;
+          return { x: m.spot.x + r * Math.cos(a), y: m.spot.y + r * Math.sin(a), z: m.spot.z };
+        });
+        markLine(ring(6), markMat(color), true);
+        markLine(ring(12), markMat(color, 0.6), true);
+        markLine([{ ...m.spot, x: m.spot.x - 18 }, { ...m.spot, x: m.spot.x + 18 }], markMat(color));
+        markLine([{ ...m.spot, y: m.spot.y - 18 }, { ...m.spot, y: m.spot.y + 18 }], markMat(color));
+      }
+      if (m.spot && m.goal) markLine([m.spot, m.goal], markMat(color, 0.7));
+      if (m.path?.length > 1) markLine(m.path, markMat(0xffdc00, 0.95));
+    },
+    /** Dragging and the mouse wheel turn the view (on), or do nothing (off: the view is lined up with the camera). */
+    setControls(on) { controls.enabled = on; },
     /** Moves the camera smoothly to v ({position, target}, and fov / roll if given), in ms. */
     flyTo(v, ms = 350) {
       if (v.fov) view.setFov(v.fov);

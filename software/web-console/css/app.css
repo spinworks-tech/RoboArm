@@ -327,3 +327,20 @@ dialog footer button { margin: 0; }
 .teach-status.playing { color: var(--ok); }
 .teach-status::before { content: "● "; color: var(--pico-muted-border-color); }
 .teach-status.playing::before { color: var(--ok); }
+
+/* 10 · Point (experimental): js/point-panel.js */
+.exp-tag {
+  font-size: .62em; text-transform: uppercase; letter-spacing: .04em; padding: .05rem .35rem; margin-left: .25rem;
+  border-radius: 999px; background: #ffdc00; color: #3b3200; vertical-align: middle;
+}
+.experimental {
+  border-left: 4px solid #ffdc00; background: color-mix(in srgb, #ffdc00 14%, transparent);
+  padding: .5rem .8rem; border-radius: var(--pico-border-radius);
+}
+.pt-view .cam-stage.overlay .sim-canvas { pointer-events: auto; cursor: crosshair; }
+.pt-view .sim-canvas { cursor: crosshair; }
+.pt-panel p { margin: .3rem 0; }
+.pt-settings { display: flex; flex-wrap: wrap; gap: .5rem 2rem; margin: .6rem 0; }
+.pt-settings label { margin: 0; }
+.pt-settings small { display: block; color: var(--pico-muted-color); }
+.pt-panel .row button { margin: 0 .5rem 0 0; }

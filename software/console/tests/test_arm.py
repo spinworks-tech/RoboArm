@@ -1008,6 +1008,15 @@ def test_jog_ends_with_the_joints_holding_when_a_motor_switches_off():
     assert not arm.jog_on and arm.state("J1").torque
 
 
+def test_jog_another_control_names_itself_in_the_messages():
+    arm, _ = make_arm()
+    ok, msg = arm.start_jog("Point control")
+    assert ok and msg.startswith("Point control on"), msg
+    arm.hold(arm.state("J2"), False)
+    events = settle_events(arm, 0.3)
+    assert any(e.startswith("Point control ended: J2 Shoulder switched its motor off") for e in events), events
+
+
 def test_jog_is_ended_by_stop_and_by_a_replay_and_a_squeeze_takes_the_gripper():
     arm, _ = make_arm()
     arm.start_jog()
