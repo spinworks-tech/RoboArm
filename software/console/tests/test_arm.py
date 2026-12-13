@@ -625,7 +625,7 @@ def test_teach_editing_a_sequence():
     s.set_pause(1, 2.345)
     s.set_gripper(1, "close")
     s.replace(1, shift(POSE, J1=-15))
-    assert s.waypoints[1] == {"deg": shift(POSE, J1=-15), "pause_s": 2.3, "gripper": "close"}
+    assert s.waypoints[1] == {"deg": shift(POSE, J1=-15), "pause_s": 2.3, "gripper": "close", "grab_ma": 500.0}
     s.set_pause(0, 999)
     assert s.waypoints[0]["pause_s"] == TEACH_MAX_PAUSE_S
     with pytest.raises(ValueError):
@@ -656,7 +656,7 @@ def test_teach_sequence_file_round_trip_and_checks(tmp_path):
     assert "gripper" in bad({"deg": POSE, "gripper": "squeeze"})
     assert "list" in check_sequence(dict(file, waypoints=None))[1]
     d, _ = check_sequence({"format": TEACH_FORMAT, "version": 1, "waypoints": [{"deg": POSE}], "speed_dps": 1000})
-    assert d.waypoints[0] == {"deg": POSE, "pause_s": 0.0, "gripper": None} and d.speed_dps == TEACH_MAX_DPS
+    assert d.waypoints[0] == {"deg": POSE, "pause_s": 0.0, "gripper": None, "grab_ma": 500.0} and d.speed_dps == TEACH_MAX_DPS
     assert "no file" in read_sequence_file(str(tmp_path / "nothing.json"))[1]
 
 
@@ -806,18 +806,65 @@ def wall_at(arm, deg):
     arm.bus.t.servos[3].wall = (at, 4095) if closed < at else (0, at)
 
 
-def test_teach_grab_holds_something_with_the_grab_current():
+def test_teach_grab_holds_something_with_its_waypoints_strength():
     arm, t = make_arm()
     wall_at(arm, 20)
     start = here(arm)
-    arm.start_play([wp(start), wp(start, 0.3, "grab")], 60, grab_ma=400)
+    arm.start_play([wp(start), dict(wp(start, 0.3, "grab"), grab_ma=400)], 60)
     events = play_out(arm, 10)
     assert any(e.startswith("Replay finished") for e in events), events
     assert any("Waypoint 2: the gripper holds something" in e for e in events), events
     assert not any("can't reach" in e for e in events), events
     g = t.servos[3]
-    assert abs(g.r2(ADDR_GOAL_CURRENT) * MA_PER_UNIT - 400) < MA_PER_UNIT    # it squeezes with the grab current
-    assert abs(arm.state("J4").angle - 20) < 2
+    assert abs(g.r2(ADDR_GOAL_CURRENT) * MA_PER_UNIT - 400) < MA_PER_UNIT    # still squeezing at the end
+    assert abs(arm.state("J4").angle - 20) < 2 and arm.squeezing == 400
+
+
+def test_teach_a_squeeze_live_then_let_go():
+    arm, t = make_arm()
+    wall_at(arm, 25)
+    ok, msg = arm.squeeze(300)
+    assert ok, msg
+    assert arm.state("J4").torque and arm.squeeze_on
+    events = settle_events(arm, 1.5)
+    assert any("holds something at +25°" in e for e in events), events
+    assert "Holding something" in arm.grip_status()
+    arm.set_squeeze(650)                                       # stronger, at once
+    assert abs(t.servos[3].r2(ADDR_GOAL_CURRENT) * MA_PER_UNIT - 650) < MA_PER_UNIT
+    arm.set_squeeze(5000)                                      # kept inside the grab range
+    assert abs(t.servos[3].r2(ADDR_GOAL_CURRENT) * MA_PER_UNIT - TEACH_GRAB_MAX_MA) < MA_PER_UNIT
+    ok, _ = arm.release_grip()
+    assert ok and not arm.squeeze_on and arm.squeezing is None
+    t.servos[3].wall = None
+    settle(arm, 3)
+    g = arm.state("J4")
+    assert abs(g.angle - g.min_deg) < 2.5
+
+
+def test_a_squeeze_is_refused_during_a_replay_and_ended_by_stop():
+    arm, _ = make_arm()
+    arm.start_play([wp(shift(here(arm), J1=20))])
+    ok, msg = arm.squeeze(300)
+    assert not ok and "Stop the replay" in msg
+    arm.stop_play()
+    assert arm.squeeze(300)[0]
+    arm.stop_all()
+    assert not arm.squeeze_on and arm.squeezing is None and not arm.state("J4").torque
+
+
+def test_stopping_a_replay_keeps_the_gripper_squeezing():
+    arm, t = make_arm()
+    wall_at(arm, 20)
+    start = here(arm)
+    arm.start_play([wp(start), dict(wp(start, 5, "grab"), grab_ma=350), wp(shift(start, J1=20))], 60)
+    play_out_until = time.monotonic() + 10
+    while time.monotonic() < play_out_until and not (arm.play and arm.play["phase"] == "pause" and arm.play["i"] == 1):
+        arm.poll()
+        time.sleep(0.02)
+    arm.stop_play()
+    g = arm.state("J4")
+    assert g.goal_deg == round(g.max_deg, 1)                   # not "hold where it is": that would let go
+    assert abs(t.servos[3].r2(ADDR_GOAL_CURRENT) * MA_PER_UNIT - 350) < MA_PER_UNIT
 
 
 def test_teach_grab_with_nothing_in_the_gripper_says_so():
@@ -842,17 +889,26 @@ def test_teach_gripper_goes_to_a_set_opening():
     assert "Moving the gripper" not in arm.play_status()
 
 
-def test_teach_file_version_1_still_loads_and_grab_strength_is_kept():
+def test_teach_older_files_still_load_and_each_waypoint_keeps_its_grab_strength():
     s, err = check_sequence({"format": TEACH_FORMAT, "version": 1, "waypoints": [wp(POSE, 0, "close")]})
-    assert s and not err and s.grab_ma == TEACH_GRAB_MA
-    s.set_grab_ma(5000)
-    assert s.grab_ma == TEACH_GRAB_MAX_MA
+    assert s and not err and s.waypoints[0]["grab_ma"] == TEACH_GRAB_MA
+    s, _ = check_sequence({"format": TEACH_FORMAT, "version": 2, "grab_ma": 300,     # one strength for all
+                           "waypoints": [wp(POSE, 0, "grab"), wp(POSE)]})
+    assert [w["grab_ma"] for w in s.waypoints] == [300, 300]
+    s.set_grab_ma(1, 5000)
+    assert s.waypoints[1]["grab_ma"] == TEACH_GRAB_MAX_MA
     f = s.to_file()
-    assert f["version"] == 2 and f["grab_ma"] == TEACH_GRAB_MAX_MA
-    s2, _ = check_sequence(dict(f, grab_ma=50))
-    assert s2.grab_ma == TEACH_GRAB_MIN_MA
+    assert f["version"] == 3 and "grab_ma" not in f and f["waypoints"][1]["grab_ma"] == TEACH_GRAB_MAX_MA
+    s2, _ = check_sequence(dict(f, waypoints=[dict(wp(POSE), grab_ma=50)]))
+    assert s2.waypoints[0]["grab_ma"] == TEACH_GRAB_MIN_MA
     bad, err = check_sequence(dict(f, waypoints=[wp(POSE, 0, "squeeze")]))
     assert bad is None and "grab" in err
+    bad, err = check_sequence(dict(f, waypoints=[dict(wp(POSE), grab_ma="hard")]))
+    assert bad is None and "grab strength" in err
+    s3 = TeachSequence()
+    s3.add(POSE)
+    s3.replace(0, shift(POSE, J1=5))
+    assert s3.waypoints[0]["grab_ma"] == TEACH_GRAB_MA
 
 
 def test_teach_free_move_ends_before_a_replay():

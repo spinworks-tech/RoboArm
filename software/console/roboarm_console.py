@@ -409,10 +409,14 @@ class RoboArmConsole(App):
                 yield Static("", id="teach-speed")
                 yield Button("slower", id="teach-slower", compact=True)
                 yield Button("faster", id="teach-faster", compact=True)
-                yield Static("", id="teach-grab")
+            yield Static("Not playing.", id="teach-status")
+            with Horizontal(classes="row"):
+                yield Label("Grab at the selected waypoint:")
+                yield Button("Squeeze (try it)", id="teach-squeeze", compact=True)
                 yield Button("gentler", id="teach-grab-down", compact=True)
                 yield Button("firmer", id="teach-grab-up", compact=True)
-            yield Static("Not playing.", id="teach-status")
+                yield Button("Open the gripper", id="teach-release", compact=True)
+                yield Static("", id="teach-grab")
             with Horizontal(classes="row"):
                 yield Label("File", classes="name")
                 yield Input(value="~/roboarm_sequence.json", id="teach-path")
@@ -1072,7 +1076,8 @@ class RoboArmConsole(App):
             cells = [f"{w['deg'][j.key]:+.1f}°" for j in JOINTS]
             if grips and w["gripper"] != "to":
                 cells[3] = f"[dim]{cells[3]}[/]"
-            grip = GRIP_WORDS[w["gripper"]] + (f" {w['deg']['J4']:+.0f}°" if w["gripper"] == "to" else "")
+            grip = GRIP_WORDS[w["gripper"]] + (f" {w['deg']['J4']:+.0f}°" if w["gripper"] == "to" else
+                                               f" {w['grab_ma']:.0f} mA" if w["gripper"] == "grab" else "")
             t.add_row(str(i + 1), *cells, grip, f"{w['pause_s']:g} s", key=str(i))
         if len(self.seq):
             t.move_cursor(row=max(0, min(row, len(self.seq) - 1)))
@@ -1080,10 +1085,10 @@ class RoboArmConsole(App):
         self.query_one("#teach-grip-note", Static).update(
             "Some waypoints set the gripper, so the gripper moves only there: the gripper angles in the list "
             "(greyed out) are not used. Open it / Close it: all the way. Grab: it closes until it holds something, "
-            "then keeps squeezing gently. Open to: the opening set with the Opening buttons." if grips else
+            "then keeps squeezing with the waypoint's strength, wherever the object sits: hold the object in the "
+            "gripper, press Squeeze (try it), then gentler / firmer until it holds firmly without crushing it. Open to: the opening set with the Opening buttons." if grips else
             "" if len(self.seq) else "No waypoints yet. Put the arm in its first pose and press Add this pose.")
         self.query_one("#teach-speed", Static).update(f"  Speed: up to [b]{self.seq.speed_dps:.0f}°/s[/b]")
-        self.query_one("#teach-grab", Static).update(f"  Grab strength: [b]{self.seq.grab_ma:.0f} mA[/b]")
         self.refresh_teach()
 
     def refresh_teach(self) -> None:
@@ -1093,6 +1098,10 @@ class RoboArmConsole(App):
                 f"{s.joint.name} {s.angle:+.1f}°" if s.online and s.fb else f"{s.joint.name} —" for s in arm.states))
         on = arm.play_on
         self.query_one("#teach-status", Static).update(("[b green]● " if on else "[dim]● [/][b]") + arm.play_status() + "[/]")
+        i = self.teach_row()
+        ma = f"strength {self.seq.waypoints[i]['grab_ma']:.0f} mA" if i is not None else ""
+        st = arm.grip_status()
+        self.query_one("#teach-grab", Static).update(f"  {ma}" + (f"  ·  [b green]{escape(st)}[/]" if st else ""))
         bad = {int(p.split()[1].rstrip(":")) - 1 for p in waypoint_problems(self.seq.waypoints, arm.ranges())}
         t = self.query_one("#teach-table", DataTable)
         for i in range(len(self.seq)):
@@ -1132,7 +1141,7 @@ class RoboArmConsole(App):
 
         def go():
             self.last_loop = loop
-            self.run_bus(self.arm.start_play, self.seq.waypoints, self.seq.speed_dps, loop, self.seq.grab_ma)
+            self.run_bus(self.arm.start_play, self.seq.waypoints, self.seq.speed_dps, loop)
         if not ask or self.arm.play_on:
             go()
             return
@@ -1146,7 +1155,8 @@ class RoboArmConsole(App):
     def on_teach_button(self, bid: str) -> None:
         i = self.teach_row()
         needs_row = bid in ("teach-up", "teach-down", "teach-replace", "teach-goto", "teach-grip", "teach-wait-down",
-                            "teach-open-now", "teach-open-down", "teach-open-up",
+                            "teach-open-now", "teach-open-down", "teach-open-up", "teach-squeeze", "teach-grab-down",
+                            "teach-grab-up",
                             "teach-wait-up", "teach-remove")
         if needs_row and i is None:
             self.say("Add a waypoint first.")
@@ -1202,8 +1212,18 @@ class RoboArmConsole(App):
             self.say(f"Waypoint {i + 1}: the gripper opens to {self.seq.waypoints[i]['deg']['J4']:+.1f}°.")
             self.render_teach()
         elif bid in ("teach-grab-down", "teach-grab-up"):
-            self.seq.set_grab_ma(self.seq.grab_ma + (50 if bid == "teach-grab-up" else -50))
+            w = self.seq.waypoints[i]
+            self.seq.set_grab_ma(i, w["grab_ma"] + (25 if bid == "teach-grab-up" else -25))
+            self.arm.set_squeeze(w["grab_ma"])          # a squeeze going on follows at once
             self.render_teach()
+        elif bid == "teach-squeeze":
+            w = self.seq.waypoints[i]
+            if w["gripper"] != "grab":
+                self.seq.set_gripper(i, "grab")
+                self.render_teach()
+            self.run_bus(self.arm.squeeze, w["grab_ma"])
+        elif bid == "teach-release":
+            self.run_bus(self.arm.release_grip)
         elif bid in ("teach-slower", "teach-faster"):
             step = 5 if bid == "teach-faster" else -5
             self.seq.speed_dps = max(TEACH_MIN_DPS, min(TEACH_MAX_DPS, self.seq.speed_dps + step))

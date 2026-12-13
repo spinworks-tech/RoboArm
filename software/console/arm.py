@@ -102,7 +102,7 @@ WALL_MAX_MA = 300.0          # ...and at most this much
 # curve at every reading (~20 a second); one speed unit of the servo (~4.4 deg/s) is too coarse to give
 # each joint its own speed instead.
 TEACH_FORMAT = "roboarm-sequence"
-TEACH_VERSION = 2            # 2: the gripper can also grab, or go to an opening; grab_ma. Version 1 files still load
+TEACH_VERSION = 3            # 2: grab and open-to; 3: each waypoint its own grab_ma. Versions 1 and 2 still load
 TEACH_DEFAULT_DPS = 30.0     # fastest joint's top speed on a move
 TEACH_MIN_DPS = 5.0
 TEACH_MAX_DPS = 60.0
@@ -116,7 +116,9 @@ TEACH_GRIP_TIMEOUT_S = 3.0   # the gripper's open / close is done after this eve
 TEACH_EDGE_DEG = 0.5         # a pose this little past the end of a range is taken as the end
 TEACH_MAX_PAUSE_S = 60.0
 TEACH_MAX_WAYPOINTS = 100
-# Grab: the gripper closes with at most this current and keeps squeezing with it (not tried on the arm yet)
+# Grab (a squeeze): the gripper closes towards its closed end with at most the waypoint's grab current, so it
+# stops wherever the object is and keeps squeezing it with that current. Taught with the object in the
+# gripper (squeeze / set_squeeze). The default is a guess, not tried on the arm yet
 TEACH_GRAB_MA = 500.0
 TEACH_GRAB_MIN_MA = 200.0
 TEACH_GRAB_MAX_MA = 1000.0
@@ -416,7 +418,8 @@ def move_time(a: dict, b: dict, dps: float) -> float:
 
 
 def new_waypoint(deg: dict) -> dict:
-    return {"deg": {j.key: round(float(deg[j.key]), 1) for j in JOINTS}, "pause_s": 0.0, "gripper": None}
+    return {"deg": {j.key: round(float(deg[j.key]), 1) for j in JOINTS}, "pause_s": 0.0, "gripper": None,
+            "grab_ma": TEACH_GRAB_MA}
 
 
 def waypoint_problems(waypoints: list, ranges: dict) -> list[str]:
@@ -434,14 +437,12 @@ def waypoint_problems(waypoints: list, ranges: dict) -> list[str]:
 
 class TeachSequence:
     """The waypoints of the Teach tab, and the changes made to them there. Each waypoint:
-    {"deg": {J1..J4: angle}, "pause_s": seconds to wait there, "gripper": one of GRIPPER_ACTIONS}.
-    grab_ma: the most current a grab squeezes with."""
+    {"deg": {J1..J4: angle}, "pause_s": seconds to wait there, "gripper": one of GRIPPER_ACTIONS,
+     "grab_ma": the current a grab there squeezes with}."""
 
-    def __init__(self, waypoints: list | None = None, speed_dps: float = TEACH_DEFAULT_DPS,
-                 grab_ma: float = TEACH_GRAB_MA):
+    def __init__(self, waypoints: list | None = None, speed_dps: float = TEACH_DEFAULT_DPS):
         self.waypoints = waypoints or []
         self.speed_dps = speed_dps
-        self.grab_ma = grab_ma
 
     def __len__(self) -> int:
         return len(self.waypoints)
@@ -483,8 +484,9 @@ class TeachSequence:
         j = next(j for j in JOINTS if j.key == "J4")
         self.waypoints[i]["deg"]["J4"] = round(max(j.min_deg, min(j.max_deg, float(deg))), 1)
 
-    def set_grab_ma(self, ma: float) -> None:
-        self.grab_ma = round(max(TEACH_GRAB_MIN_MA, min(TEACH_GRAB_MAX_MA, float(ma))))
+    def set_grab_ma(self, i: int, ma: float) -> None:
+        """How hard a grab at waypoint i squeezes."""
+        self.waypoints[i]["grab_ma"] = clamp_grab(ma)
 
     def clear(self) -> None:
         self.waypoints = []
@@ -496,8 +498,11 @@ class TeachSequence:
 
     def to_file(self) -> dict:
         return {"format": TEACH_FORMAT, "version": TEACH_VERSION, "saved": time.strftime("%Y-%m-%d %H:%M:%S"),
-                "speed_dps": self.speed_dps, "grab_ma": self.grab_ma,
-                "waypoints": [dict(w, deg=dict(w["deg"])) for w in self.waypoints]}
+                "speed_dps": self.speed_dps, "waypoints": [dict(w, deg=dict(w["deg"])) for w in self.waypoints]}
+
+
+def clamp_grab(ma: float) -> float:
+    return float(round(max(TEACH_GRAB_MIN_MA, min(TEACH_GRAB_MAX_MA, float(ma)))))
 
 
 def check_sequence(p) -> tuple[TeachSequence | None, str]:
@@ -512,6 +517,8 @@ def check_sequence(p) -> tuple[TeachSequence | None, str]:
         return None, f"The file needs a list of at most {TEACH_MAX_WAYPOINTS} waypoints."
     num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)  # noqa: E731
     out = []
+    grab0 = p.get("grab_ma", TEACH_GRAB_MA)              # version 2: one grab current for the whole sequence
+    grab0 = clamp_grab(grab0) if num(grab0) else TEACH_GRAB_MA
     for n, w in enumerate(wps, 1):
         deg = w.get("deg") if isinstance(w, dict) else None
         if not isinstance(deg, dict):
@@ -527,12 +534,14 @@ def check_sequence(p) -> tuple[TeachSequence | None, str]:
         grip = w.get("gripper")
         if grip not in GRIPPER_ACTIONS:
             return None, f"Waypoint {n}: the gripper action must be open, close, grab, to or none, not {grip!r}."
-        out.append({"deg": {j.key: float(deg[j.key]) for j in JOINTS}, "pause_s": float(pause), "gripper": grip})
+        grab = w.get("grab_ma", grab0)
+        if not num(grab):
+            return None, f"Waypoint {n}: the grab strength must be a number of mA, not {grab!r}."
+        out.append({"deg": {j.key: float(deg[j.key]) for j in JOINTS}, "pause_s": float(pause), "gripper": grip,
+                    "grab_ma": clamp_grab(grab)})
     speed = p.get("speed_dps", TEACH_DEFAULT_DPS)
     speed = max(TEACH_MIN_DPS, min(TEACH_MAX_DPS, float(speed))) if num(speed) else TEACH_DEFAULT_DPS
-    grab = p.get("grab_ma", TEACH_GRAB_MA)
-    grab = round(max(TEACH_GRAB_MIN_MA, min(TEACH_GRAB_MAX_MA, float(grab)))) if num(grab) else TEACH_GRAB_MA
-    return TeachSequence(out, speed, grab), ""
+    return TeachSequence(out, speed), ""
 
 
 def read_sequence_file(path: str) -> tuple[TeachSequence | None, str]:
@@ -557,6 +566,8 @@ class Arm:
         self.t0 = time.monotonic()
         self.free: dict | None = None   # free move settings and state while it is on
         self.play: dict | None = None   # the replay of a taught sequence while it runs
+        self.grip: dict | None = None   # teaching how hard a grab squeezes (squeeze), while it is on
+        self.squeezing: float | None = None   # the current the gripper squeezes with (a grab), until it is moved
         self.dock_pose = dict(DOCK_POSE)
         self.profile = default_profile()
 
@@ -652,6 +663,8 @@ class Arm:
                 events += self._free_move_step()
             if self.play:
                 events += self._play_step()
+            if self.grip:
+                events += self._grip_step()
             if self.rec_writer:
                 self._record()
         return events
@@ -811,7 +824,7 @@ class Arm:
     def stop_all(self) -> None:
         """Emergency stop: motor power off everywhere (broadcast, then each servo to be sure)."""
         with self.lock:
-            self.free = self.play = None
+            self.free = self.play = self.grip = self.squeezing = None
             self.bus.w1(BROADCAST_ID, ADDR_TORQUE, 0)
             for st in self.states:
                 st.speed_dps = st.force_ma = 0.0
@@ -834,6 +847,8 @@ class Arm:
 
     def hold(self, st: JointState, on: bool) -> str:
         with self.lock:
+            if st.joint.key == "J4":
+                self.squeezing = None                 # holding where it is (or relaxing) lets go
             if not on:
                 self.bus.w1(st.id, ADDR_TORQUE, 0)
                 st.torque = False
@@ -864,6 +879,8 @@ class Arm:
         """Position mode: move to an angle, clamped to the joint's safe range."""
         with self.lock:
             clamped = max(st.min_deg, min(st.max_deg, deg))
+            if st.joint.key == "J4":
+                self.squeezing = None
             st.goal_deg = round(clamped, 1)
             note = "" if clamped == deg else f" (limited to the safe range {st.min_deg:+.0f}..{st.max_deg:+.0f} deg)"
             if st.mode != MODE_POSITION or not st.torque:
@@ -993,7 +1010,7 @@ class Arm:
             missing = [s.label for s in sts if not s.online]
             if missing:
                 return False, f"Nothing saved: {', '.join(missing)} not connected."
-            self.free = self.play = None
+            self.free = self.play = self.grip = None
             for s in sts:
                 self.bus.w1(s.id, ADDR_TORQUE, 0)
                 s.torque = False
@@ -1026,7 +1043,7 @@ class Arm:
         if not st.online:
             return False, f"{st.label} is not connected."
         with self.lock:
-            self.play = None
+            self.play = self.grip = self.squeezing = None
             self.bus.w1(st.id, ADDR_TORQUE, 0)
             st.torque = False
             ok, msg = self.center_here(st, GRIPPER_CLOSED_DEG)
@@ -1047,7 +1064,7 @@ class Arm:
         if not st.online:
             return False, f"{st.label} is not connected."
         with self.lock:
-            self.play = None
+            self.play = self.grip = self.squeezing = None
             self.bus.w1(st.id, ADDR_TORQUE, 0)
             st.torque = False
             fb = self.bus.feedback(st.id)
@@ -1135,7 +1152,7 @@ class Arm:
             for st in self.states:
                 sign = clean["joints"][st.joint.key]["sign"]
                 if sign != st.joint.sign:
-                    self.free = self.play = None
+                    self.free = self.play = self.grip = None
                     if st.online:
                         self.bus.w1(st.id, ADDR_TORQUE, 0)
                     st.torque = False
@@ -1206,7 +1223,7 @@ class Arm:
             if not sets and off is None:
                 continue
             with self.lock:
-                self.free = self.play = None
+                self.free = self.play = self.grip = None
                 self.bus.w1(st.id, ADDR_TORQUE, 0)
                 st.torque = False
             ok = True
@@ -1279,16 +1296,11 @@ class Arm:
         left = p["wps"][p["i"]]["pause_s"] - (time.monotonic() - p["t"])
         return f"Pausing at waypoint {i} ({max(0.0, left):.1f} s left){lap}."
 
-    def start_play(self, waypoints: list, speed_dps: float = TEACH_DEFAULT_DPS, loop: bool = False,
-                   grab_ma: float = TEACH_GRAB_MA) -> tuple[bool, str]:
+    def start_play(self, waypoints: list, speed_dps: float = TEACH_DEFAULT_DPS, loop: bool = False) -> tuple[bool, str]:
         """Play a taught sequence: free move ends, every motor switches on holding where it is, the arm goes
-        slowly to waypoint 1, then from waypoint to waypoint at up to speed_dps. A grab squeezes with at most
-        grab_ma. Refused if a joint is missing or a waypoint is outside a joint's range. Pressed again while
-        playing: starts again from waypoint 1."""
-        ok = self._start_play([dict(w, deg=dict(w["deg"])) for w in waypoints], speed_dps, loop, "play")
-        if self.play is not None:
-            self.play["grab_ma"] = max(TEACH_GRAB_MIN_MA, min(TEACH_GRAB_MAX_MA, grab_ma))
-        return ok
+        slowly to waypoint 1, then from waypoint to waypoint at up to speed_dps. Refused if a joint is missing
+        or a waypoint is outside a joint's range. Pressed again while playing: starts again from waypoint 1."""
+        return self._start_play([dict(w, deg=dict(w["deg"])) for w in waypoints], speed_dps, loop, "play")
 
     def go_to_pose(self, deg: dict) -> tuple[bool, str]:
         """Go to one pose (a waypoint's), slowly, the gripper included; then hold there."""
@@ -1318,7 +1330,7 @@ class Arm:
             if probs:
                 more = f" ({len(probs) - 1} more like it.)" if len(probs) > 1 else ""
                 return False, f"Not started. {probs[0]}{more}"
-            self.play = None
+            self.play = self.grip = None                 # a squeeze being taught ends; the gripper still squeezes
             if self.free is not None:                    # free move ends first; the shoulder and elbow hold
                 self.free = None
                 self._hold_free_joints("")
@@ -1330,8 +1342,7 @@ class Arm:
                     return False, f"Not started: {msg}"
             speed = max(TEACH_MIN_DPS, min(TEACH_MAX_DPS, speed))
             p = {"kind": kind, "wps": wps, "speed": speed, "loop": loop, "lap": 1, "i": 0, "phase": "approach",
-                 "grips": kind == "play" and any(w["gripper"] for w in wps), "t": time.monotonic(), "grip": None,
-                 "grab_ma": TEACH_GRAB_MA}
+                 "grips": kind == "play" and any(w["gripper"] for w in wps), "t": time.monotonic(), "grip": None}
             p["seg"] = self._segment(p, min(speed, TEACH_APPROACH_DPS))
             self.play = p
         if kind == "goto":
@@ -1368,11 +1379,101 @@ class Arm:
                 st.goal_deg = round(q, 1)
 
     def _hold_all(self, msg: str) -> str:
-        """Every joint whose motor is on holds where it is."""
+        """Every joint whose motor is on holds where it is; a gripper squeezing something keeps squeezing
+        (holding where it is would let go of it)."""
         for st in self.states:
             if st.online and st.torque and st.mode == MODE_POSITION:
+                if st.joint.key == "J4" and self.squeezing is not None:
+                    continue
                 self.hold(st, True)
         return msg
+
+    # ---- squeezing: teach how hard a grab holds the object ----
+    def _send_squeeze(self, ma: float) -> float:
+        """The gripper closes towards its closed end with at most ma: it stops on whatever is in it and keeps
+        squeezing with that current. -> the current used (inside the grab range and the servo's protection)."""
+        st = self.state("J4")
+        ma = min(clamp_grab(ma), st.prot_ma)
+        st.goal_deg = round(st.max_deg, 1)
+        self.bus.move_block(st.id, ACC, st.pos_for(st.max_deg), self._units(ma), dps_to_speed_units(TEACH_GRIP_DPS))
+        self.squeezing = ma
+        return ma
+
+    def squeeze(self, ma: float) -> tuple[bool, str]:
+        """Teach a grab: with the object in the gripper, close on it and keep squeezing with ma. The motor
+        switches on holding where it is first. set_squeeze changes how hard, live; release_grip opens."""
+        st = self.state("J4")
+        if not st.online or st.fb is None:
+            return False, f"{st.label} is not connected."
+        if self.play is not None:
+            return False, "Stop the replay first."
+        with self.lock:
+            if st.mode != MODE_POSITION:
+                self.set_mode(st, MODE_POSITION)       # motor off first, as for every mode change
+            if not st.torque:
+                msg = self.hold(st, True)
+                if not st.torque:
+                    return False, msg
+            ma = self._send_squeeze(ma)
+            self.grip = {"t": time.monotonic(), "said": None}
+        return True, f"Squeezing with up to {ma:.0f} mA: the gripper closes until it holds something."
+
+    def set_squeeze(self, ma: float) -> None:
+        """A new squeeze strength while teaching a grab, at once."""
+        with self.lock:
+            if self.grip is not None:
+                self._send_squeeze(ma)
+
+    def release_grip(self) -> tuple[bool, str]:
+        """Let go: the gripper opens to its open end."""
+        st = self.state("J4")
+        with self.lock:
+            self.grip = self.squeezing = None
+            if not (st.online and st.torque and st.mode == MODE_POSITION):
+                return False, "The gripper's motor is off: open it by hand."
+            st.goal_deg = round(st.min_deg, 1)
+            self.bus.move_block(st.id, ACC, st.pos_for(st.min_deg), self._units(st.strength_ma),
+                                dps_to_speed_units(TEACH_GRIP_DPS))
+        return True, "Opening the gripper."
+
+    @property
+    def squeeze_on(self) -> bool:
+        return self.grip is not None
+
+    def grip_status(self) -> str:
+        """While teaching a grab: what the gripper is doing, in plain words."""
+        if self.grip is None:
+            return ""
+        st, said = self.state("J4"), self.grip["said"]
+        if said is None:
+            return "Closing…"
+        f = st.fb
+        now = f" Using {abs(f.current):.0f} of {self.squeezing:.0f} mA now." if f and self.squeezing else ""
+        if said == "held":
+            return f"Holding something at {st.angle:+.0f}°.{now}"
+        return "Closed all the way: nothing between the fingers."
+
+    def _grip_step(self) -> list[str]:
+        """Teaching a grab, after every reading: say once when the gripper holds something or closes empty."""
+        st, g = self.state("J4"), self.grip
+        if not (st.online and st.torque and st.mode == MODE_POSITION):
+            self.grip = self.squeezing = None
+            return ["The squeeze ended: the gripper's motor is off or its contact was lost."]
+        if st.goal_deg != round(st.max_deg, 1):        # moved from elsewhere (tab 3, Go here…)
+            self.grip = None
+            return []
+        if time.monotonic() - g["t"] < 0.5 or abs(st.speed_dps_now or 0.0) >= 1.0:
+            if abs(st.speed_dps_now or 0.0) >= 1.0:
+                g["said"] = None                        # it moves again (the object slipped or was taken out)
+            return []
+        now = "held" if st.max_deg - st.angle > TEACH_HELD_DEG else "empty"
+        if now == g["said"]:
+            return []
+        g["said"] = now
+        if now == "held":
+            return [f"The gripper holds something at {st.angle:+.0f}°, squeezing with up to {self.squeezing:.0f} mA. "
+                    "Change the strength until it holds firmly without crushing it."]
+        return ["The gripper closed all the way: nothing between the fingers."]
 
     def _play_step(self) -> list[str]:
         """One replay update, after every reading (~20 a second)."""
@@ -1407,10 +1508,14 @@ class Arm:
                 st, act = self.state("J4"), wp["gripper"]
                 to = {"open": st.min_deg, "close": st.max_deg, "grab": st.max_deg,
                       "to": max(st.min_deg, min(st.max_deg, wp["deg"]["J4"]))}[act]
-                ma = min(p["grab_ma"], st.prot_ma) if act == "grab" else st.strength_ma
                 p.update(phase="grip", grip=act, t=t, grip_to=to)
-                st.goal_deg = to
-                self.bus.move_block(st.id, ACC, st.pos_for(to), self._units(ma), dps_to_speed_units(TEACH_GRIP_DPS))
+                if act == "grab":
+                    self._send_squeeze(wp.get("grab_ma", TEACH_GRAB_MA))
+                else:
+                    self.squeezing = None
+                    st.goal_deg = to
+                    self.bus.move_block(st.id, ACC, st.pos_for(to), self._units(st.strength_ma),
+                                        dps_to_speed_units(TEACH_GRIP_DPS))
                 return []
             p.update(phase="pause", t=t)
         if p["phase"] == "grip":
@@ -1424,7 +1529,7 @@ class Arm:
                 n = p["i"] + 1
                 if p["grip_to"] - st.angle > TEACH_HELD_DEG:
                     if p["lap"] == 1:
-                        return [f"Waypoint {n}: the gripper holds something (it stopped at {st.angle:+.0f}°)."]
+                        return [f"Waypoint {n}: the gripper holds something, at {st.angle:+.0f}°."]
                 else:
                     return [f"Waypoint {n}: the gripper closed without holding anything."]
                 return []
@@ -1526,7 +1631,7 @@ class Arm:
     # ---- shutdown ----
     def shutdown(self, relax: bool) -> None:
         with self.lock:
-            self.free = self.play = None
+            self.free = self.play = self.grip = None
             self.stop_recording()
             if not relax:
                 return

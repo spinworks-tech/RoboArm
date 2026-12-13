@@ -43,15 +43,32 @@ export function createTeachPanel({ root, getArm, run, say, ask }) {
     </div>
     <p class="muted teach-grip-note" hidden><small>Some waypoints set the gripper, so the gripper moves only there:
       the gripper angles in the list (greyed out) are not used. <strong>Open it</strong> / <strong>Close it</strong>:
-      all the way. <strong>Grab</strong>: it closes until it holds something, then keeps squeezing gently.
+      all the way. <strong>Grab</strong>: it closes until it holds something, then keeps squeezing with the strength you
+      teach it (<em>Teach…</em>), wherever the object sits.
       <strong>Open to…</strong>: to the opening you type (or press <em>now</em> to take the gripper's angle).</small></p>
+    <article class="teach-squeeze" hidden>
+      <h4>Teach the grab at waypoint <span data-sq-n></span></h4>
+      <ol>
+        <li>Hold the object between the fingers, where the gripper will meet it.</li>
+        <li>Press <strong>Squeeze</strong>: the gripper closes until it holds the object, then keeps squeezing.</li>
+        <li>Move <strong>Strength</strong> until it holds the object firmly without crushing it. Pull it gently to
+          check. Less for soft or fragile things.</li>
+        <li>The strength is kept for this waypoint: playing it squeezes the same, wherever the object sits in the
+          gripper. <strong>Open</strong> lets go.</li>
+      </ol>
+      <label class="teach-speed">Strength: up to <strong data-sq-ma></strong>
+        <input type="range" data-act="sq-strength" min="${TEACH.grabMinMa}" max="${TEACH.grabMaxMa}" step="25">
+      </label>
+      <div class="row">
+        <button data-act="sq-squeeze">Squeeze</button>
+        <button data-act="sq-open" class="secondary">Open</button>
+        <button data-act="sq-done" class="secondary outline">Done</button>
+      </div>
+      <p class="teach-status" data-sq-status>Not squeezing.</p>
+    </article>
     <article class="teach-play">
       <label class="teach-speed">Speed: the fastest joint moves at up to <strong data-speed></strong>
         <input type="range" data-act="speed" min="${TEACH.minDps}" max="${TEACH.maxDps}" step="5">
-      </label>
-      <label class="teach-speed" data-grab-row hidden>Grab strength: a grab squeezes with up to <strong data-grab></strong>
-        (less for soft or fragile things)
-        <input type="range" data-act="grab" min="${TEACH.grabMinMa}" max="${TEACH.grabMaxMa}" step="50">
       </label>
       <div class="row">
         <button data-act="play" title="key P">▶ Play once</button>
@@ -82,14 +99,23 @@ export function createTeachPanel({ root, getArm, run, say, ask }) {
   const slider = $('[data-act=speed]', root);
   const fileIn = $('[data-act=file]', root);
 
-  const grabSlider = $('[data-act=grab]', root);
+  const sqPanel = $('.teach-squeeze', root);
+  const sqSlider = $('[data-act=sq-strength]', root);
+  let sq = null;                   // the waypoint whose grab is being taught
+
+  function showSqueeze() {
+    if (sq !== null && seq.waypoints[sq]?.gripper !== 'grab') sq = null;
+    sqPanel.hidden = sq === null;
+    if (sq === null) return;
+    const ma = seq.waypoints[sq].grab_ma;
+    $('[data-sq-n]', root).textContent = String(sq + 1);
+    sqSlider.value = String(ma);
+    $('[data-sq-ma]', root).textContent = `${ma.toFixed(0)} mA`;
+  }
 
   function showSpeed() {
     slider.value = String(seq.speedDps);
     $('[data-speed]', root).textContent = `${seq.speedDps.toFixed(0)}°/s`;
-    grabSlider.value = String(seq.grabMa);
-    $('[data-grab]', root).textContent = `${seq.grabMa.toFixed(0)} mA`;
-    $('[data-grab-row]', root).hidden = !seq.waypoints.some((w) => w.gripper === 'grab');
   }
 
   /** Rebuild the list (only when the sequence changes, so a field being typed in keeps its focus). */
@@ -106,7 +132,9 @@ export function createTeachPanel({ root, getArm, run, say, ask }) {
             ${Object.entries(GRIP_LABEL).map(([v, t]) => `<option value="${v}" ${(w.gripper ?? '') === v ? 'selected' : ''}>${t}</option>`).join('')}
           </select>${w.gripper === 'to' ? `
             <input type="number" data-field="opening" step="1" value="${w.deg.J4}" aria-label="gripper opening at waypoint ${i + 1}, degrees">°
-            <button class="secondary outline" data-act="opening-now" title="Use the gripper's angle now">now</button>` : ''}</td>
+            <button class="secondary outline" data-act="opening-now" title="Use the gripper's angle now">now</button>` : ''}${w.gripper === 'grab' ? `
+            <span class="muted">${w.grab_ma.toFixed(0)} mA</span>
+            <button class="secondary outline" data-act="sq-teach" title="Teach how hard it squeezes, with the object in the gripper">Teach…</button>` : ''}</td>
           <td><input type="number" data-field="pause" min="0" max="${TEACH.maxPauseS}" step="0.5" value="${w.pause_s}" aria-label="wait at waypoint ${i + 1}, seconds"> s</td>
           <td class="teach-btns">
             <button class="secondary outline" data-act="up" title="Move up" ${i === 0 ? 'disabled' : ''}>↑</button>
@@ -120,6 +148,7 @@ export function createTeachPanel({ root, getArm, run, say, ask }) {
     $('.teach-grip-note', root).hidden = !seq.usesGripperActions;
     root.classList.toggle('grip-actions', seq.usesGripperActions);
     showSpeed();
+    showSqueeze();
     refresh();
   }
 
@@ -150,7 +179,7 @@ export function createTeachPanel({ root, getArm, run, say, ask }) {
       + 'Keep the space around the arm clear. STOP (Space) switches every motor off: the arm drops.', loop ? 'Play in a loop' : 'Play');
     if (!ok) return;
     last = { loop };
-    await run(a.startPlay(seq.waypoints, { speedDps: seq.speedDps, loop, grabMa: seq.grabMa }));
+    await run(a.startPlay(seq.waypoints, { speedDps: seq.speedDps, loop }));
     refresh();
   }
 
@@ -212,7 +241,7 @@ export function createTeachPanel({ root, getArm, run, say, ask }) {
     else if (act === 'stop') stop();
     else if (act === 'restart') {
       if (!last) { say('Press Play first.', 'warn'); return; }
-      await run(arm()?.startPlay(seq.waypoints, { speedDps: seq.speedDps, loop: last.loop, grabMa: seq.grabMa }));
+      await run(arm()?.startPlay(seq.waypoints, { speedDps: seq.speedDps, loop: last.loop }));
       refresh();
     } else if (act === 'save') saveFile();
     else if (act === 'load') fileIn.click();
@@ -228,9 +257,11 @@ export function createTeachPanel({ root, getArm, run, say, ask }) {
       say(`Waypoint ${i + 1}: the gripper opens to ${sgn(seq.waypoints[i].deg.J4)}°, its angle now.`, 'ok');
       render();
     } else if (act === 'up' || act === 'down') {
+      sq = null;
       seq.move(i, act === 'up' ? -1 : 1);
       render();
     } else if (act === 'remove') {
+      sq = null;
       seq.remove(i);
       say(`Waypoint ${i + 1} removed.`);
       render();
@@ -241,6 +272,16 @@ export function createTeachPanel({ root, getArm, run, say, ask }) {
       say(`Waypoint ${i + 1} is now the pose the arm is in.`, 'ok');
       render();
     } else if (act === 'goto') goTo(i);
+    else if (act === 'sq-teach') { sq = i; showSqueeze(); sqPanel.scrollIntoView({ block: 'nearest' }); }
+    else if (act === 'sq-squeeze') {
+      const a = arm();
+      if (a && sq !== null) await run(a.squeeze(seq.waypoints[sq].grab_ma));
+      refresh();
+    } else if (act === 'sq-open') {
+      const a = arm();
+      if (a) await run(a.releaseGrip());
+      refresh();
+    } else if (act === 'sq-done') { sq = null; showSqueeze(); }
   });
 
   root.addEventListener('change', (e) => {
@@ -248,6 +289,7 @@ export function createTeachPanel({ root, getArm, run, say, ask }) {
     const i = Number(e.target.closest('tr[data-i]')?.dataset.i);
     if (field === 'gripper') {
       seq.setGripper(i, e.target.value || null);
+      if (e.target.value === 'grab') sq = i;           // teach how hard it squeezes
       render();
     } else if (field === 'opening') {
       seq.setOpening(i, e.target.value);
@@ -259,11 +301,15 @@ export function createTeachPanel({ root, getArm, run, say, ask }) {
     }
   });
 
-  grabSlider.addEventListener('input', () => {
-    seq.setGrabMa(grabSlider.value);
-    showSpeed();
+  sqSlider.addEventListener('input', () => {      // live: a squeeze going on follows the slider
+    if (sq === null) return;
+    seq.setGrabMa(sq, sqSlider.value);
+    $('[data-sq-ma]', root).textContent = `${seq.waypoints[sq].grab_ma.toFixed(0)} mA`;
     keep();
+    const a = arm();
+    if (a?.squeezeOn) a.setSqueeze(seq.waypoints[sq].grab_ma);
   });
+  sqSlider.addEventListener('change', () => render());
 
   slider.addEventListener('input', () => {
     seq.speedDps = Number(slider.value);
@@ -291,6 +337,10 @@ export function createTeachPanel({ root, getArm, run, say, ask }) {
     $('[data-act=stop]', root).disabled = !on;
     $('[data-act=restart]', root).disabled = !last;
     const bad = new Set(waypointProblems(seq.waypoints, a.ranges()).map((p) => Number(/^Waypoint (\d+)/.exec(p)[1]) - 1));
+    const sqStatus = $('[data-sq-status]', root);
+    sqStatus.textContent = a.gripStatus() || 'Not squeezing.';
+    sqStatus.classList.toggle('playing', a.squeezeOn);
+    $('[data-act=sq-squeeze]', root).disabled = on;
     const at = a.playIndex;
     for (const tr of body.querySelectorAll('tr[data-i]')) {
       const i = Number(tr.dataset.i);

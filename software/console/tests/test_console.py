@@ -184,7 +184,16 @@ def test_teach_tab_add_play_and_keep(tmp_path):
             assert await wait_for(pilot, lambda: app.seq.waypoints[1]["gripper"] == "to")
             assert abs(app.seq.waypoints[1]["deg"]["J4"] + 15) < 0.2
             app.query_one("#teach-grab-up", Button).press()
-            assert await wait_for(pilot, lambda: app.seq.grab_ma == 550)
+            assert await wait_for(pilot, lambda: app.seq.waypoints[1]["grab_ma"] == 525)
+            t.servos[3].wall = (0, 4095)                              # nothing in the gripper: it closes all the way
+            app.query_one("#teach-squeeze", Button).press()          # waypoint 2: grab, try the squeeze
+            assert await wait_for(pilot, lambda: arm.squeeze_on)
+            assert app.seq.waypoints[1]["gripper"] == "grab"
+            assert await wait_for(pilot, lambda: "nothing between" in str(app.query_one("#teach-grab", Static).render()), 5)
+            app.query_one("#teach-release", Button).press()
+            assert await wait_for(pilot, lambda: not arm.squeeze_on)
+            app.seq.set_gripper(1, "to")                             # back to the opening, for the replay below
+            app.render_teach()
             app.query_one("#teach-play", Button).press()
             assert await wait_for(pilot, lambda: isinstance(app.screen, Confirm))
             await pilot.click("#yes")
@@ -198,4 +207,4 @@ def test_teach_tab_add_play_and_keep(tmp_path):
             assert await wait_for(pilot, lambda: not any(s.torque for s in arm.states))
     asyncio.run(run())
     again = RoboArmConsole(Arm(Bus(SimTransport())), sequence_path=keep)
-    assert len(again.seq) == 2 and again.seq.speed_dps == 60 and again.seq.grab_ma == 550
+    assert len(again.seq) == 2 and again.seq.speed_dps == 60 and again.seq.waypoints[1]["grab_ma"] == 525

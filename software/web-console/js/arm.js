@@ -82,7 +82,7 @@ export const FREE_MOVE = {
 // curve at every reading (~20 a second); one speed unit of the servo (~4.4°/s) is too coarse to give each
 // joint its own speed instead. Same numbers as arm.py.
 export const TEACH_FORMAT = 'roboarm-sequence';
-export const TEACH_VERSION = 2;   // 2: the gripper can also grab, or go to an opening; grab_ma. Version 1 files still load
+export const TEACH_VERSION = 3;   // 2: grab and open-to; 3: each waypoint its own grab_ma. Versions 1 and 2 still load
 export const TEACH = {
   defaultDps: 30,      // fastest joint's top speed on a move
   minDps: 5,
@@ -97,7 +97,9 @@ export const TEACH = {
   edgeDeg: 0.5,        // a pose this little past the end of a range is taken as the end
   maxPauseS: 60,
   maxWaypoints: 100,
-  grabMa: 500,         // grab: the gripper closes with at most this current and keeps squeezing with it (not tried on the arm yet)
+  grabMa: 500,         // grab (a squeeze): closes towards the closed end with at most the waypoint's grab current, so it
+                       // stops wherever the object is and keeps squeezing with it. Taught with the object in the gripper
+                       // (squeeze / setSqueeze). A guess, not tried on the arm yet
   grabMinMa: 200,
   grabMaxMa: 1000,
   heldDeg: 3,          // a grab that stops this far short of the closed end has something in it
@@ -325,10 +327,11 @@ export function moveTime(a, b, dps) {
 }
 
 export function newWaypoint(deg) {
-  return { deg: Object.fromEntries(JOINTS.map((j) => [j.key, r1dp(Number(deg[j.key])) + 0])), pause_s: 0, gripper: null };
+  return { deg: Object.fromEntries(JOINTS.map((j) => [j.key, r1dp(Number(deg[j.key])) + 0])), pause_s: 0, gripper: null, grab_ma: TEACH.grabMa };
 }
 
 const copyWaypoint = (w) => ({ ...w, deg: { ...w.deg } });
+export const clampGrab = (ma) => Math.round(clamp(Number(ma) || TEACH.grabMa, TEACH.grabMinMa, TEACH.grabMaxMa));
 
 /** Waypoints outside the joints' ranges ({ key: [lo, hi] }, the arm's st.minDeg..maxDeg), in plain words. */
 export function waypointProblems(waypoints, ranges) {
@@ -346,13 +349,12 @@ export function waypointProblems(waypoints, ranges) {
 }
 
 /** The waypoints of the Teach tab, and the changes made to them there. Each waypoint:
- *  { deg: { J1..J4: angle }, pause_s: seconds to wait there, gripper: one of GRIPPER_ACTIONS }.
- *  grabMa: the most current a grab squeezes with. */
+ *  { deg: { J1..J4: angle }, pause_s: seconds to wait there, gripper: one of GRIPPER_ACTIONS,
+ *    grab_ma: the current a grab there squeezes with }. */
 export class TeachSequence {
-  constructor(waypoints = [], speedDps = TEACH.defaultDps, grabMa = TEACH.grabMa) {
+  constructor(waypoints = [], speedDps = TEACH.defaultDps) {
     this.waypoints = waypoints;
     this.speedDps = speedDps;
-    this.grabMa = grabMa;
   }
 
   get length() { return this.waypoints.length; }
@@ -391,7 +393,8 @@ export class TeachSequence {
     this.waypoints[i].deg.J4 = r1dp(clamp(Number(deg) || 0, j.minDeg, j.maxDeg)) + 0;
   }
 
-  setGrabMa(ma) { this.grabMa = Math.round(clamp(Number(ma) || TEACH.grabMa, TEACH.grabMinMa, TEACH.grabMaxMa)); }
+  /** How hard a grab at waypoint i squeezes. */
+  setGrabMa(i, ma) { this.waypoints[i].grab_ma = clampGrab(ma); }
 
   clear() { this.waypoints = []; }
 
@@ -399,7 +402,7 @@ export class TeachSequence {
   get usesGripperActions() { return this.waypoints.some((w) => w.gripper); }
 
   toFile() {
-    return { format: TEACH_FORMAT, version: TEACH_VERSION, saved: timestamp(), speed_dps: this.speedDps, grab_ma: this.grabMa, waypoints: this.waypoints.map(copyWaypoint) };
+    return { format: TEACH_FORMAT, version: TEACH_VERSION, saved: timestamp(), speed_dps: this.speedDps, waypoints: this.waypoints.map(copyWaypoint) };
   }
 }
 
@@ -414,6 +417,7 @@ export function checkSequence(p) {
   if (!Array.isArray(wps) || wps.length > TEACH.maxWaypoints) return [null, `The file needs a list of at most ${TEACH.maxWaypoints} waypoints.`];
   const num = (v) => typeof v === 'number' && Number.isFinite(v);
   const out = [];
+  const grab0 = num(p.grab_ma) ? clampGrab(p.grab_ma) : TEACH.grabMa;   // version 2: one grab current for all
   for (const [i, w] of wps.entries()) {
     const n = i + 1;
     const deg = w && typeof w === 'object' ? w.deg : null;
@@ -428,11 +432,12 @@ export function checkSequence(p) {
     if (!num(pause) || pause < 0 || pause > TEACH.maxPauseS) return [null, `Waypoint ${n}: the pause must be 0 to ${TEACH.maxPauseS} s, not ${JSON.stringify(pause)}.`];
     const grip = w.gripper ?? null;
     if (!GRIPPER_ACTIONS.includes(grip)) return [null, `Waypoint ${n}: the gripper action must be open, close, grab, to or none, not ${JSON.stringify(grip)}.`];
-    out.push({ deg: Object.fromEntries(JOINTS.map((j) => [j.key, deg[j.key]])), pause_s: pause, gripper: grip });
+    const grab = w.grab_ma ?? grab0;
+    if (!num(grab)) return [null, `Waypoint ${n}: the grab strength must be a number of mA, not ${JSON.stringify(grab)}.`];
+    out.push({ deg: Object.fromEntries(JOINTS.map((j) => [j.key, deg[j.key]])), pause_s: pause, gripper: grip, grab_ma: clampGrab(grab) });
   }
   const speed = num(p.speed_dps) ? clamp(p.speed_dps, TEACH.minDps, TEACH.maxDps) : TEACH.defaultDps;
-  const grab = num(p.grab_ma) ? Math.round(clamp(p.grab_ma, TEACH.grabMinMa, TEACH.grabMaxMa)) : TEACH.grabMa;
-  return [new TeachSequence(out, speed, grab), ''];
+  return [new TeachSequence(out, speed), ''];
 }
 
 function timestamp() {
@@ -451,6 +456,8 @@ export class Arm {
     this.rec = null;             // { name, rows } while recording
     this.free = null;            // free move settings and state while it is on
     this.play = null;            // the replay of a taught sequence while it runs
+    this.grip = null;            // teaching how hard a grab squeezes (squeeze), while it is on
+    this.squeezing = null;       // the current the gripper squeezes with (a grab), until it is moved
     this.dockPose = { ...DOCK_POSE };
     this.profile = defaultProfile();
     this.t0 = now();
@@ -564,6 +571,7 @@ export class Arm {
       }
       if (this.free) events.push(...(await this._freeMoveStep()));
       if (this.play) events.push(...(await this._playStep()));
+      if (this.grip) events.push(...this._gripStep());
       if (this.rec) this._record();
       return events;
     });
@@ -724,7 +732,7 @@ export class Arm {
    */
   async stopAll() {
     this.stops += 1;
-    this.free = this.play = null;
+    this.free = this.play = this.grip = this.squeezing = null;
     for (const st of this.states) {
       st.speedDps = st.forceMa = 0;
       st.torque = false;
@@ -754,6 +762,7 @@ export class Arm {
   }
 
   async _hold(st, on, stops = this.stops) {
+    if (st.joint.key === 'J4') this.squeezing = null;   // holding where it is (or relaxing) lets go
     if (!on) {
       await this.bus.w1(st.id, ADDR_TORQUE, 0);
       st.torque = false;
@@ -787,6 +796,7 @@ export class Arm {
   /** Position mode: move to an angle, clamped to the joint's safe range. */
   async _goTo(st, deg) {
     const clamped = clamp(deg, st.minDeg, st.maxDeg);
+    if (st.joint.key === 'J4') this.squeezing = null;
     st.goalDeg = r1dp(clamped);
     const note = clamped === deg ? '' : ` (limited to the safe range ${sgn(st.minDeg, 0)}..${sgn(st.maxDeg, 0)}°)`;
     if (st.mode !== MODE_POSITION || !st.torque) {
@@ -978,7 +988,7 @@ export class Arm {
       const sts = DOCK_JOINTS.map((k) => this.state(k));
       const missing = sts.filter((s) => !s.online).map((s) => s.label);
       if (missing.length) return [false, `Nothing saved: ${missing.join(', ')} not connected.`];
-      this.free = this.play = null;
+      this.free = this.play = this.grip = null;
       for (const s of sts) {
         await this.bus.w1(s.id, ADDR_TORQUE, 0);
         s.torque = false;
@@ -1014,7 +1024,7 @@ export class Arm {
     return this.lock.run(async () => {
       const st = this.state('J4');
       if (!st.online) return [false, `${st.label} is not connected.`];
-      this.play = null;
+      this.play = this.grip = this.squeezing = null;
       await this.bus.w1(st.id, ADDR_TORQUE, 0);
       st.torque = false;
       const [ok, msg] = await this.bus.exclusive((t) => this._centerHere(st, t, stops, GRIPPER_CLOSED_DEG));
@@ -1034,7 +1044,7 @@ export class Arm {
     return this.lock.run(async () => {
       const st = this.state('J4');
       if (!st.online) return [false, `${st.label} is not connected.`];
-      this.play = null;
+      this.play = this.grip = this.squeezing = null;
       await this.bus.w1(st.id, ADDR_TORQUE, 0);
       st.torque = false;
       const fb = await this.bus.feedback(st.id);
@@ -1115,7 +1125,7 @@ export class Arm {
       for (const st of this.states) {
         const sign = clean.joints[st.joint.key].sign;
         if (sign === st.joint.sign) continue;
-        this.free = this.play = null;
+        this.free = this.play = this.grip = null;
         if (st.online) await this.bus.w1(st.id, ADDR_TORQUE, 0);
         st.torque = false;
         st.speedDps = st.forceMa = 0;
@@ -1188,7 +1198,7 @@ export class Arm {
         let off = centres && Number.isInteger(saved.offset) ? saved.offset : null;
         if (off !== null && (await this.bus.r2(st.id, ADDR_OFFSET)) === off) off = null;
         if (!Object.keys(sets).length && off === null) continue;
-        this.free = this.play = null;
+        this.free = this.play = this.grip = null;
         await this.bus.w1(st.id, ADDR_TORQUE, 0);
         st.torque = false;
         let ok = true;
@@ -1260,8 +1270,8 @@ export class Arm {
    * waypoint is outside a joint's range. Pressed again while playing: starts again from waypoint 1.
    * -> [ok, message]
    */
-  startPlay(waypoints, { speedDps = TEACH.defaultDps, loop = false, grabMa = TEACH.grabMa } = {}) {
-    return this._startPlay(waypoints.map(copyWaypoint), speedDps, loop, 'play', clamp(grabMa, TEACH.grabMinMa, TEACH.grabMaxMa));
+  startPlay(waypoints, { speedDps = TEACH.defaultDps, loop = false } = {}) {
+    return this._startPlay(waypoints.map(copyWaypoint), speedDps, loop, 'play');
   }
 
   /** Go to one pose (a waypoint's), slowly, the gripper included; then hold there. -> [ok, message] */
@@ -1280,7 +1290,7 @@ export class Arm {
     });
   }
 
-  _startPlay(wps, speed, loop, kind, grabMa = TEACH.grabMa) {
+  _startPlay(wps, speed, loop, kind) {
     const stops = this.stops;
     if (!wps.length) return Promise.resolve([false, 'Add at least one waypoint first.']);
     const stopped = [false, 'Replay not started, because STOP was pressed.'];
@@ -1290,7 +1300,7 @@ export class Arm {
       const probs = waypointProblems(wps, this._ranges());
       if (probs.length) return [false, `Not started. ${probs[0]}${probs.length > 1 ? ` (${probs.length - 1} more like it.)` : ''}`];
       if (this.stops !== stops) return stopped;
-      this.play = null;
+      this.play = this.grip = null;                       // a squeeze being taught ends; the gripper still squeezes
       if (this.free) {                                    // free move ends first; the shoulder and elbow hold
         this.free = null;
         await this._holdFreeJoints(stops, '');
@@ -1303,7 +1313,7 @@ export class Arm {
       }
       speed = clamp(speed, TEACH.minDps, TEACH.maxDps);
       const p = {
-        kind, wps, speed, loop, stops, lap: 1, i: 0, phase: 'approach', t: now(), grip: null, grabMa,
+        kind, wps, speed, loop, stops, lap: 1, i: 0, phase: 'approach', t: now(), grip: null,
         grips: kind === 'play' && wps.some((w) => w.gripper),
       };
       p.seg = this._segment(p, Math.min(speed, TEACH.approachDps));
@@ -1344,12 +1354,102 @@ export class Arm {
     }
   }
 
-  /** Every joint whose motor is on holds where it is. */
+  /** Every joint whose motor is on holds where it is; a gripper squeezing something keeps squeezing (holding
+   *  where it is would let go of it). */
   async _holdAll(stops, msg) {
     for (const st of this.states) {
+      if (st.joint.key === 'J4' && this.squeezing !== null) continue;
       if (st.online && st.torque && st.mode === MODE_POSITION) await this._hold(st, true, stops);
     }
     return msg;
+  }
+
+  // ---- squeezing: teach how hard a grab holds the object ----
+  /** The gripper closes towards its closed end with at most ma: it stops on whatever is in it and keeps
+   *  squeezing with that current. -> the current used (inside the grab range and the servo's protection). */
+  async _sendSqueeze(ma) {
+    const st = this.state('J4');
+    ma = Math.min(clampGrab(ma), st.protMa);
+    st.goalDeg = r1dp(st.maxDeg);
+    this.squeezing = ma;
+    await this.bus.moveBlock(st.id, ACC, st.posFor(st.maxDeg), this._units(ma), dpsToSpeedUnits(TEACH.gripDps));
+    return ma;
+  }
+
+  /** Teach a grab: with the object in the gripper, close on it and keep squeezing with ma. The motor switches
+   *  on holding where it is first. setSqueeze changes how hard, live; releaseGrip opens. -> [ok, message] */
+  squeeze(ma) {
+    const stops = this.stops;
+    return this.lock.run(async () => {
+      const st = this.state('J4');
+      if (!st.online || !st.fb) return [false, `${st.label} is not connected.`];
+      if (this.play) return [false, 'Stop the replay first.'];
+      if (this.stops !== stops) return [false, 'Not started, because STOP was pressed.'];
+      if (st.mode !== MODE_POSITION) await this._setMode(st, MODE_POSITION);   // motor off first
+      if (!st.torque) {
+        const msg = await this._hold(st, true, stops);
+        if (!st.torque) return [false, msg];
+      }
+      if (this.stops !== stops) return [false, 'Not started, because STOP was pressed.'];
+      ma = await this._sendSqueeze(ma);
+      this.grip = { t: now(), said: null };
+      return [true, `Squeezing with up to ${ma.toFixed(0)} mA: the gripper closes until it holds something.`];
+    });
+  }
+
+  /** A new squeeze strength while teaching a grab, at once. */
+  setSqueeze(ma) {
+    const stops = this.stops;
+    return this.lock.run(async () => {
+      if (this.grip && this.stops === stops) await this._sendSqueeze(ma);
+    });
+  }
+
+  /** Let go: the gripper opens to its open end. -> [ok, message] */
+  releaseGrip() {
+    return this.lock.run(async () => {
+      const st = this.state('J4');
+      this.grip = this.squeezing = null;
+      if (!(st.online && st.torque && st.mode === MODE_POSITION)) return [false, "The gripper's motor is off: open it by hand."];
+      st.goalDeg = r1dp(st.minDeg);
+      await this.bus.moveBlock(st.id, ACC, st.posFor(st.minDeg), this._units(st.strengthMa), dpsToSpeedUnits(TEACH.gripDps));
+      return [true, 'Opening the gripper.'];
+    });
+  }
+
+  get squeezeOn() { return this.grip !== null; }
+
+  /** While teaching a grab: what the gripper is doing, in plain words. */
+  gripStatus() {
+    if (!this.grip) return '';
+    const st = this.state('J4'), said = this.grip.said;
+    if (said === null) return 'Closing…';
+    if (said === 'held') {
+      const f = st.fb;
+      const use = f && this.squeezing ? ` Using ${Math.abs(f.current).toFixed(0)} of ${this.squeezing.toFixed(0)} mA now.` : '';
+      return `Holding something at ${sgn(st.angle, 0)}°.${use}`;
+    }
+    return 'Closed all the way: nothing between the fingers.';
+  }
+
+  /** Teaching a grab, after every reading: say once when the gripper holds something or closes empty. */
+  _gripStep() {
+    const st = this.state('J4'), g = this.grip;
+    if (!(st.online && st.torque && st.mode === MODE_POSITION)) {
+      this.grip = this.squeezing = null;
+      return ["The squeeze ended: the gripper's motor is off or its contact was lost."];
+    }
+    if (st.goalDeg !== r1dp(st.maxDeg)) { this.grip = null; return []; }   // moved from elsewhere (tab 3, Go here…)
+    const moving = Math.abs(st.speedDpsNow ?? 0) >= 1;
+    if (moving) g.said = null;                    // it moves again (the object slipped or was taken out)
+    if (now() - g.t < 0.5 || moving) return [];
+    const state = st.maxDeg - st.angle > TEACH.heldDeg ? 'held' : 'empty';
+    if (state === g.said) return [];
+    g.said = state;
+    if (state === 'held') {
+      return [`The gripper holds something at ${sgn(st.angle, 0)}°, squeezing with up to ${this.squeezing.toFixed(0)} mA. Change the strength until it holds firmly without crushing it.`];
+    }
+    return ['The gripper closed all the way: nothing between the fingers.'];
   }
 
   /** One replay update, after every reading (~20 a second). */
@@ -1384,10 +1484,14 @@ export class Arm {
       if (p.kind === 'play' && wp.gripper) {
         const st = this.state('J4'), act = wp.gripper;
         const to = { open: st.minDeg, close: st.maxDeg, grab: st.maxDeg, to: clamp(wp.deg.J4, st.minDeg, st.maxDeg) }[act];
-        const ma = act === 'grab' ? Math.min(p.grabMa, st.protMa) : st.strengthMa;
         Object.assign(p, { phase: 'grip', grip: act, t, gripTo: to });
-        st.goalDeg = to;
-        await this.bus.moveBlock(st.id, ACC, st.posFor(to), this._units(ma), dpsToSpeedUnits(TEACH.gripDps));
+        if (act === 'grab') {
+          await this._sendSqueeze(wp.grab_ma ?? TEACH.grabMa);
+        } else {
+          this.squeezing = null;
+          st.goalDeg = to;
+          await this.bus.moveBlock(st.id, ACC, st.posFor(to), this._units(st.strengthMa), dpsToSpeedUnits(TEACH.gripDps));
+        }
         return [];
       }
       Object.assign(p, { phase: 'pause', t });
@@ -1401,7 +1505,7 @@ export class Arm {
       if (p.grip === 'grab') {
         const n = p.i + 1;
         if (p.gripTo - st.angle > TEACH.heldDeg) {
-          return p.lap === 1 ? [`Waypoint ${n}: the gripper holds something (it stopped at ${sgn(st.angle, 0)}°).`] : [];
+          return p.lap === 1 ? [`Waypoint ${n}: the gripper holds something, at ${sgn(st.angle, 0)}°.`] : [];
         }
         return [`Waypoint ${n}: the gripper closed without holding anything.`];
       }
@@ -1515,7 +1619,7 @@ export class Arm {
 
   // ---- shutdown ----
   shutdown(relax) {
-    this.free = this.play = null;
+    this.free = this.play = this.grip = null;
     return this.lock.run(async () => {
       if (!relax) return;
       for (const st of this.states) {

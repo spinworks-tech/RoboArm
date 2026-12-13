@@ -277,6 +277,9 @@ dialog footer button { margin: 0; }
 .teach-grip { white-space: nowrap; }
 .teach-grip input[type="number"] { width: 4rem; margin-left: .3rem; }
 .teach-grip button { padding: .15rem .4rem; margin-left: .2rem; font-size: .8em; }
+.teach-grip .muted { margin-left: .3rem; font-size: .85em; }
+.teach-squeeze { display: grid; gap: .4rem; border-left: 4px solid var(--ok); }
+.teach-squeeze h4, .teach-squeeze ol, .teach-squeeze .row { margin: 0; }
 .teach-play { display: grid; gap: .4rem; }
 .teach-play .row { margin: 0; }
 .teach-speed { margin: 0; }
