@@ -308,6 +308,10 @@ dialog footer button { margin: 0; }
 .vz [data-home], .vz [data-camera] { font-size: 16px; }
 .vz [hidden] { display: none; }
 .pad-view-note { font-size: .85em; margin-bottom: 1rem; }
+.pad-rec { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem 1rem; padding: .6rem 1rem; margin-bottom: 1rem; }
+.pad-rec label { margin: 0; }
+.pad-rec button { margin: 0; width: auto; padding: .3rem .9rem; }
+.pad-rec button.recording { background: #c62828; border-color: #c62828; }
 .pad-status { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
 .pad-status button { margin: 0; }
 .pad-status [data-ctrl].playing { color: var(--ok); font-weight: 600; }

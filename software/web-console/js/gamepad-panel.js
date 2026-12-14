@@ -4,6 +4,7 @@
 // poll() (Arm.startJog / setJogTarget / stopJog). Web only: the terminal console has no gamepad.
 import { TEACH } from './arm.js';
 import { fk } from './arm-ik.js';
+import { clock, size, startRecording } from './recorder.js';
 import { PAD, PadButtons, READY, jogStart, jogStep, nearlyStraight, readPad, shape, stickCmd, triggerMa } from './gamepad.js';
 
 const $ = (sel, root) => root.querySelector(sel);
@@ -54,6 +55,14 @@ export function createGamepadPanel({ root, getArm, run, say, stopAll, teach, cam
     </article>
     <div class="pad-view"></div>
     <p class="muted pad-view-note"></p>
+    <article class="pad-rec">
+      <strong>Record a video</strong>
+      <label><input type="radio" name="pad-rec-what" value="camera" checked> Camera only</label>
+      <label><input type="radio" name="pad-rec-what" value="overlay"> Camera + the simulated arm on top</label>
+      <button data-act="rec">● Record</button>
+      <span data-rec-status class="muted"></span>
+      <a data-rec-file hidden></a>
+    </article>
     <div class="pad-grid">
       <article>
         <h4>Now</h4>
@@ -298,7 +307,66 @@ export function createGamepadPanel({ root, getArm, run, say, stopAll, teach, cam
     try { localStorage.setItem(SAVE_KEY, JSON.stringify(opts)); } catch { /* not saved, still used */ }
     say(`Gamepad: left stick left / right ${opts.flipLx ? 'flipped' : 'as the pad reports it'}.`);
   });
+  // ---- recording a video ----
+  const recBtn = $('[data-act=rec]', root), recStatus = $('[data-rec-status]', root), recFile = $('[data-rec-file]', root);
+  let rec = null, recTimer = 0, recUrl = null;
+  const recWhat = () => $('[name=pad-rec-what]:checked', root).value;
+
+  async function startRec() {
+    const what = recWhat();
+    if (what === 'overlay' && !camera.overlayOn) {
+      say(camera.linedUp
+        ? 'To record the arm on top of the camera picture, the picture must show here: press 📷 (top left of the view), or start the camera on tab 6 · Camera.'
+        : 'To record the arm on top of the camera picture, line up the camera first on tab 6 · Camera. "Camera only" works without it.', 'warn');
+      return;
+    }
+    if (!camera.stream && !(await camera.startForTab())) {
+      say('Not recording: the camera did not start.', 'warn');
+      return;
+    }
+    try {
+      rec = startRecording({
+        what, stream: camera.stream, video: camera.video, view: camera.view,
+        onDone({ blob, name, seconds }) {
+          if (recUrl) URL.revokeObjectURL(recUrl);
+          recUrl = URL.createObjectURL(blob);
+          recFile.href = recUrl;
+          recFile.download = name;
+          recFile.textContent = `Download ${name} (${clock(seconds)}, ${size(blob.size)})`;
+          recFile.hidden = false;
+          recStatus.textContent = '';
+          say(`Recording saved: ${name}. Use the Download link under the view to keep it.`, 'ok');
+        },
+      });
+    } catch (e) {
+      say(`Not recording: ${e.message}`, 'err');
+      return;
+    }
+    recFile.hidden = true;
+    recBtn.textContent = '■ Stop recording';
+    recBtn.classList.add('recording');
+    say(`Recording ${what === 'camera' ? 'the camera picture' : 'the camera picture with the simulated arm on top'}${rec.ext === 'mp4' ? '' : ' (this browser can only make WebM files, not MP4)'}.`);
+    const tick = () => {
+      if (!rec) return;
+      recStatus.textContent = `● ${clock(rec.seconds())} · ${size(rec.bytes())}`;
+      if (rec.seconds() > 60 * 30) stopRec('Recording stopped after 30 minutes.');
+    };
+    tick();
+    recTimer = setInterval(tick, 500);
+  }
+
+  function stopRec(why) {
+    if (!rec) return;
+    clearInterval(recTimer);
+    rec.stop();
+    rec = null;
+    recBtn.textContent = '● Record';
+    recBtn.classList.remove('recording');
+    if (why) say(why);
+  }
+
   root.addEventListener('click', (e) => {
+    if (e.target.closest('[data-act=rec]')) { if (rec) stopRec(); else startRec(); }
     if (e.target.closest('[data-act=toggle]')) toggle();
   });
 
@@ -309,6 +377,7 @@ export function createGamepadPanel({ root, getArm, run, say, stopAll, teach, cam
       c.visible = on;
       if (on && !c.raf) { c.last = 0; c.raf = requestAnimationFrame(frame); }
       if (!on && arm()?.jogOn) run(arm().stopJog('Gamepad control ended: you left the Gamepad tab. The joints hold where they are.'));
+      if (!on) stopRec('Recording stopped: you left the Gamepad tab.');
       if (on) camera.lend($('.pad-view', root), showViewNote).then(showViewNote);
       else camera.giveBack();
     },

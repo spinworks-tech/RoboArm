@@ -508,6 +508,20 @@ export function createCameraPanel({ root, getArm, say }) {
     get linedUp() { return linedUp(); },
     /** For the Gamepad tab: it shows its own view although the camera picture could be shown (📷). */
     get padOwn() { return padOwn && linedUp() && Boolean(stream); },
+    /** For recording on the Gamepad tab: the camera's stream (null while off) and its <video>. */
+    get stream() { return stream; },
+    get video() { return video; },
+    /** The Gamepad tab wants the camera for a recording: start it (the browser may ask), as for a lined-up
+     *  camera, so it stops again when the tab gives the view back. -> true if it runs. */
+    async startForTab() {
+      if (stream) return true;
+      if (!lent) return false;
+      lentCamera = true;
+      await startCamera();
+      if (!stream) { lentCamera = false; return false; }
+      placeCanvas();
+      return true;
+    },
     show(on) {
       visible = on;
       if (on) {
