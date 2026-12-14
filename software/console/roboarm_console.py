@@ -1260,6 +1260,7 @@ class RoboArmConsole(App):
         status = (t.status if t and self.meas_running else
                   "[b green]Measuring…[/]" if self.meas_running else "Not measuring.")
         self.query_one("#meas-status", Static).update(("[b green]● [/]" if self.meas_running else "") + escape(status))
+        self.query_one("#meas-status", Static).set_class(self.meas_step not in (1, 2) and not self.meas_running, "hidden")
         last = self.meas_last.get(self.MEAS_JOINT.get(self.meas_step, ""), {})
         carry = self.query_one("#meas-carry", Button)
         carry.set_class(not (last.get("carry_from") and not self.meas_running), "hidden")
