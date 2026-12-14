@@ -93,19 +93,31 @@ export const TEACH = {
   leadS: 0.1,          // each target is this far ahead on the curve, so the servo keeps up
   arriveDeg: 2,        // a joint has reached a waypoint this close to it...
   lateS: 1.5,          // ...at most this long after the move's planned end, or the replay stops
-  gripTimeoutS: 5,     // the gripper's open / close is done after this even if something stops it (fully open to closed: ~3.4 s)
+  gripTimeoutS: 8,     // the gripper's open / close / grab is done after this even if something stops it (a grab from fully open: ~5 s)
   edgeDeg: 0.5,        // a pose this little past the end of a range is taken as the end
   maxPauseS: 60,
   maxWaypoints: 100,
-  grabMa: 500,         // grab (a squeeze): closes towards the closed end with at most the waypoint's grab current, so it
-                       // stops wherever the object is and keeps squeezing with it. Taught with the object in the gripper
-                       // (squeeze / setSqueeze). A guess, not tried on the arm yet
-  grabMinMa: 200,
+  grabMa: 500,         // grab (a squeeze): closes slowly and gently until it touches the object (GRIP), then squeezes
+                       // with at most the waypoint's grab current, and at most gripPastDeg further than the touch, so a
+                       // soft object is not crushed. Taught with the object in the gripper (squeeze / setSqueeze).
+                       // Guesses, not tried on the arm yet (200 mA without the touch flattened a gummy bear, 2026-12-14)
+  grabMinMa: 30,
   grabMaxMa: 1000,
   heldDeg: 3,          // a grab that stops this far short of the closed end has something in it
 };
 // At a waypoint the gripper: stays (null); goes to its open or closed end; grabs (closes until it holds
 // something, at grab_ma); or goes 'to' the opening stored with the waypoint (its deg.J4)
+// A squeeze first closes to find the object (as arm.py's GRIP_TOUCH_*, GRIP_PAST_*)
+export const GRIP = {
+  touchMa: 150,        // closing to find the object: at most this current (the gears must still turn)
+  touchDps: 30,        // ...and this slowly
+  touchRiseMa: 40,     // touched: the current rises this far above what closing freely takes, or it stops
+  pastDeg: 1,          // after the touch it may close this much further...
+  pastDegPer100Ma: 1,  // ...plus this per 100 mA of grab current (500 mA: 6°, ~0.5 mm per finger)
+};
+/** How far past the touch a grab of ma may close the gripper (degrees). */
+export const gripPastDeg = (ma) => GRIP.pastDeg + (ma / 100) * GRIP.pastDegPer100Ma;
+
 export const GRIPPER_ACTIONS = [null, 'open', 'close', 'grab', 'to'];
 
 // Gamepad control (tab 9): the page moves a target for the joints (from the sticks, through the inverse
@@ -462,6 +474,7 @@ export class Arm {
     this.play = null;            // the replay of a taught sequence while it runs
     this.grip = null;            // teaching how hard a grab squeezes (squeeze), while it is on
     this.squeezing = null;       // the current the gripper squeezes with (a grab), until it is moved
+    this.sq = null;              // that squeeze: closing to the touch, then pressing (_squeezeStep)
     this.jog = null;             // gamepad control: the joints' target, streamed by poll(), while it is on
     this.dockPose = { ...DOCK_POSE };
     this.profile = defaultProfile();
@@ -575,6 +588,7 @@ export class Arm {
         events.push(...this._stuckCheck(st, t));
       }
       if (this.free) events.push(...(await this._freeMoveStep()));
+      if (this.sq) await this._squeezeStep();
       if (this.play) events.push(...(await this._playStep()));
       if (this.grip) events.push(...this._gripStep());
       if (this.jog) events.push(...(await this._jogStep()));
@@ -1373,14 +1387,54 @@ export class Arm {
   // ---- squeezing: teach how hard a grab holds the object ----
   /** The gripper closes towards its closed end with at most ma: it stops on whatever is in it and keeps
    *  squeezing with that current. -> the current used (inside the grab range and the servo's protection). */
+  /** Squeeze with at most ma: the gripper closes slowly with a small current until it touches the object
+   *  (_squeezeStep), then presses with ma, at most gripPastDeg(ma) past the touch. Called again with a new ma:
+   *  the same squeeze, stronger or weaker. -> the current used (inside the grab range and the servo's protection) */
   async _sendSqueeze(ma) {
     const st = this.state('J4');
     ma = Math.min(clampGrab(ma), st.protMa);
-    st.goalDeg = r1dp(st.maxDeg);
+    if (this.squeezing === null || !this.sq) this.sq = { t: now(), touch: null, base: null, goal: r1dp(st.maxDeg) };
     this.squeezing = ma;
-    await this.bus.moveBlock(st.id, ACC, st.posFor(st.maxDeg), this._units(ma), dpsToSpeedUnits(TEACH.gripDps));
+    if (this.sq.touch !== null) {
+      await this._press(ma);
+      return ma;
+    }
+    st.goalDeg = this.sq.goal = r1dp(st.maxDeg);
+    await this.bus.moveBlock(st.id, ACC, st.posFor(st.maxDeg), this._units(Math.min(ma, GRIP.touchMa)), dpsToSpeedUnits(GRIP.touchDps));
     return ma;
   }
+
+  /** Touched: squeeze with ma, to at most gripPastDeg(ma) past the touch. */
+  async _press(ma) {
+    const st = this.state('J4');
+    const goal = Math.min(st.maxDeg, this.sq.touch + gripPastDeg(ma));
+    st.goalDeg = this.sq.goal = r1dp(goal);
+    await this.bus.moveBlock(st.id, ACC, st.posFor(goal), this._units(ma), dpsToSpeedUnits(GRIP.touchDps));
+  }
+
+  /** A squeeze closing to find the object, after every reading: touched when the current rises above what
+   *  closing freely takes (GRIP.touchRiseMa), or when the gripper stops short of its closed end. */
+  async _squeezeStep() {
+    const st = this.state('J4'), sq = this.sq;
+    if (this.squeezing === null || !(st.online && st.torque && st.mode === MODE_POSITION) || st.goalDeg !== sq.goal) {
+      this.sq = null;                              // it ended, or the gripper was moved from elsewhere
+      return;
+    }
+    if (sq.touch !== null) return;
+    const el = now() - sq.t;
+    if (el < 0.3 || st.maxDeg - st.angle <= TEACH.heldDeg) return;   // starting, or closed: nothing (thick enough) in it
+    const cur = st.fb ? Math.abs(st.fb.current) : 0, v = Math.abs(st.speedDpsNow ?? 0);
+    const rise = sq.base !== null && cur >= sq.base + GRIP.touchRiseMa;
+    if (rise || (v < 1 && el > 0.5)) {
+      sq.touch = st.angle;
+      await this._press(this.squeezing);
+    } else if (v >= 1) {
+      sq.base = sq.base === null ? cur : Math.min(sq.base, 0.8 * sq.base + 0.2 * cur);
+    }
+  }
+
+  /** The squeeze has found the object (or it is not closing to find it). */
+  get squeezeTouched() { return !this.sq || this.sq.touch !== null; }
 
   /** Teach a grab: with the object in the gripper, close on it and keep squeezing with ma. The motor switches
    *  on holding where it is first. setSqueeze changes how hard, live; releaseGrip opens. -> [ok, message] */
@@ -1400,7 +1454,7 @@ export class Arm {
       ma = await this._sendSqueeze(ma);
       if (this.jog) delete this.jog.target.J4;            // the squeeze moves the gripper now, not the gamepad
       this.grip = { t: now(), said: null };
-      return [true, `Squeezing with up to ${ma.toFixed(0)} mA: the gripper closes until it holds something.`];
+      return [true, `Squeezing: the gripper closes gently until it touches the object, then squeezes with up to ${ma.toFixed(0)} mA, only a little further.`];
     });
   }
 
@@ -1524,7 +1578,8 @@ export class Arm {
       this.grip = this.squeezing = null;
       return ["The squeeze ended: the gripper's motor is off or its contact was lost."];
     }
-    if (st.goalDeg !== r1dp(st.maxDeg)) { this.grip = null; return []; }   // moved from elsewhere (tab 3, Go here…)
+    if (!this.sq || st.goalDeg !== this.sq.goal) { this.grip = null; return []; }   // moved from elsewhere (tab 3, Go here…)
+    if (!this.squeezeTouched && st.maxDeg - st.angle > TEACH.heldDeg) return [];    // still closing to find the object
     const moving = Math.abs(st.speedDpsNow ?? 0) >= 1;
     if (moving) g.said = null;                    // it moves again (the object slipped or was taken out)
     if (now() - g.t < 0.5 || moving) return [];
@@ -1584,7 +1639,8 @@ export class Arm {
     if (p.phase === 'grip') {
       const st = this.state('J4');
       const el = t - p.t;
-      const stuck = el > 0.5 && Math.abs(st.speedDpsNow ?? 0) < 1;     // closed on something
+      const stuck = el > 0.5 && Math.abs(st.speedDpsNow ?? 0) < 1     // closed on something
+        && (p.grip !== 'grab' || this.squeezeTouched);                 // a grab: once it found the object
       if (Math.abs(st.angle - p.gripTo) > TEACH.arriveDeg && !stuck && el < TEACH.gripTimeoutS) return [];
       Object.assign(p, { phase: 'pause', t });
       if (p.grip === 'grab') {

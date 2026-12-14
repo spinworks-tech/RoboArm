@@ -189,6 +189,7 @@ class SimServo:
                  ofs_bit: int = 15, ofs_sense: int = 1, mode: int = 4):
         self.mem = bytearray(90)
         self.wall: tuple[int, int] | None = None   # positions it can't leave (something in the way), for tests
+        self.soft: float | None = None   # a soft wall (a gummy bear): it gives way this many mA per step pushed into it
         self.mem[0], self.mem[1], self.mem[3], self.mem[4] = 3, 46, 10, 31   # firmware / servo version
         self.mem[ADDR_ID] = sid
         self.mem[8] = 1
@@ -262,14 +263,22 @@ class SimServo:
             v = dec_sm(self.r2(ADDR_GOAL_CURRENT), 10) / 1000.0 * 3000.0
         self.vel = v
         self.raw = (self.raw + v * dt) % STEPS_PER_REV
+        press_ma = 0.0
         if self.wall:
+            give = max(0.0, limit_ma - friction_ma) / self.soft if self.soft and on else 0.0   # steps it gives way
+            lo = self.wall[0] - give if self.wall[0] > 0 else 0
+            hi = self.wall[1] + give if self.wall[1] < STEPS_PER_REV - 1 else self.wall[1]
             p = self.present()
-            q = max(self.wall[0], min(self.wall[1], p))
+            q = int(round(max(lo, min(hi, p))))
             if q != p:                   # it ran into something: it stops there, pushing as hard as it may
                 self.raw = (self.raw + q - p) % STEPS_PER_REV
                 self.vel, v, stalled = 0.0, 0.0, on
+            if self.soft and on:
+                press_ma = friction_ma + self.soft * max(0, self.wall[0] - q, q - self.wall[1])
         hold = self.gravity_ma if on else 0.0
         self.current = (15.0 + (friction_ma + abs(v) * 0.15 if v else 0.0) + hold) if on else 4.0
+        if press_ma:
+            self.current = max(self.current, min(limit_ma, press_ma))
         if stalled:
             self.current = limit_ma
         self.current += random.gauss(0, 8)

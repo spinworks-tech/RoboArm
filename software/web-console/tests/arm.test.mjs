@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { describe, test } from 'node:test';
 
 import {
-  GRIPPER_ACTIONS, JOG_DPS, TEACH, TEACH_FORMAT, TEACH_VERSION, TeachSequence, checkSequence, moveTime, smoothStep, waypointProblems,
+  GRIP, GRIPPER_ACTIONS, JOG_DPS, gripPastDeg, TEACH, TEACH_FORMAT, TEACH_VERSION, TeachSequence, checkSequence, moveTime, smoothStep, waypointProblems,
   Arm, DOCK_JOINTS, DOCK_POSE, FREE_MOVE, PROFILE_FORMAT, checkProfile, defaultProfile, GRIPPER_CLOSED_DEG, GRIPPER_OPEN_MARGIN_DEG, JOINTS, addSimGravity, degFromPos, freeMoveCurrents, gravityTorques, posFromDeg,
 } from '../js/arm.js';
 import { PacketLink, PacketTransport, SimWire } from '../js/feetech.js';
@@ -192,7 +192,7 @@ test('teach: older files still load; each waypoint keeps its grab strength', () 
   assert.equal(s.waypoints[1].grab_ma, TEACH.grabMaxMa);
   const f = s.toFile();
   assert.ok(f.version === 3 && !('grab_ma' in f) && f.waypoints[1].grab_ma === TEACH.grabMaxMa);
-  assert.equal(checkSequence({ ...f, waypoints: [{ deg: POSE, grab_ma: 50 }] })[0].waypoints[0].grab_ma, TEACH.grabMinMa);
+  assert.equal(checkSequence({ ...f, waypoints: [{ deg: POSE, grab_ma: 10 }] })[0].waypoints[0].grab_ma, TEACH.grabMinMa);
   let [bad, why] = checkSequence({ ...f, waypoints: [{ deg: POSE, gripper: 'squeeze' }] });
   assert.ok(bad === null && why.includes('grab'), why);
   [bad, why] = checkSequence({ ...f, waypoints: [{ deg: POSE, grab_ma: 'hard' }] });
@@ -216,6 +216,12 @@ test('teach: same numbers and file format as the terminal console', () => {
   }
   assert.ok(src.includes('"speed_dps": self.speed_dps, "waypoints"'));
   assert.ok(src.includes('"gripper": None,\n            "grab_ma": TEACH_GRAB_MA}'));
+  for (const [k, v] of Object.entries(GRIP)) {             // the squeeze's touch, as arm.py's GRIP_*
+    const name = `GRIP_${k.replace(/[A-Z0-9]+/g, (c) => `_${c}`).toUpperCase()}`;
+    const m = new RegExp(`^${name} = ([0-9.]+)`, 'm').exec(src);
+    assert.ok(m, `${name} is missing in arm.py`);
+    assert.equal(Number(m[1]), v, name);
+  }
   assert.ok(src.includes(`TEACH_VERSION = ${TEACH_VERSION} `));
   assert.ok(src.includes(`JOG_DPS = ${JOG_DPS.toFixed(1)} `));
   assert.ok(src.includes(`GRIPPER_ACTIONS = (None, ${GRIPPER_ACTIONS.slice(1).map((a) => `"${a}"`).join(', ')})`));
@@ -870,6 +876,23 @@ for (const [stackName, makeTransport] of Object.entries(STACKS)) {
       assert.equal(arm.squeezing, 400);                         // still squeezing at the end
     });
 
+    test('a squeeze stops a little past where it touches a soft object', async () => {
+      const { arm, t } = await makeArm();
+      wallAt(arm, t, 20);
+      t.servos[3].soft = 2;                        // a gummy bear: each step further into it takes 2 mA more
+      const [ok, msg] = await arm.squeeze(600);
+      assert.ok(ok && msg.includes('touches'), msg);
+      const events = await settle(arm, 4);
+      const g = arm.state('J4');
+      // without the touch, 600 mA pushes it in until 600 mA balances it: (600 - 120) / 2 steps, about 21°
+      assert.ok(arm.sq.touch !== null && arm.sq.touch - 20 >= 0 && arm.sq.touch - 20 < 2.5, JSON.stringify(arm.sq));
+      assert.ok(g.angle - 20 > 0 && g.angle - 20 <= gripPastDeg(600) + 2.5, `${g.angle}`);
+      assert.ok(events.some((e) => e.includes('holds something')), events.join('; '));
+      assert.ok(Math.abs(t.servos[3].r2(ADDR_GOAL_CURRENT) * MA_PER_UNIT - 600) < MA_PER_UNIT);
+      await arm.setSqueeze(100);                   // gentler: the same touch, less far, less current
+      assert.equal(arm.sq.goal, Math.round((arm.sq.touch + gripPastDeg(100)) * 10) / 10);
+    });
+
     test('teach a squeeze live, then let go', async () => {
       const { arm, t } = await makeArm();
       wallAt(arm, t, 25);
@@ -918,7 +941,7 @@ for (const [stackName, makeTransport] of Object.entries(STACKS)) {
       while (now() < end && !(arm.play?.phase === 'pause' && arm.play.i === 1)) { await arm.poll(); await sleep(10); }
       await arm.stopPlay();
       const g = arm.state('J4');
-      assert.equal(g.goalDeg, Math.round(g.maxDeg * 10) / 10);   // not "hold where it is": that would let go
+      assert.ok(g.goalDeg === arm.sq.goal && g.goalDeg > g.angle + 3);   // not "hold where it is": that would let go
       assert.ok(Math.abs(t.servos[3].r2(ADDR_GOAL_CURRENT) * MA_PER_UNIT - 350) < MA_PER_UNIT);
     });
 
@@ -983,7 +1006,7 @@ for (const [stackName, makeTransport] of Object.entries(STACKS)) {
       assert.equal(arm.gripHeld, 'held');
       await arm.startJog();
       const g = arm.state('J4');
-      assert.ok(g.goalDeg === Math.round(g.maxDeg * 10) / 10 && arm.squeezing === 350);
+      assert.ok(g.goalDeg === arm.sq.goal && g.goalDeg > g.angle + 3 && arm.squeezing === 350);
       await arm.stopJog();
       assert.ok(Math.abs(t.servos[3].r2(ADDR_GOAL_CURRENT) * MA_PER_UNIT - 350) < MA_PER_UNIT);
     });

@@ -820,6 +820,25 @@ def test_teach_grab_holds_something_with_its_waypoints_strength():
     assert abs(arm.state("J4").angle - 20) < 2 and arm.squeezing == 400
 
 
+def test_a_squeeze_stops_a_little_past_where_it_touches_a_soft_object():
+    from arm import GRIP_TOUCH_MA, grip_past_deg
+    arm, t = make_arm()
+    wall_at(arm, 20)
+    t.servos[3].soft = 2.0           # a gummy bear: each step further into it takes 2 mA more
+    ok, msg = arm.squeeze(600)
+    assert ok and "touches" in msg, msg
+    events = settle_events(arm, 4)
+    g = arm.state("J4")
+    # without the touch, 600 mA pushes it in until 600 mA balances it: (600 - 120) / 2 steps, about 21 deg
+    assert arm.sq["touch"] is not None and 0 <= arm.sq["touch"] - 20 < 2.5, arm.sq
+    assert 0 < g.angle - 20 <= grip_past_deg(600) + 2.5, g.angle
+    assert any("holds something" in e for e in events), events
+    assert abs(t.servos[3].r2(ADDR_GOAL_CURRENT) * MA_PER_UNIT - 600) < MA_PER_UNIT
+    arm.set_squeeze(100)             # gentler: the same touch, less far, less current
+    settle(arm, 0.5)
+    assert arm.sq["goal"] == round(arm.sq["touch"] + grip_past_deg(100), 1) and GRIP_TOUCH_MA > 100
+
+
 def test_teach_a_squeeze_live_then_let_go():
     arm, t = make_arm()
     wall_at(arm, 25)
@@ -863,7 +882,7 @@ def test_stopping_a_replay_keeps_the_gripper_squeezing():
         time.sleep(0.02)
     arm.stop_play()
     g = arm.state("J4")
-    assert g.goal_deg == round(g.max_deg, 1)                   # not "hold where it is": that would let go
+    assert g.goal_deg == arm.sq["goal"] and g.goal_deg > g.angle + 3   # not "hold where it is": that would let go
     assert abs(t.servos[3].r2(ADDR_GOAL_CURRENT) * MA_PER_UNIT - 350) < MA_PER_UNIT
 
 
@@ -910,7 +929,7 @@ def test_teach_older_files_still_load_and_each_waypoint_keeps_its_grab_strength(
     assert s.waypoints[1]["grab_ma"] == TEACH_GRAB_MAX_MA
     f = s.to_file()
     assert f["version"] == 3 and "grab_ma" not in f and f["waypoints"][1]["grab_ma"] == TEACH_GRAB_MAX_MA
-    s2, _ = check_sequence(dict(f, waypoints=[dict(wp(POSE), grab_ma=50)]))
+    s2, _ = check_sequence(dict(f, waypoints=[dict(wp(POSE), grab_ma=10)]))
     assert s2.waypoints[0]["grab_ma"] == TEACH_GRAB_MIN_MA
     bad, err = check_sequence(dict(f, waypoints=[wp(POSE, 0, "squeeze")]))
     assert bad is None and "grab" in err
@@ -1041,6 +1060,6 @@ def test_jog_keeps_a_squeezing_gripper_squeezing():
     assert arm.grip_held == "held"
     arm.start_jog()
     g = arm.state("J4")
-    assert g.goal_deg == round(g.max_deg, 1) and arm.squeezing == 350
+    assert g.goal_deg == arm.sq["goal"] and g.goal_deg > g.angle + 3 and arm.squeezing == 350
     arm.stop_jog()
     assert abs(t.servos[3].r2(ADDR_GOAL_CURRENT) * MA_PER_UNIT - 350) < MA_PER_UNIT

@@ -112,17 +112,28 @@ TEACH_MIN_MOVE_S = 1.0       # shortest move: small moves stay gentle too
 TEACH_LEAD_S = 0.1           # each target is this far ahead on the curve, so the servo keeps up
 TEACH_ARRIVE_DEG = 2.0       # a joint has reached a waypoint this close to it...
 TEACH_LATE_S = 1.5           # ...at most this long after the move's planned end, or the replay stops
-TEACH_GRIP_TIMEOUT_S = 5.0   # the gripper's open / close is done after this even if something stops it (fully open to closed: ~3.4 s)
+TEACH_GRIP_TIMEOUT_S = 8.0   # the gripper's open / close / grab is done after this even if something stops it (a grab from fully open: ~5 s)
 TEACH_EDGE_DEG = 0.5         # a pose this little past the end of a range is taken as the end
 TEACH_MAX_PAUSE_S = 60.0
 TEACH_MAX_WAYPOINTS = 100
-# Grab (a squeeze): the gripper closes towards its closed end with at most the waypoint's grab current, so it
-# stops wherever the object is and keeps squeezing it with that current. Taught with the object in the
-# gripper (squeeze / set_squeeze). The default is a guess, not tried on the arm yet
+# Grab (a squeeze): the gripper closes slowly and gently until it touches the object (GRIP_TOUCH_*), then
+# squeezes with at most the waypoint's grab current, and at most grip_past_deg further than where it touched,
+# so a soft object is not crushed. Taught with the object in the gripper (squeeze / set_squeeze). The numbers
+# are guesses, not tried on the arm yet (200 mA without the touch flattened a gummy bear, 2026-12-14)
 TEACH_GRAB_MA = 500.0
-TEACH_GRAB_MIN_MA = 200.0
+TEACH_GRAB_MIN_MA = 30.0
 TEACH_GRAB_MAX_MA = 1000.0
 TEACH_HELD_DEG = 3.0         # a grab that stops this far short of the closed end has something in it
+GRIP_TOUCH_MA = 150.0        # closing to find the object: at most this current (the gears must still turn)
+GRIP_TOUCH_DPS = 30.0        # ...and this slowly
+GRIP_TOUCH_RISE_MA = 40.0    # touched: the current rises this far above what closing freely takes, or it stops
+GRIP_PAST_DEG = 1.0          # after the touch it may close this much further...
+GRIP_PAST_DEG_PER_100MA = 1.0  # ...plus this per 100 mA of grab current (500 mA: 6 deg, ~0.5 mm per finger)
+
+
+def grip_past_deg(ma: float) -> float:
+    """How far past the touch a grab of ma may close the gripper (degrees)."""
+    return GRIP_PAST_DEG + ma / 100.0 * GRIP_PAST_DEG_PER_100MA
 # At a waypoint the gripper: stays (None); goes to its open or closed end; grabs (closes until it holds
 # something, at grab_ma); or goes "to" the opening stored with the waypoint (its deg["J4"])
 GRIPPER_ACTIONS = (None, "open", "close", "grab", "to")
@@ -572,6 +583,7 @@ class Arm:
         self.play: dict | None = None   # the replay of a taught sequence while it runs
         self.grip: dict | None = None   # teaching how hard a grab squeezes (squeeze), while it is on
         self.squeezing: float | None = None   # the current the gripper squeezes with (a grab), until it is moved
+        self.sq: dict | None = None           # that squeeze: closing to the touch, then pressing (_squeeze_step)
         self.jog: dict | None = None    # gamepad control: the joints' target, streamed by poll(), while it is on
         self.dock_pose = dict(DOCK_POSE)
         self.profile = default_profile()
@@ -666,6 +678,8 @@ class Arm:
                 events += self._stuck_check(st, now)
             if self.free:
                 events += self._free_move_step()
+            if self.sq:
+                events += self._squeeze_step()
             if self.play:
                 events += self._play_step()
             if self.grip:
@@ -1397,14 +1411,55 @@ class Arm:
 
     # ---- squeezing: teach how hard a grab holds the object ----
     def _send_squeeze(self, ma: float) -> float:
-        """The gripper closes towards its closed end with at most ma: it stops on whatever is in it and keeps
-        squeezing with that current. -> the current used (inside the grab range and the servo's protection)."""
+        """Squeeze with at most ma: the gripper closes slowly with a small current until it touches the object
+        (_squeeze_step), then presses with ma, at most grip_past_deg(ma) past the touch. Called again with a
+        new ma: the same squeeze, stronger or weaker. -> the current used (inside the grab range and the
+        servo's protection)."""
         st = self.state("J4")
         ma = min(clamp_grab(ma), st.prot_ma)
-        st.goal_deg = round(st.max_deg, 1)
-        self.bus.move_block(st.id, ACC, st.pos_for(st.max_deg), self._units(ma), dps_to_speed_units(TEACH_GRIP_DPS))
+        if self.squeezing is None or self.sq is None:
+            self.sq = {"t": time.monotonic(), "touch": None, "base": None, "goal": round(st.max_deg, 1)}
         self.squeezing = ma
+        if self.sq["touch"] is not None:
+            self._press(ma)
+            return ma
+        st.goal_deg = self.sq["goal"] = round(st.max_deg, 1)
+        self.bus.move_block(st.id, ACC, st.pos_for(st.max_deg), self._units(min(ma, GRIP_TOUCH_MA)),
+                            dps_to_speed_units(GRIP_TOUCH_DPS))
         return ma
+
+    def _press(self, ma: float) -> None:
+        """Touched: squeeze with ma, to at most grip_past_deg(ma) past the touch."""
+        st = self.state("J4")
+        goal = min(st.max_deg, self.sq["touch"] + grip_past_deg(ma))
+        st.goal_deg = self.sq["goal"] = round(goal, 1)
+        self.bus.move_block(st.id, ACC, st.pos_for(goal), self._units(ma), dps_to_speed_units(GRIP_TOUCH_DPS))
+
+    def _squeeze_step(self) -> list[str]:
+        """A squeeze closing to find the object, after every reading: touched when the current rises above
+        what closing freely takes (GRIP_TOUCH_RISE_MA), or when the gripper stops short of its closed end."""
+        st, sq = self.state("J4"), self.sq
+        if self.squeezing is None or not (st.online and st.torque and st.mode == MODE_POSITION) \
+                or st.goal_deg != sq["goal"]:
+            self.sq = None                         # it ended, or the gripper was moved from elsewhere
+            return []
+        if sq["touch"] is not None:
+            return []
+        el = time.monotonic() - sq["t"]
+        if el < 0.3 or st.max_deg - st.angle <= TEACH_HELD_DEG:
+            return []                              # starting, or closed: nothing (thick enough) in it
+        cur, v = abs(st.fb.current) if st.fb else 0.0, abs(st.speed_dps_now or 0.0)
+        rise = sq["base"] is not None and cur >= sq["base"] + GRIP_TOUCH_RISE_MA
+        if rise or (v < 1.0 and el > 0.5):
+            sq["touch"] = st.angle
+            self._press(self.squeezing)
+        elif v >= 1.0:
+            sq["base"] = cur if sq["base"] is None else min(sq["base"], 0.8 * sq["base"] + 0.2 * cur)
+        return []
+
+    def squeeze_touched(self) -> bool:
+        """The squeeze has found the object (or it is not closing to find it)."""
+        return self.sq is None or self.sq["touch"] is not None
 
     def squeeze(self, ma: float) -> tuple[bool, str]:
         """Teach a grab: with the object in the gripper, close on it and keep squeezing with ma. The motor
@@ -1425,7 +1480,8 @@ class Arm:
                 self.jog["target"].pop("J4", None)     # the squeeze moves the gripper now, not the gamepad
             ma = self._send_squeeze(ma)
             self.grip = {"t": time.monotonic(), "said": None}
-        return True, f"Squeezing with up to {ma:.0f} mA: the gripper closes until it holds something."
+        return True, (f"Squeezing: the gripper closes gently until it touches the object, then squeezes with up to "
+                      f"{ma:.0f} mA, only a little further.")
 
     def set_squeeze(self, ma: float) -> None:
         """A new squeeze strength while teaching a grab, at once."""
@@ -1542,9 +1598,11 @@ class Arm:
         if not (st.online and st.torque and st.mode == MODE_POSITION):
             self.grip = self.squeezing = None
             return ["The squeeze ended: the gripper's motor is off or its contact was lost."]
-        if st.goal_deg != round(st.max_deg, 1):        # moved from elsewhere (tab 3, Go here…)
+        if self.sq is None or st.goal_deg != self.sq["goal"]:    # moved from elsewhere (tab 3, Go here…)
             self.grip = None
             return []
+        if not self.squeeze_touched() and st.max_deg - st.angle > TEACH_HELD_DEG:
+            return []                                  # still closing to find the object
         if time.monotonic() - g["t"] < 0.5 or abs(st.speed_dps_now or 0.0) >= 1.0:
             if abs(st.speed_dps_now or 0.0) >= 1.0:
                 g["said"] = None                        # it moves again (the object slipped or was taken out)
@@ -1605,6 +1663,8 @@ class Arm:
             st = self.state("J4")
             el = t - p["t"]
             stuck = el > 0.5 and abs(st.speed_dps_now or 0.0) < 1.0     # closed on something
+            if p["grip"] == "grab" and not self.squeeze_touched():
+                stuck = False                                            # still closing to find the object
             if abs(st.angle - p["grip_to"]) > TEACH_ARRIVE_DEG and not stuck and el < TEACH_GRIP_TIMEOUT_S:
                 return []
             p.update(phase="pause", t=t)

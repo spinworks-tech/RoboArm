@@ -117,6 +117,7 @@ export class SimServo {
   constructor(sid, { startPos = CENTER, gravityMa = 0, ofsBit = 15, ofsSense = 1, mode = 4 } = {}) {
     const m = this.mem = new Uint8Array(90);
     this.wall = null;            // [lo, hi] positions it can't leave (something in the way), for tests
+    this.soft = null;            // a soft wall (a gummy bear): it gives way this many mA per step pushed into it
     m[0] = 3; m[1] = 46; m[3] = 10; m[4] = 31;          // firmware / servo version
     m[ADDR_ID] = sid;
     m[8] = 1;
@@ -185,16 +186,21 @@ export class SimServo {
     }
     this.vel = v;
     this.raw = mod(this.raw + v * dt, STEPS_PER_REV);
+    let pressMa = 0;
     if (this.wall) {
-      const p = this.present(), q = Math.max(this.wall[0], Math.min(this.wall[1], p));
+      const give = this.soft && on ? Math.max(0, limitMa - frictionMa) / this.soft : 0;   // steps it gives way
+      const lo = this.wall[0] > 0 ? this.wall[0] - give : 0, hi = this.wall[1] < STEPS_PER_REV - 1 ? this.wall[1] + give : this.wall[1];
+      const p = this.present(), q = Math.round(Math.max(lo, Math.min(hi, p)));
       if (q !== p) {               // it ran into something: it stops there, pushing as hard as it may
         this.raw = mod(this.raw + q - p, STEPS_PER_REV);
         this.vel = v = 0;
         stalled = on;
       }
+      if (this.soft && on) pressMa = frictionMa + this.soft * Math.max(0, this.wall[0] - q, q - this.wall[1]);
     }
     const hold = on ? this.gravityMa : 0;
     this.current = on ? 15 + (v ? frictionMa + Math.abs(v) * 0.15 : 0) + hold : 4;
+    if (pressMa) this.current = Math.max(this.current, Math.min(limitMa, pressMa));
     if (stalled) this.current = limitMa;
     this.current += gauss(8);
     this.temp += dt * (this.current / 1000 * 0.4 - (this.temp - 27) * 0.01);

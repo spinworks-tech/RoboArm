@@ -1084,8 +1084,8 @@ class RoboArmConsole(App):
         self.teach_marks = [""] * len(self.seq)
         self.query_one("#teach-grip-note", Static).update(
             "Some waypoints set the gripper, so the gripper moves only there: the gripper angles in the list "
-            "(greyed out) are not used. Open it / Close it: all the way. Grab: it closes until it holds something, "
-            "then keeps squeezing with the waypoint's strength, wherever the object sits: hold the object in the "
+            "(greyed out) are not used. Open it / Close it: all the way. Grab: it closes gently until it touches the "
+            "object, then squeezes with the waypoint's strength, only a little further, wherever the object sits: hold the object in the "
             "gripper, press Squeeze (try it), then gentler / firmer until it holds firmly without crushing it. Open to: the opening set with the Opening buttons." if grips else
             "" if len(self.seq) else "No waypoints yet. Put the arm in its first pose and press Add this pose.")
         self.query_one("#teach-speed", Static).update(f"  Speed: up to [b]{self.seq.speed_dps:.0f}°/s[/b]")

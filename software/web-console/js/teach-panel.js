@@ -43,14 +43,15 @@ export function createTeachPanel({ root, getArm, run, say, ask }) {
     </div>
     <p class="muted teach-grip-note" hidden><small>Some waypoints set the gripper, so the gripper moves only there:
       the gripper angles in the list (greyed out) are not used. <strong>Open it</strong> / <strong>Close it</strong>:
-      all the way. <strong>Grab</strong>: it closes until it holds something, then keeps squeezing with the strength you
-      teach it (<em>Teach…</em>), wherever the object sits.
+      all the way. <strong>Grab</strong>: it closes gently until it touches the object, then squeezes with the strength
+      you teach it (<em>Teach…</em>), only a little further, wherever the object sits.
       <strong>Open to…</strong>: to the opening you type (or press <em>now</em> to take the gripper's angle).</small></p>
     <article class="teach-squeeze" hidden>
       <h4>Teach the grab at waypoint <span data-sq-n></span></h4>
       <ol>
         <li>Hold the object between the fingers, where the gripper will meet it.</li>
-        <li>Press <strong>Squeeze</strong>: the gripper closes until it holds the object, then keeps squeezing.</li>
+        <li>Press <strong>Squeeze</strong>: the gripper closes gently until it touches the object, then squeezes, only
+          a little further (more strength: a little further and harder).</li>
         <li>Move <strong>Strength</strong> until it holds the object firmly without crushing it. Pull it gently to
           check. Less for soft or fragile things.</li>
         <li>The strength is kept for this waypoint: playing it squeezes the same, wherever the object sits in the
