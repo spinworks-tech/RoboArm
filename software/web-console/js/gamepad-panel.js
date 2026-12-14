@@ -4,7 +4,7 @@
 // poll() (Arm.startJog / setJogTarget / stopJog). Web only: the terminal console has no gamepad.
 import { TEACH } from './arm.js';
 import { fk } from './arm-ik.js';
-import { PAD, PadButtons, READY, jogStart, jogStep, nearlyStraight, readPad, shape, triggerMa } from './gamepad.js';
+import { PAD, PadButtons, READY, jogStart, jogStep, nearlyStraight, readPad, shape, stickCmd, triggerMa } from './gamepad.js';
 
 const $ = (sel, root) => root.querySelector(sel);
 const sgn = (x, d = 0) => `${x >= 0 ? '+' : '−'}${Math.abs(x).toFixed(d)}`;
@@ -38,6 +38,9 @@ export function createGamepadPanel({ root, getArm, run, say, stopAll, teach, cam
     state: null, glide: null, rt: false, latched: false, held: null, ma: 0, sent: 0, pending: false,
     edgeAt: 0, buzzAt: 0, openedFull: false, pad: null, status: null, stuckS: 0,
   };
+  const SAVE_KEY = 'roboarm-gamepad';
+  const opts = { flipLx: true };
+  try { Object.assign(opts, JSON.parse(localStorage.getItem(SAVE_KEY) || '{}')); } catch { /* keep the defaults */ }
 
   root.innerHTML = `
     <p class="intro">Drive the arm with an <strong>Xbox gamepad</strong> (USB or Bluetooth, or any pad the browser
@@ -60,6 +63,9 @@ export function createGamepadPanel({ root, getArm, run, say, stopAll, teach, cam
           <strong data-grab></strong></p>
         <p class="muted"><small>The arm has no wrist: the sticks place the tip, and the fingers always point along
           the forearm. The tip keeps above the table and away from the base; at an edge the pad bumps.</small></p>
+        <label><input type="checkbox" data-opt="flipLx" ${opts.flipLx ? 'checked' : ''}> Flip the left stick's left /
+          right</label>
+        <p class="muted"><small>Tick or untick this if pushing the left stick left moves the arm the wrong way.</small></p>
       </article>
       <article>
         <h4>Controls</h4>
@@ -225,7 +231,7 @@ export function createGamepadPanel({ root, getArm, run, say, stopAll, teach, cam
         c.state = { tip: fk(q).tip, q, elbowUp: q.J3 >= 0 };
         if (u >= 1) c.glide = null;
       } else {
-        const cmd = { lx: shape(s.lx), ly: shape(s.ly), ry: shape(s.ry) };
+        const cmd = stickCmd(s, opts);
         if (cmd.lx || cmd.ly || cmd.ry) {
           const mul = PAD.levels[c.level] * (s.btn.lb ? PAD.precision : 1);
           const next = jogStep(c.state, cmd, dt, { mode: c.mode, mul, ranges: a.ranges() });
@@ -285,6 +291,13 @@ export function createGamepadPanel({ root, getArm, run, say, stopAll, teach, cam
     for (const tr of root.querySelectorAll('tr[data-k]')) tr.classList.toggle('on', !!live[tr.dataset.k]);
   }
 
+  root.addEventListener('change', (e) => {
+    const box = e.target.closest('[data-opt=flipLx]');
+    if (!box) return;
+    opts.flipLx = box.checked;
+    try { localStorage.setItem(SAVE_KEY, JSON.stringify(opts)); } catch { /* not saved, still used */ }
+    say(`Gamepad: left stick left / right ${opts.flipLx ? 'flipped' : 'as the pad reports it'}.`);
+  });
   root.addEventListener('click', (e) => {
     if (e.target.closest('[data-act=toggle]')) toggle();
   });

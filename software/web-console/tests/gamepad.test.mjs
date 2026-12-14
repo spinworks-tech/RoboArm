@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 import { GEO, WORK, fk, ik, violation } from '../js/arm-ik.js';
-import { PAD, PadButtons, READY, jogStart, jogStep, nearlyStraight, readPad, shape, triggerMa } from '../js/gamepad.js';
+import { PAD, PadButtons, READY, jogStart, jogStep, nearlyStraight, readPad, shape, stickCmd, triggerMa } from '../js/gamepad.js';
 
 const near = (a, b, tol, what) => assert.ok(Math.abs(a - b) <= tol, `${what}: ${a} vs ${b}`);
 
@@ -142,4 +142,11 @@ test('jog: a pose over the base axis can move, but not further in', () => {
   const down = jogStep(s, { lx: 0, ly: 0, ry: -1 }, 0.016, { ranges });
   assert.ok(down.q !== s.q, 'down is allowed: it keeps the same distance from the axis');
   assert.ok(nearlyStraight({ J1: 0, J2: 0, J3: 0 }) && !nearlyStraight(READY));
+});
+
+test('pad: the left stick left / right is flipped by default, and can be put back', () => {
+  const s = { lx: 1, ly: 1, rx: 0, ry: -1 };
+  assert.deepEqual(stickCmd(s), { lx: -1, ly: 1, ry: -1 });
+  assert.deepEqual(stickCmd(s, { flipLx: false }), { lx: 1, ly: 1, ry: -1 });
+  assert.ok(Object.is(stickCmd({ lx: 0.05, ly: 0, ry: 0 }).lx, 0));
 });

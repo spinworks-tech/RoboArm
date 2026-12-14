@@ -38,6 +38,13 @@ export function shape(v) {
   return Math.sign(v) * ((Math.min(1, m) - PAD.dead) / (1 - PAD.dead)) ** 2;
 }
 
+/** The sticks' move command, shaped. flipLx turns the left stick's left / right the other way round (on by
+ *  default: on the first real test, left / right felt backwards). */
+export function stickCmd(s, { flipLx = true } = {}) {
+  const lx = shape(s.lx);
+  return { lx: flipLx ? -lx || 0 : lx, ly: shape(s.ly), ry: shape(s.ry) };
+}
+
 /** Buttons -> actions. Most act when pressed; Menu and RB act when let go (short press) or once held for
  *  PAD.holdMs (long press): Menu = toggle / play, RB = save / removeLast. */
 export class PadButtons {
