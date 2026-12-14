@@ -5,15 +5,15 @@
 // Nothing here sends anything to the servos: the tab only reads the angles the console already polls.
 // three.js, MuJoCo and js-aruco2 load the first time the tab is opened (sim-view.js, marker-sheet.js).
 import { JOINTS } from './arm.js';
-import { SHEET, cameraFromMarkers, focalFromFov } from './camera-pose.js';
-import { loadAruco, printSheet, sheetSvg } from './marker-sheet.js';
+import { BASE_STICKERS, SHEET, baseFromStickers, cameraFromMarkers, focalFromFov } from './camera-pose.js';
+import { loadAruco, printSheet, sheetSvg, stickersSvg } from './marker-sheet.js';
 import { createViewNav } from './view-cube.js';
 
 const STORE = 'roboarm-camera';
 const SEARCH_MS = 1500;          // how long "Find the sheet" looks
 const SEARCH_FRAMES = 12;        // ...or this many pictures with markers in them
 const WORK_WIDTH = 1280;         // pictures are searched at most this wide
-const SHEET_IDS = new Set(SHEET.markers.map((m) => m.id));
+const SHEET_IDS = new Set([...SHEET.markers, ...BASE_STICKERS.markers].map((m) => m.id));   // the sheet's and the base stickers'
 
 const $ = (sel, root) => root.querySelector(sel);
 const sgn = (x, d = 1) => `${x >= 0 ? '+' : '−'}${Math.abs(x).toFixed(d)}`;
@@ -33,6 +33,7 @@ export function createCameraPanel({ root, getArm, say }) {
     deviceId: saved.deviceId || '',
     view: saved.view || null,
     padView: saved.padView || null,   // the Gamepad tab's own view (view cube, zoom, dragging)
+    base: saved.base || null,         // where the base stands, from its stickers ({ x, y, yaw }); null = on the outline
   };
   let view = null;             // sim-view.js, once loaded
   let loading = null;
@@ -81,6 +82,10 @@ export function createCameraPanel({ root, getArm, say }) {
         <ol>
           <li><button class="secondary outline" data-act="print">Print the marker sheet</button> on A4 at 100 %. Check the 100 mm line with a ruler.</li>
           <li>Lay it flat under the arm: the base on the dashed square, the arm's front towards the arrow.</li>
+          <li>Optional, so the base needn't sit exactly on the square:
+            <button class="secondary outline" data-act="print-stickers">Print the base stickers</button> and stick the
+            two small squares on the base's top, at the corners on the arm's right (away from the dock). The page
+            then finds where the base really stands.</li>
           <li>Keep the camera still, with most of the sheet in view, and press
             <button data-act="find">Find the sheet</button></li>
         </ol>
@@ -157,6 +162,7 @@ export function createCameraPanel({ root, getArm, say }) {
     view.setBright(opts.bright);
     view.setShowSheet(opts.showSheet);
     view.setBaseRaise(opts.raise);
+    view.setBasePose(opts.base);
   }
 
   // ---- layout: the 3D canvas lives in its own box, or on top of the video --------------------------
@@ -380,6 +386,8 @@ export function createCameraPanel({ root, getArm, say }) {
         return;
       }
       view.setFromCamera(res.cam, work.height);
+      const b = baseFromStickers(all, res.cam, opts.raise);
+      opts.base = b.ok ? { x: b.x, y: b.y, yaw: b.yaw } : null;
       opts.layout = 'overlay';
       placeCanvas();
       showValues();
@@ -387,7 +395,14 @@ export function createCameraPanel({ root, getArm, say }) {
       const n = res.markers.length;
       const lens = res.focalMeasured ? `the lens sees ${view.getView().fov.toFixed(0)}° top to bottom`
         : 'the lens could not be measured from so few markers, so the Lens setting was kept';
-      say(`Found ${n} of ${SHEET.markers.length} markers: the 3D view now matches the camera, to about ${Math.max(0.1, res.error).toFixed(1)} pixels; ${lens}.`, 'ok');
+      const sheetN = res.markers.filter((id) => SHEET.markers.some((m) => m.id === id)).length;
+      say(`Found ${sheetN} of ${SHEET.markers.length} markers: the 3D view now matches the camera, to about ${Math.max(0.1, res.error).toFixed(1)} pixels; ${lens}.`, 'ok');
+      if (b.ok) {
+        const way = (v, plus, minus) => `${Math.abs(v).toFixed(0)} mm ${v >= 0 ? plus : minus}`;
+        say(`Found the base by its sticker${b.markers.length > 1 ? 's' : ''}: it stands ${way(b.x, 'forward', 'back')} and ${way(b.y, 'to the left', 'to the right')} of the outline, turned ${Math.abs(b.yaw).toFixed(1)}° ${b.yaw >= 0 ? 'anticlockwise' : 'clockwise'}. The simulated arm stands there too.`, 'ok');
+      } else if (b.reason !== 'no base sticker in the picture') {
+        say(`The base stickers were found, but ${b.reason}: the arm is taken to stand on the outline. Check the stickers are on the right corners, their tops towards the arm's front.`, 'warn');
+      }
     } finally {
       searching = false;
       btn.removeAttribute('aria-busy');
@@ -413,6 +428,13 @@ export function createCameraPanel({ root, getArm, say }) {
       const { DEFAULT_VIEW } = await import('./sim-view.js');
       view?.setView(DEFAULT_VIEW);
       showValues(); save();
+    } else if (act === 'print-stickers') {
+      try {
+        AR = AR || await loadAruco();
+        if (!printSheet(stickersSvg(AR), 'RoboArm base stickers', 'A4 portrait')) say('The browser blocked the new window. Allow pop-ups for this page, then press Print again.', 'warn');
+      } catch (err) {
+        say(`Could not make the stickers: ${err.message}`, 'err');
+      }
     } else if (act === 'print') {
       try {
         AR = AR || await loadAruco();

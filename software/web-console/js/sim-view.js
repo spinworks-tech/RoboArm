@@ -291,6 +291,13 @@ export async function createSimView({ status = () => {}, onUserMove = () => {}, 
     setShowSheet(on) { state.showSheet = on; applyLook(); },
     /** How high the arm's base stands above the sheet, in mm (e.g. on the lower plate). */
     setBaseRaise(mm) { arm.position.z = mm / 1000; },
+    /** Where the base stands on the sheet, if not on its outline (camera-pose.js baseFromStickers):
+     *  { x, y, yaw } in mm, mm, degrees; null = on the outline. */
+    setBasePose(b) {
+      arm.position.x = (b?.x ?? 0) / 1000;
+      arm.position.y = (b?.y ?? 0) / 1000;
+      arm.rotation.z = ((b?.yaw ?? 0) * Math.PI) / 180;
+    },
     setFov(deg) { camera.fov = deg; camera.updateProjectionMatrix(); },
     setRoll(deg) { roll = deg * DEG; },
     /** Where the camera is (or, during a flyTo, where it is going). */
@@ -307,9 +314,9 @@ export async function createSimView({ status = () => {}, onUserMove = () => {}, 
       view.setFov(v.fov);
       controls.update();
     },
-    /** The table point (world, metres: [x, y]) under a click at clientX / clientY on the canvas, or null if
-     *  the click looks above the horizon. The table is z = 0, the sheet's plane (the arm's base stands on it,
-     *  or setBaseRaise above it). */
+    /** The table point under a click at clientX / clientY on the canvas, in the arm's frame (metres: [x, y];
+     *  the same as the world's unless setBasePose moved the base), or null if the click looks above the
+     *  horizon. The table is z = 0, the sheet's plane (the arm's base stands on it, or setBaseRaise above it). */
     pickTable(clientX, clientY) {
       const rect = canvas.getBoundingClientRect();
       if (!rect.width || !rect.height) return null;
@@ -320,7 +327,9 @@ export async function createSimView({ status = () => {}, onUserMove = () => {}, 
       const { origin: o, direction: d } = ray.ray;
       if (d.z > -1e-6) return null;
       const t = -o.z / d.z;
-      return [o.x + t * d.x, o.y + t * d.y];
+      arm.updateMatrixWorld();
+      const p = arm.worldToLocal(new THREE.Vector3(o.x + t * d.x, o.y + t * d.y, 0));
+      return [p.x, p.y];
     },
     /** Draws a spot on the table and the path to it, in the arm's frame (mm; z from the base's level).
      *  marks = { spot: {x, y, z}, goal: {x, y, z}, path: [{x, y, z}], ok } or null to clear. */

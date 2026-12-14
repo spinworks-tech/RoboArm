@@ -30,6 +30,85 @@ export const SHEET = {
   base: { x0: -46, x1: 46, y0: -40, y1: 50 },
 };
 
+// ---- the base stickers -------------------------------------------------------------------------------
+// Two small markers stuck on the base's top plate, at the corners on the arm's right (-y), away from the
+// dock. Once the sheet has placed the camera, they tell where the base really stands: shifted and turned
+// from the sheet's outline, so it needn't sit exactly on it. Printed with their top towards the arm's front.
+export const BASE_STICKERS = {
+  marker: 24,                      // side of each black square, mm
+  border: 2,                       // white border around it on the cut sticker, mm: 28 mm stickers
+  topZ: 24.36,                     // the top plate above the base's underside, mm (base__base_unica_refined)
+  // centre of each marker, base frame mm (x = the arm's front, y = its left; origin on the base joint's axis):
+  // each sticker sits flush in its corner of the 92 x 90 mm top
+  markers: [
+    { id: 6, x: 32, y: -26 },      // front right
+    { id: 7, x: -32, y: -26 },     // back right
+  ],
+  maxShiftMm: 60,                  // further than this from the outline: probably a wrong find
+  maxTurnDeg: 45,
+};
+
+/** Base-frame corners (mm, on the top plate's plane) of a base sticker, in the detector's order (the printed
+ *  marker's top-left, top-right, bottom-right, bottom-left; its top towards the arm's front), or null. */
+export function stickerCorners(id) {
+  const m = BASE_STICKERS.markers.find((k) => k.id === id);
+  if (!m) return null;
+  const h = BASE_STICKERS.marker / 2;
+  return [[m.x + h, m.y + h], [m.x + h, m.y - h], [m.x - h, m.y - h], [m.x - h, m.y + h]];
+}
+
+/**
+ * Where the base stands, from the stickers found in the picture and the camera found from the sheet.
+ *   found     [{ id, corners: [{x, y} x 4] }] (pixels, the same pictures as the camera's)
+ *   cam       camera-pose camera { R, t, f, cx, cy }
+ *   raiseMm   how high the base's underside stands above the sheet (tab 6 setting)
+ * Each corner's ray meets the top plate's plane; the base's shift and turn best fit those points.
+ * Returns { ok, x, y, yaw (mm, mm, degrees: the base frame in the world), error (mm), markers, reason }.
+ */
+export function baseFromStickers(found, cam, raiseMm = 0) {
+  const z = (raiseMm + BASE_STICKERS.topZ) / 1000;
+  const Rt = transpose(cam.R);
+  const C = scale(matVec(Rt, cam.t), -1);                 // the camera's centre in the world
+  const base = [], world = [];
+  const ids = new Set();
+  for (const m of found) {
+    const bc = stickerCorners(m.id);
+    if (!bc) continue;
+    for (let k = 0; k < 4; k++) {
+      const d = matVec(Rt, [(m.corners[k].x - cam.cx) / cam.f, (m.corners[k].y - cam.cy) / cam.f, 1]);
+      if (Math.abs(d[2]) < 1e-9) continue;
+      const s = (z - C[2]) / d[2];
+      if (!(s > 0)) continue;
+      ids.add(m.id);
+      base.push(bc[k]);
+      world.push([(C[0] + s * d[0]) * 1000, (C[1] + s * d[1]) * 1000]);
+    }
+  }
+  if (base.length < 4) return { ok: false, reason: 'no base sticker in the picture' };
+  // 2D rigid fit: world = Rot(yaw) * base + (x, y)
+  const mean = (P) => [P.reduce((a, p) => a + p[0], 0) / P.length, P.reduce((a, p) => a + p[1], 0) / P.length];
+  const mb = mean(base), mw = mean(world);
+  let sc = 0, ss = 0;
+  for (let i = 0; i < base.length; i++) {
+    const bx = base[i][0] - mb[0], by = base[i][1] - mb[1], wx = world[i][0] - mw[0], wy = world[i][1] - mw[1];
+    sc += bx * wx + by * wy;
+    ss += bx * wy - by * wx;
+  }
+  const yaw = Math.atan2(ss, sc), c = Math.cos(yaw), s = Math.sin(yaw);
+  const x = mw[0] - (c * mb[0] - s * mb[1]), y = mw[1] - (s * mb[0] + c * mb[1]);
+  let e = 0;
+  for (let i = 0; i < base.length; i++) {
+    const px = c * base[i][0] - s * base[i][1] + x, py = s * base[i][0] + c * base[i][1] + y;
+    e += (px - world[i][0]) ** 2 + (py - world[i][1]) ** 2;
+  }
+  const yawDeg = (yaw * 180) / Math.PI;
+  const out = { ok: true, x, y, yaw: yawDeg, error: Math.sqrt(e / base.length), markers: [...ids].sort((a, b) => a - b), reason: '' };
+  if (Math.hypot(x, y) > BASE_STICKERS.maxShiftMm || Math.abs(yawDeg) > BASE_STICKERS.maxTurnDeg) {
+    return { ...out, ok: false, reason: `the stickers put the base ${Math.hypot(x, y).toFixed(0)} mm and ${Math.abs(yawDeg).toFixed(0)}° from the outline, too far to be right` };
+  }
+  return out;
+}
+
 /** Page mm -> world metres (on the table, z = 0). */
 export function pageToWorld(px, py) {
   return [(SHEET.origin.y - py) / 1000, (SHEET.origin.x - px) / 1000, 0];

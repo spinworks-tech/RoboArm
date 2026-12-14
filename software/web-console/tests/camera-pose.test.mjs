@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
-  SHEET, cameraFromMarkers, cameraToView, focalFromFov, homography, markerCorners, pageToWorld, project,
+  BASE_STICKERS, SHEET, baseFromStickers, cameraFromMarkers, stickerCorners, cameraToView, focalFromFov, homography, markerCorners, pageToWorld, project,
   rodrigues, worldToPage,
 } from '../js/camera-pose.js';
 
@@ -146,4 +146,48 @@ test('three.js view: position, axes and field of view', () => {
   assert.ok(v.up[2] > 0, 'up points up');
   assert.ok(Math.abs(focalFromFov(v.fov, H) - 900) < 1e-9);
   assert.ok(dist(rodrigues([0, 0, 0])[0], [1, 0, 0]) === 0);
+});
+
+/** The base stickers as this camera sees them, with the base shifted (mm) and turned (deg) on the sheet. */
+function seeStickers(cam, { x = 0, y = 0, yaw = 0, raise = 0, noise = 0, hide = [] } = {}) {
+  const c = Math.cos(yaw * Math.PI / 180), s = Math.sin(yaw * Math.PI / 180);
+  let r = 7;
+  const rnd = () => { r = (r * 16807) % 2147483647; return r / 2147483647 - 0.5; };
+  return BASE_STICKERS.markers.filter((m) => !hide.includes(m.id)).map((m) => ({
+    id: m.id,
+    corners: stickerCorners(m.id).map(([bx, by]) => {
+      const X = [(c * bx - s * by + x) / 1000, (s * bx + c * by + y) / 1000, (raise + BASE_STICKERS.topZ) / 1000];
+      const [u, v] = project(cam, X);
+      return { x: u + noise * 2 * rnd(), y: v + noise * 2 * rnd() };
+    }),
+  }));
+}
+
+test('base stickers: the base\'s shift and turn on the sheet, from two stickers or one', () => {
+  const cam = lookAt([0.45, -0.35, 0.4], [0, 0, 0.02], 900);
+  for (const pose of [{ x: 0, y: 0, yaw: 0 }, { x: 12, y: -7, yaw: 5 }, { x: -20, y: 15, yaw: -12, raise: 17 }]) {
+    const b = baseFromStickers(seeStickers(cam, pose), cam, pose.raise ?? 0);
+    assert.ok(b.ok, b.reason);
+    assert.ok(Math.abs(b.x - pose.x) < 0.1 && Math.abs(b.y - pose.y) < 0.1 && Math.abs(b.yaw - pose.yaw) < 0.05, JSON.stringify(b));
+    assert.deepEqual(b.markers, [6, 7]);
+  }
+  const one = baseFromStickers(seeStickers(cam, { x: 8, y: 4, yaw: 3, hide: [7] }), cam);
+  assert.ok(one.ok && Math.abs(one.x - 8) < 0.1 && Math.abs(one.yaw - 3) < 0.05, JSON.stringify(one));
+  const noisy = baseFromStickers(seeStickers(cam, { x: 8, y: 4, yaw: 3, noise: 0.5 }), cam);
+  assert.ok(noisy.ok && Math.abs(noisy.x - 8) < 1.5 && Math.abs(noisy.y - 4) < 1.5 && Math.abs(noisy.yaw - 3) < 1.5, JSON.stringify(noisy));
+});
+
+test('base stickers: none in the picture, or a base far off the outline, is not taken', () => {
+  const cam = lookAt([0.45, -0.35, 0.4], [0, 0, 0.02], 900);
+  assert.equal(baseFromStickers([], cam).ok, false);
+  const far = baseFromStickers(seeStickers(cam, { x: 90, y: 0 }), cam);
+  assert.ok(!far.ok && far.reason.includes('too far'), far.reason);
+  // the sheet's markers are not stickers
+  assert.equal(baseFromStickers(see(cam), cam).ok, false);
+  // stickers fit on the top plate, beside the base joint's servo, and their ids are not the sheet's
+  for (const m of BASE_STICKERS.markers) {
+    assert.ok(!SHEET.markers.some((k) => k.id === m.id));
+    const h = BASE_STICKERS.marker / 2 + BASE_STICKERS.border;     // the cut sticker
+    assert.ok(Math.abs(m.x) + h <= SHEET.base.x1 + 1e-9 && m.y - h >= SHEET.base.y0 - 1e-9 && m.y + h <= -9.5, JSON.stringify(m));
+  }
 });
