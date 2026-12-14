@@ -87,14 +87,31 @@ def f(v):
     return " ".join(f"{x:.6g}" for x in v)
 
 
-def mjcf(cad: dict, mot: HD1910, carico: float) -> str:
+SYSID = CARTELLA / "sysid_params.json"
+
+
+def attributi_giunti(mot: HD1910, sysid: bool = True) -> dict:
+    """Armature, attrito viscoso e secco di ogni giunto: i valori di partenza di HD1910, sostituiti da quelli
+    identificati sul braccio vero (sysid_params.json, scritto da sysid_fit.py) se il file c'e'."""
+    base = {"armature": mot.armature, "damping": mot.attrito_viscoso, "frictionloss": mot.attrito_secco}
+    val = {j: dict(base) for j in GIUNTI}
+    if sysid and SYSID.exists():
+        from sysid_fit import check_params
+        giunti, err = check_params(json.loads(SYSID.read_text(encoding="utf-8")))
+        if giunti is None:
+            raise SystemExit(f"{SYSID.name}: {err}")
+        for j, v in giunti.items():
+            val[j].update(v)
+    return {j: " ".join(f'{k}="{v[k]:.4g}"' for k in ("armature", "damping", "frictionloss")) for j, v in val.items()}
+
+
+def mjcf(cad: dict, mot: HD1910, carico: float, sysid: bool = True) -> str:
     B = cad["bodies"]
     ax = cad["assi"]
     r = cad["pignone_raggio"]
     corsa = cad["corsa_dito"]
     lo, hi = cad.get("J4_range", [0.0, corsa / r])
-    giunto = (f'armature="{mot.armature}" damping="{mot.attrito_viscoso}" '
-              f'frictionloss="{mot.attrito_secco}"')
+    giunto = attributi_giunti(mot, sysid)
 
     def origine(n):
         return np.array(B[n]["origine"])
@@ -165,19 +182,19 @@ def mjcf(cad: dict, mot: HD1910, carico: float) -> str:
     {geoms("base")}
     <body name="spalla" pos="{f(rel("spalla"))}">
       {inertial("spalla")}
-      <joint name="J1" type="hinge" axis="{f(ax["J1"])}" range="-3.14 3.14" {giunto}/>
+      <joint name="J1" type="hinge" axis="{f(ax["J1"])}" range="-3.14 3.14" {giunto["J1"]}/>
       {geoms("spalla")}
       <body name="braccio" pos="{f(rel("braccio"))}">
         {inertial("braccio")}
-        <joint name="J2" type="hinge" axis="{f(ax["J2"])}" range="-2.1 2.1" {giunto}/>
+        <joint name="J2" type="hinge" axis="{f(ax["J2"])}" range="-2.1 2.1" {giunto["J2"]}/>
         {geoms("braccio")}
         <body name="avambraccio" pos="{f(rel("avambraccio"))}">
           {inertial("avambraccio")}
-          <joint name="J3" type="hinge" axis="{f(ax["J3"])}" range="-2.6 2.6" {giunto}/>
+          <joint name="J3" type="hinge" axis="{f(ax["J3"])}" range="-2.6 2.6" {giunto["J3"]}/>
           {geoms("avambraccio")}
           <body name="pignone" pos="{f(rel("pignone"))}">
             {inertial("pignone")}
-            <joint name="J4" type="hinge" axis="{f(ax["J4"])}" range="{lo:.4f} {hi:.4f}" {giunto}/>
+            <joint name="J4" type="hinge" axis="{f(ax["J4"])}" range="{lo:.4f} {hi:.4f}" {giunto["J4"]}/>
             {geoms("pignone")}
           </body>
           <body name="dito_dx" pos="{f(rel("dito_dx"))}">
@@ -216,10 +233,10 @@ def mjcf(cad: dict, mot: HD1910, carico: float) -> str:
 </mujoco>"""
 
 
-def costruisci(carico=0.010, mot=None, salva=True):
+def costruisci(carico=0.010, mot=None, salva=True, sysid=True):
     mot = mot or HD1910()
     cad = json.loads((CARTELLA / "modello_light.json").read_text(encoding="utf-8"))
-    xml = mjcf(cad, mot, carico)
+    xml = mjcf(cad, mot, carico, sysid)
     if salva:
         (CARTELLA / "braccio_hd1910_light.xml").write_text(xml, encoding="utf-8")
     model = mujoco.MjModel.from_xml_path(str(CARTELLA / "braccio_hd1910_light.xml")) if salva \
