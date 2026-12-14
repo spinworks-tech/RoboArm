@@ -4,3 +4,6 @@
 
 # Sliced Bambu/Orca files (print output; slice the .3mf project instead)
 *.gcode.3mf
+
+# Claude Code settings (local, not part of the project)
+.claude/
