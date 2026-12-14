@@ -35,11 +35,18 @@ import time
 from arm import JOINTS, KT_NM_PER_A, MODE_POSITION, Arm, add_sim_gravity, current_units, gravity_torques
 from hd1910 import (ADDR_GOAL_CURRENT, ADDR_MODE, ADDR_TORQUE, CURRENT_SIGN, MA_PER_UNIT, MODE_CURRENT, Bus, dps_to_speed_units,
                     enc_sm, speed_units_to_dps)
-from measure_free_move import Abort, safe_end
+from measure_free_move import Abort
 
 LOG_FORMAT = "roboarm-sysid"
 LOG_VERSION = 1
 LOG_DIR = os.path.normpath(os.path.join(os.path.dirname(__file__), "..", "simulation", "mujoco", "sysid_logs"))
+CONFIG_DIR = os.path.join(os.path.expanduser("~"), ".config", "roboarm")
+USER_LOG_DIR = os.path.join(CONFIG_DIR, "sysid_logs")     # the console's Measure tab keeps its logs here...
+RESULT_PATH = os.path.join(CONFIG_DIR, "sysid.json")      # ...and its result here (the web console reads this file)
+RESULT_FORMAT = "roboarm-sysid-result"
+RESULT_VERSION = 1
+KT_RANGE = (0.05, 3.0)   # a fitted torque per amp outside this is a failed fit [N*m/A]
+MIN_CORR = 0.8           # the edges must follow the weight this closely for kt to mean anything
 KEYS = [j.key for j in JOINTS]
 
 MARGIN_DEG = 15.0        # every target stays this far inside each joint's safe range
@@ -144,11 +151,28 @@ class Log:
         return path
 
 
+class Stopped(Abort):
+    """STOP was pressed: every motor is off and nothing may switch one on again."""
+
+
 class Tester:
-    def __init__(self, arm: Arm, log: Log, keys: list[str], idle_s: float = 0.0):
+    def __init__(self, arm: Arm, log: Log, keys: list[str], idle_s: float = 0.0, say=print, cancel=None):
         self.arm, self.log = arm, log
         self.keys = keys                   # the joints that switch on (each holds or moves)
         self.idle_s = idle_s               # sleep between readings (the simulated bus answers at once)
+        self.say = say                     # where the test's lines go (print, or the console's message box)
+        self.cancel = cancel               # () -> True: stop now, the joints holding (the console is closing)
+        self.stops = arm.stops             # STOP pressed since the start: arm.stops has changed
+        self.status = ""                   # one line on what is happening now, for the console
+        self.pose = None                   # index of the pose being measured (poses test)
+
+    def alive(self) -> None:
+        """Raises if STOP was pressed (Stopped) or the test must end. Called before anything that switches a
+        motor on, under arm.lock, so a STOP pressed meanwhile can't be undone."""
+        if self.arm.stops != self.stops:
+            raise Stopped("STOP was pressed: every motor is off.")
+        if self.cancel and self.cancel():
+            raise Abort("Measurement cancelled.")
 
     def st(self, key):
         return self.arm.state(key)
@@ -164,7 +188,9 @@ class Tester:
             raise Abort(f"Unsafe pose: {p}.")
 
     def read(self, seg: int, cmd: float | None = None) -> None:
+        self.alive()
         events = [e for e in self.arm.poll() if "is connected" not in e]
+        self.alive()
         if events:
             raise Abort(" ".join(events))
         self.log.sample(self.arm, seg, cmd)
@@ -173,12 +199,14 @@ class Tester:
 
     def hold_all(self) -> None:
         arm = self.arm
-        for k in self.keys:
-            st = self.st(k)
-            if st.mode != MODE_POSITION:
-                arm.set_mode(st, MODE_POSITION)
-            if not st.torque:
-                arm.hold(st, True)
+        with arm.lock:
+            self.alive()
+            for k in self.keys:
+                st = self.st(k)
+                if st.mode != MODE_POSITION:
+                    arm.set_mode(st, MODE_POSITION)
+                if not st.torque:
+                    arm.hold(st, True)
 
     def move_to(self, target: dict, dps: float = TRAVEL_DPS, tol: float = RETURN_TOL_DEG, kind: str = "move",
                 timeout_extra: float = 3.0) -> int:
@@ -197,6 +225,7 @@ class Tester:
         seg = self.log.seg(kind=kind, target=target, dps=dps)
         self.hold_all()
         with arm.lock:
+            self.alive()
             for k, deg in target.items():
                 st = self.st(k)
                 share = abs(deg - now[k]) / far if far else 1.0
@@ -234,6 +263,7 @@ class Tester:
         sent = CURRENT_SIGN * st.joint.sign * units * MA_PER_UNIT   # what really goes, + towards + angles
         seg = self.log.seg(kind=kind, joint=key, ma=round(sent, 1), start=round(a0, 2), **info)
         with arm.lock:                               # as fast as possible: the motor is off in between
+            self.alive()
             arm.bus.w1(st.id, ADDR_TORQUE, 0)
             arm.bus.w1(st.id, ADDR_MODE, MODE_CURRENT)
             st.mode = MODE_CURRENT
@@ -280,6 +310,8 @@ def run_poses(t: Tester, key: str, o) -> None:
         if abs(tau) < MIN_POSE_NM[key] * o.weight or q2 - q3 > -MIN_LEAN_DEG:
             raise Abort(f"pose {q2:+.0f}, {q3:+.0f}: the weight on {t.st(key).label} is too small to be sure "
                         "which way it pulls")
+        t.pose = n
+        t.status = f"Pose {n + 1} of {len(POSES[key])}: going there"
         t.move_to({"J2": q2, "J3": q3})
         pose_deg = t.st(key).angle                  # where it really got to: drift is measured from here
         seg = t.log.seg(kind="hold")
@@ -288,34 +320,42 @@ def run_poses(t: Tester, key: str, o) -> None:
         s = 1.0 if need >= 0 else -1.0
         held = [r[11 + j] for r in t.log.rows if r[1] == seg and r[11 + j] is not None]
         held = sum(held) / len(held) if held else 0.0
-        # twice the model's figure: above where the real shoulder lets down (1.6-1.7 x on 2026-12-14), far below
-        # where it lifts (over 600 mA). The current it holds with in position mode varies too much (43..591 mA)
-        i = min(o.max_ma, 2 * abs(need) + step)
-        print(f"pose {n + 1}/{len(POSES[key])}: shoulder {q2:+.0f}, elbow {q3:+.0f}  model: {need:+.0f} mA carries it, "
+        # three times the model's figure: above where the real shoulder lets down (up to 2.9 x on 2026-12-14: its
+        # motor gives a third of the force the model counts on), far below where it lifts (over 600 mA). The
+        # current it holds with in position mode varies too much (43..591 mA) to start from
+        i = min(o.max_ma, 3 * abs(need) + step)
+        t.say(f"pose {n + 1}/{len(POSES[key])}: shoulder {q2:+.0f}, elbow {q3:+.0f}  model: {need:+.0f} mA carries it, "
               f"holding takes {held:+.0f} mA; first try {s * i:+.0f} mA")
-        first, lifted = True, False
+        first, lifted, raised = True, False, False
         while i >= -o.max_ma:
             off = t.st(key).angle - pose_deg
             if abs(off) > DRIFT_DEG:
                 raise Abort(f"{t.st(key).label} has drifted {off:+.1f} deg from this pose (at most {DRIFT_DEG:.0f}).")
+            t.status = (f"Pose {n + 1} of {len(POSES[key])}: the motor holds with {abs(i):.0f} mA"
+                        + (" (pushing down)" if i < 0 else "") + ", watching whether the arm sinks")
             moved, servo = t.force_try(key, s * i, o.try_s, o.max_move, "band", max_dps=o.max_dps, pose=n,
                                        q2=q2, q3=q3)
             down = moved * s < -0.5
-            print(f"   set {s * i:+5.0f} mA  servo {servo:+5.0f} mA  moved {moved:+5.1f} deg  "
+            t.say(f"   set {s * i:+5.0f} mA  servo {servo:+5.0f} mA  moved {moved:+5.1f} deg  "
                   + ("lets down" if down else "rises" if moved * s > 0.5 else "stays"))
             t.hold_all()
             t.settle(0.15)
             if moved * s > 0.5:
                 if not lifted and i > abs(need):
                     lifted = True                     # started too high: once, from the model's figure
-                    print("   it lifted: starting again from the model's figure")
+                    t.say("   it lifted: starting again from the model's figure")
                     i = abs(need)
                     continue
-                print("   it crept the other way: the weight doesn't pull the way the model says here. Next pose.")
+                t.say("   it crept the other way: the weight doesn't pull the way the model says here. Next pose.")
                 break
             if down:
+                if first and not raised and i * 1.5 <= o.max_ma:
+                    raised = True                     # started too low: once more, higher, at the same pose
+                    t.say("   it let down at the first try: once more, starting higher")
+                    i *= 1.5
+                    continue
                 if first:
-                    print("   it let down at the first try: no edge here")
+                    t.say("   it let down at the first try: no edge here")
                 break
             first = False
             i -= step
@@ -334,7 +374,7 @@ def run_sweep(t: Tester, key: str, o) -> None:
         real = speed_units_to_dps(units)
         for r in range(o.repeats):
             for target in (hi, lo):
-                print(f"  {t.st(key).label}: to {target:+.0f} deg at {real:.1f} deg/s")
+                t.say(f"  {t.st(key).label}: to {target:+.0f} deg at {real:.1f} deg/s")
                 t.move_to({key: target}, dps=real, kind="sweep", timeout_extra=4.0)
                 t.settle(o.settle_s)
 
@@ -352,7 +392,7 @@ def run_steps(t: Tester, key: str, o) -> None:
             need = need_ma(t.arm, key, o.weight)
             ma = need + s * d
             moved, servo = t.force_try(key, ma, o.step_s, o.max_step_move, "step", max_dps=o.max_step_dps, delta=s * d)
-            print(f"  set {ma:+5.0f} mA (weight {need:+.0f}, push {s * d:+.0f})  servo {servo:+5.0f} mA  "
+            t.say(f"  set {ma:+5.0f} mA (weight {need:+.0f}, push {s * d:+.0f})  servo {servo:+5.0f} mA  "
                   f"moved {moved:+5.1f} deg")
             t.move_to(start)
             t.settle(o.settle_s)
@@ -383,43 +423,248 @@ def make_demo_arm() -> Arm:
     return arm
 
 
+def start_problem(arm: Arm, key: str, from_pose: int = 1) -> str | None:
+    """None if a poses test of joint `key` may start from the pose the arm is in now; otherwise what to do,
+    in plain words. The shoulder must not have to lift itself to the first pose: it hardly can."""
+    missing = [arm.state(k).label for k in ("J2", "J3") if not arm.state(k).online]
+    if missing:
+        return f"{' and '.join(missing)} must be connected."
+    for k in ("J1", "J2", "J3"):
+        st = arm.state(k)
+        if st.online and (st.angle is None or not (st.min_deg + MARGIN_DEG <= st.angle <= st.max_deg - MARGIN_DEG)):
+            return (f"{st.label} is at {st.angle:+.0f}°, too close to the end of its range. Switch the motors off "
+                    "(support the arm first) and stand the arm straight up by hand.")
+    q2, q3 = arm.state("J2").angle, arm.state("J3").angle
+    if pose_problem(q2, q3):
+        return "The arm is too low. Switch the motors off (support the arm first) and stand it straight up by hand."
+    first = POSES[key][max(1, from_pose) - 1][0]
+    if q2 < first - RETURN_TOL_DEG:
+        return (f"The shoulder leans further forward ({q2:+.0f}°) than the first pose ({first:+.0f}°), and it can "
+                "hardly lift the arm. Switch the motors off (support the arm first) and stand it straight up by hand.")
+    if q2 > 20:
+        return "The arm leans backwards. Switch the motors off (support the arm first) and stand it straight up by hand."
+    return None
+
+
+def end_holding(arm: Arm, keys: list[str], say=print) -> None:
+    """After a problem: each joint holds where it is if that is inside its safe range, otherwise its motor
+    switches off so it doesn't push against anything. Not after STOP: then every motor stays off."""
+    arm.poll()
+    for k in keys:
+        st = arm.state(k)
+        try:
+            if st.angle is not None and st.min_deg + 5 <= st.angle <= st.max_deg - 5:
+                if st.mode != MODE_POSITION:
+                    arm.set_mode(st, MODE_POSITION)
+                arm.hold(st, True)
+                say(f"{st.label}: holding at {st.angle:+.1f}°.")
+            else:
+                arm.hold(st, False)
+                say(f"{st.label}: motor off (at {st.angle:+.1f}°, near the end of its range).")
+        except Exception as e:               # noqa: BLE001
+            say(f"{st.label}: could not set safely ({e}). Press STOP / switch off the 6 V supply.")
+
+
+def measure(arm: Arm, test: str, key: str, o, demo: bool = False, say=print, cancel=None, tester=None) -> dict:
+    """Runs one test and saves its log. On a problem the joints hold; on STOP every motor stays off.
+    -> {"path", "stopped" (why, or None), "stop" (True after STOP), "carry_from" (1-based pose to carry on
+    from after a stop part-way, or None)}. tester: a list that gets the Tester, for the console's status line."""
+    keys = [k for k in ("J1", "J2", "J3") if arm.state(k).online]
+    log = Log(test, key, demo)
+    t = Tester(arm, log, keys, idle_s=0.002 if demo else 0.0, say=say, cancel=cancel)
+    if tester is not None:
+        tester.append(t)
+    res = {"path": None, "stopped": None, "stop": False, "carry_from": None}
+    try:
+        TESTS[test](t, key, o)
+    except Stopped as e:
+        res.update(stopped=str(e), stop=True)
+    except (Abort, KeyboardInterrupt, Exception) as e:      # noqa: BLE001
+        res["stopped"] = "Ctrl+C" if isinstance(e, KeyboardInterrupt) else str(e) or type(e).__name__
+        end_holding(arm, keys, say)
+        if isinstance(e, KeyboardInterrupt):
+            raise
+    finally:
+        if log.rows:
+            res["path"] = log.save(o.out, res["stopped"])
+    if res["stopped"] and test == "poses" and t.pose is not None and t.pose + 2 <= len(POSES[key]):
+        res["carry_from"] = t.pose + 2
+    t.status = "Stopped." if res["stopped"] else "Done."
+    return res
+
+
 def run(arm: Arm, test: str, key: str, o, demo: bool = False) -> str | None:
-    """Runs one test (checks first, then the arm moves) and saves its log. Returns the log's path."""
+    """Command line: checks, asks, runs one test and saves its log. Returns the log's path."""
     need = ["J2", "J3"] + (["J1"] if key == "J1" else [])
     missing = [arm.state(k).label for k in need if not arm.state(k).online]
     if missing:
         raise SystemExit(f"These must answer: {', '.join(missing)}.")
-    keys = [k for k in ("J1", "J2", "J3") if arm.state(k).online]
-    log = Log(test, key, demo)
-    t = Tester(arm, log, keys, idle_s=0.002 if demo else 0.0)
-    try:
-        t.check_range()
-    except Abort as e:
-        raise SystemExit(f"Not starting: {e} Move the arm upright by hand (motors off) and run again.")
+    why = start_problem(arm, key, o.from_pose) if test == "poses" else None
+    if why is None:
+        try:
+            Tester(arm, Log(test, key, demo), [k for k in ("J1", "J2", "J3") if arm.state(k).online]).check_range()
+        except Abort as e:
+            why = f"{e} Move the arm upright by hand (motors off) and run again."
+    if why:
+        raise SystemExit(f"Not starting: {why}")
     if not (o.yes or demo):
         input(f"\n{arm.state(key).label} will move ({test}); the other joints hold. Keep a hand close under the arm, "
               "not touching. Enter to start, Ctrl+C to cancel. ")
-    stopped, path = None, None
-    try:
-        with safe_end(arm, *[arm.state(k) for k in keys]):
-            try:
-                TESTS[test](t, key, o)
-            except Abort as e:
-                stopped = str(e)
-                raise
-            except KeyboardInterrupt:
-                stopped = "Ctrl+C"
-                raise
-    finally:
-        if log.rows:
-            path = log.save(o.out, stopped)
-            print(f"\n{len(log.rows)} readings saved to {path}" + (f" (stopped early: {stopped})" if stopped else ""))
-    return path
+    res = measure(arm, test, key, o, demo)
+    if res["stopped"]:
+        print(f"\nSTOPPED: {res['stopped']}")
+        print("Support the arm before relaxing any joint that is holding.")
+    if res["path"]:
+        print(f"\n{len(load_log(res['path'])['rows'])} readings saved to {res['path']}"
+              + (f" (stopped early: {res['stopped']})" if res["stopped"] else ""))
+        if res["carry_from"]:
+            print(f"To carry on: --from-pose {res['carry_from']}")
+    return res["path"]
+
+
+# ---- the console-side fit of the poses test, and the result file --------------------------
+def load_log(path: str) -> dict:
+    with open(path) as f:
+        doc = json.load(f)
+    if doc.get("format") != LOG_FORMAT:
+        raise ValueError(f"{os.path.basename(path)}: not a {LOG_FORMAT} log")
+    return doc
+
+
+def pose_edges(docs: list[dict], key: str) -> list[tuple[float, float]]:
+    """(the model's weight torque N*m, the current mA below which the joint let the arm down) per pose:
+    between the lowest current that kept it still and the highest at which it crept down."""
+    j = KEYS.index(key)
+    groups: dict = {}
+    for n, doc in enumerate(docs):
+        if doc.get("test") != "poses" or doc.get("joint") != key:
+            continue
+        first_row = {}
+        for r in doc["rows"]:
+            first_row.setdefault(r[1], r)
+        for s in doc["segments"]:
+            if s.get("kind") == "band" and "moved" in s and s["seg"] in first_row:
+                q = [x or 0.0 for x in first_row[s["seg"]][3:7]]
+                groups.setdefault((n, s["pose"]), []).append((s["ma"], s["moved"], q))
+    out = []
+    for tries in groups.values():
+        pose = [sum(q[i] for _, _, q in tries) / len(tries) for i in range(4)]
+        tau = gravity_torques(pose)[j]
+        sg = 1.0 if tau >= 0 else -1.0
+        up = [(sg * ma, sg * mv) for ma, mv, _ in tries]     # current towards lifting, movement up
+        down = [i for i, mv in up if mv < -0.5]
+        above = [i for i, mv in up if abs(mv) <= 0.5 and down and i > max(down)]
+        if down and above:
+            out.append((tau, sg * (max(down) + min(above)) / 2))
+    return out
+
+
+def fit_poses(docs: list[dict], key: str, kt_ref: float | None = None) -> dict:
+    """The poses test's result for one joint. There  kt * current = weight - friction  (letting down), so a
+    straight line through the poses gives kt and the friction. verdict:
+      ok            kt_nm_per_a, friction_down_nm, rms_nm
+      holds_itself  it never let down without being pushed: the gears hold the weight on their own; only a
+                    lowest friction (with kt_ref, the friction at each pose)
+      unclear       the edges don't follow the weight (kt can't be told)
+      too_few       fewer than 3 poses measured"""
+    edges = pose_edges(docs, key)
+    res = {"verdict": "too_few", "poses": len(edges), "edges": [[round(t, 5), round(i, 1)] for t, i in edges]}
+    if len(edges) < 3:
+        return res
+    tau = [abs(t) for t, _ in edges]
+    cur = [i / 1000.0 * (1 if t >= 0 else -1) for t, i in edges]   # A towards lifting
+    if all(c <= 0 for c in cur):
+        k = kt_ref or KT_NM_PER_A
+        fr = [t - k * c for t, c in zip(tau, cur)]
+        res.update(verdict="holds_itself", friction_down_min_nm=round(max(tau), 4),
+                   friction_down_nm=round(sum(fr) / len(fr), 4), kt_used=k)
+        return res
+    n = len(tau)
+    mt, mc = sum(tau) / n, sum(cur) / n
+    sc = sum((c - mc) ** 2 for c in cur)
+    st = sum((t - mt) ** 2 for t in tau)
+    sct = sum((c - mc) * (t - mt) for c, t in zip(cur, tau))
+    corr = sct / math.sqrt(sc * st) if sc > 0 and st > 0 else 0.0
+    kt = sct / sc if sc > 0 else 0.0
+    fric = mt - kt * mc
+    rms = math.sqrt(sum((t - kt * c - fric) ** 2 for t, c in zip(tau, cur)) / n)
+    res.update(corr=round(corr, 3))
+    if corr < MIN_CORR or not (KT_RANGE[0] < kt < KT_RANGE[1]):
+        res["verdict"] = "unclear"
+        return res
+    res.update(verdict="ok", kt_nm_per_a=round(kt, 4), friction_down_nm=round(fric, 4), rms_nm=round(rms, 5))
+    return res
+
+
+def make_result(docs: list[dict], names: list[str]) -> dict:
+    """The result file: per measured joint what fit_poses found (the elbow uses the shoulder's kt, the same motor)."""
+    joints = {}
+    for key in ("J2", "J3"):
+        if any(d.get("test") == "poses" and d.get("joint") == key for d in docs):
+            ref = joints.get("J2", {}).get("kt_nm_per_a")
+            r = fit_poses(docs, key, ref)
+            r.pop("edges", None)
+            joints[key] = r
+    return {"format": RESULT_FORMAT, "version": RESULT_VERSION, "made": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "kt_believed": KT_NM_PER_A, "joints": joints, "logs": names}
+
+
+def check_result(doc) -> tuple[dict | None, str]:
+    """A result file as the consoles accept it (the web console reads the same format)."""
+    if not isinstance(doc, dict) or doc.get("format") != RESULT_FORMAT:
+        return None, "This is not a RoboArm measurement result."
+    if doc.get("version") != RESULT_VERSION:
+        return None, f"Result version {doc.get('version')}: this console reads version {RESULT_VERSION}."
+    joints = doc.get("joints")
+    if not isinstance(joints, dict) or not joints:
+        return None, "The result has no joints."
+    for key, r in joints.items():
+        if key not in ("J1", "J2", "J3", "J4") or not isinstance(r, dict) or r.get("verdict") not in (
+                "ok", "holds_itself", "unclear", "too_few"):
+            return None, f"Joint {key!r} in the result is not readable."
+        for n in ("kt_nm_per_a", "friction_down_nm", "friction_down_min_nm"):
+            if n in r and not (isinstance(r[n], (int, float)) and 0 <= r[n] < 10):
+                return None, f"{key} {n} = {r[n]!r} is not a sensible number."
+        if r["verdict"] == "ok" and "kt_nm_per_a" not in r:
+            return None, f"{key}: the result says ok but has no torque per amp."
+    return doc, ""
+
+
+def result_words(doc: dict) -> list[str]:
+    """The result in plain words, one line per joint."""
+    names = {j.key: j.name for j in JOINTS}
+    out = []
+    for key, r in doc["joints"].items():
+        name, v = names.get(key, key), r["verdict"]
+        if v == "ok":
+            out.append(f"{name}: its motor gives about {r['kt_nm_per_a'] / doc['kt_believed'] * 100:.0f} % of the "
+                       f"force the console counts on ({r['kt_nm_per_a']:.2f} N·m per amp instead of "
+                       f"{doc['kt_believed']:.2f}). Its gears hold back about {r['friction_down_nm']:.3f} N·m when "
+                       f"letting the arm down. ({r['poses']} poses)")
+        elif v == "holds_itself":
+            out.append(f"{name}: its gears hold the arm up on their own, even with the motor doing nothing "
+                       f"(they hold back at least {r['friction_down_min_nm']:.3f} N·m). The motor's strength can't "
+                       f"be measured this way. ({r['poses']} poses)")
+        elif v == "unclear":
+            out.append(f"{name}: the readings don't follow the arm's weight, so nothing can be told. Measure again "
+                       "with the arm standing on a firm table.")
+        else:
+            out.append(f"{name}: only {r['poses']} poses measured; at least 3 are needed. Measure again.")
+    return out
+
+
+def write_result(doc: dict, path: str = RESULT_PATH) -> None:
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path, "w") as f:
+        json.dump(doc, f, indent=2)
+        f.write("\n")
 
 
 def options(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("test", choices=["rate", *TESTS])
+    ap.add_argument("test", choices=["rate", *TESTS, "fit"], help="fit: the poses result from logs (no arm needed)")
+    ap.add_argument("logs", nargs="*", help="fit: log files (default: every poses log in --out)")
+    ap.add_argument("--result", default=None, help="fit: also save the result file here")
     ap.add_argument("--joint", choices=["J1", "J2", "J3"], default="J2")
     ap.add_argument("--port", default="/dev/ttyACM0")
     ap.add_argument("--demo", action="store_true", help="simulated arm")
@@ -455,6 +700,16 @@ def options(argv=None):
 
 def main(argv=None):
     o = options(argv)
+    if o.test == "fit":
+        import glob
+        paths = o.logs or sorted(glob.glob(os.path.join(o.out, "sysid_poses_*.json")))
+        docs = [load_log(p) for p in paths]
+        doc = make_result(docs, [os.path.basename(p) for p in paths])
+        print("\n".join(result_words(doc)) if doc["joints"] else "No poses logs.")
+        if o.result:
+            write_result(doc, o.result)
+            print(f"saved {o.result}")
+        return
     if o.demo:
         arm = make_demo_arm()
     else:

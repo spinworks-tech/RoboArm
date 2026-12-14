@@ -575,6 +575,7 @@ class Arm:
         self.joints = joints
         self.states = [JointState(j, j.id, strength_ma=j.strength_ma) for j in joints]
         self.lock = threading.RLock()
+        self.stops = 0               # counts STOP presses: a task started before a STOP must not switch a motor on
         self.rec_file = None
         self.rec_writer = None
         self.rec_path: str | None = None
@@ -845,6 +846,7 @@ class Arm:
     def stop_all(self) -> None:
         """Emergency stop: motor power off everywhere (broadcast, then each servo to be sure)."""
         with self.lock:
+            self.stops += 1
             self.free = self.play = self.grip = self.squeezing = self.jog = None
             self.bus.w1(BROADCAST_ID, ADDR_TORQUE, 0)
             for st in self.states:

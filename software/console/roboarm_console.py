@@ -36,6 +36,7 @@ from hd1910 import (
     ADDR_MODE, ADDR_OFFSET, ADDR_TORQUE, MODE_CURRENT, MODE_POSITION, MODE_SPEED, Bus, SerialTransport,
     SimTransport, find_urt2_port, status_problems,
 )
+import sysid
 
 POLL_S = 0.05
 GRIP_WORDS = {None: "leave it", "open": "Open it", "close": "Close it", "grab": "Grab (gentle)", "to": "Open to"}
@@ -139,6 +140,10 @@ class RoboArmConsole(App):
     #summary { width: 1fr; content-align: left middle; height: 3; }
     #stop { min-width: 26; }
     #messages { height: 7; border: round $primary; }
+    #meas-steps { height: auto; margin: 0 0 1 0; }
+    #meas-text { height: auto; border: round $accent; padding: 0 1; margin: 0 0 1 0; }
+    #meas-status { height: 3; border: round $primary; padding: 0 1; margin: 0 0 1 0; }
+    #meas-result { height: auto; padding: 0 1; margin: 0 0 1 0; }
     .intro { padding: 0 1 1 1; color: $text-muted; }
     .row { height: auto; margin: 0 0 1 0; }
     .row Label, .row Static { margin: 0 1 0 0; }
@@ -173,8 +178,18 @@ class RoboArmConsole(App):
         Binding("q", "quit", "Quit"),
     ]
 
-    def __init__(self, arm: Arm, profile_note: str = "", sequence_path: str | None = SEQUENCE_PATH):
+    def __init__(self, arm: Arm, profile_note: str = "", sequence_path: str | None = SEQUENCE_PATH,
+                 measure_dir: str = sysid.USER_LOG_DIR, result_path: str = sysid.RESULT_PATH,
+                 measure_args: list[str] | None = None):
         super().__init__()
+        # the Measure tab: where its logs and result are kept, and extra sysid.py options (the tests: faster)
+        self.measure_dir, self.result_path, self.measure_args = measure_dir, result_path, measure_args or []
+        self.meas_step = 0                      # 0 get ready, 1 shoulder, 2 elbow, 3 result
+        self.meas_running = False
+        self.meas_tester: list = []             # the running test's Tester, for its status line
+        self.meas_logs: list[str] = []          # logs measured since the console started
+        self.meas_last: dict = {}               # per joint: the last run's outcome (sysid.measure's dict)
+        self.meas_result: dict | None = None
         self.arm = arm
         self.profile_note = profile_note         # where the profile in use came from, said at start
         self.profile_source = "the profile kept on this computer" if profile_note.startswith("Using") else ""
@@ -210,6 +225,8 @@ class RoboArmConsole(App):
                 yield from self.compose_settings()
             with TabPane("6 · Teach", id="tab-teach"):
                 yield from self.compose_teach()
+            with TabPane("7 · Measure", id="tab-measure"):
+                yield from self.compose_measure()
         yield RichLog(id="messages", markup=True, wrap=True)
         yield Footer()
 
@@ -424,6 +441,30 @@ class RoboArmConsole(App):
                 yield Button("Load from file", id="teach-load")
                 yield Button("Remove all", id="teach-clear")
 
+    def compose_measure(self) -> ComposeResult:
+        with VerticalScroll():
+            yield Static(
+                "Measure how strong your [b]shoulder[/b] and [b]elbow[/b] motors really are, and how much their gears "
+                "hold back, so the simulator can behave like [i]your[/i] arm. It takes about 15 minutes. The arm "
+                "moves slowly, a few degrees at a time, and only ever downwards. Keep a hand close under the forearm "
+                "(not touching) while it runs. [b]STOP[/b] (Space) switches every motor off at once: the arm drops, "
+                "so be ready to catch it. The base is not measured.", classes="intro")
+            yield Static("", id="meas-steps")
+            yield Static("", id="meas-pose")
+            yield Static("", id="meas-text")
+            with Horizontal(classes="row"):
+                yield Button("Check the arm", id="meas-check")
+                yield Button("Relax shoulder and elbow", id="meas-relax")
+                yield Button("▶ Start", variant="success", id="meas-start")
+                yield Button("Carry on", id="meas-carry", classes="hidden")
+                yield Button("← Back", id="meas-back")
+                yield Button("Next step →", variant="primary", id="meas-next")
+            yield Static("Not measuring.", id="meas-status")
+            yield Static("", id="meas-result")
+            with Horizontal(classes="row"):
+                yield Button("Save the result", variant="primary", id="meas-save")
+                yield Static("", id="meas-saved")
+
     # ---- start / stop ----
     def on_mount(self) -> None:
         self.sub_title = self.arm.bus.name
@@ -452,6 +493,10 @@ class RoboArmConsole(App):
         worker = get_current_worker()
         while not worker.is_cancelled and not self.quitting:
             t0 = time.monotonic()
+            if self.meas_running:            # the measurement reads the servos itself (it must see every warning)
+                self.call_from_thread(self.refresh_view, [])
+                time.sleep(POLL_S)
+                continue
             try:
                 events = self.arm.poll()
             except Exception as e:   # a USB unplug must not kill the console
@@ -472,6 +517,8 @@ class RoboArmConsole(App):
     def action_quit(self) -> None:
         def done(choice: str | None) -> None:
             if choice in ("relax", "hold"):
+                if self.meas_running and choice == "relax":
+                    self.arm.stop_all()          # the measurement ends without switching anything back on
                 self.quitting = True
                 self.workers.cancel_group(self, "poll")
                 self.arm.shutdown(relax=(choice == "relax"))
@@ -572,6 +619,9 @@ class RoboArmConsole(App):
 
     def run_bus(self, fn, *args, then=None) -> None:
         """Run a bus command off the UI thread and report its result in the message box."""
+        if self.meas_running:
+            self.say("[yellow]A measurement is running (tab 7): wait until it ends, or press STOP.[/]")
+            return
         def job():
             try:
                 res = fn(*args)
@@ -633,6 +683,8 @@ class RoboArmConsole(App):
             self.refresh_readings(on, total)
         elif tab == "tab-teach":
             self.refresh_teach()
+        elif tab == "tab-measure":
+            self.refresh_measure()
 
     def refresh_move(self) -> None:
         st = self.st
@@ -775,6 +827,8 @@ class RoboArmConsole(App):
             self.action_stop_all()
         elif bid.startswith("teach-"):
             self.on_teach_button(bid)
+        elif bid.startswith("meas-"):
+            self.on_measure_button(bid)
         # move tab
         elif bid == "hold":
             self.run_bus(self.arm.hold, st, True)
@@ -1152,6 +1206,175 @@ class RoboArmConsole(App):
                  "Keep the space around the arm clear. STOP (Space) switches every motor off: the arm drops.",
                  go, "Play in a loop" if loop else "Play")
 
+    # ---- the Measure tab ----
+    MEAS_STEPS = ("Get ready", "Shoulder", "Elbow", "Result")
+    MEAS_JOINT = {1: "J2", 2: "J3"}
+
+    def meas_text(self) -> str:
+        step = self.meas_step
+        if step == 0:
+            return ("[b]Get ready.[/b] You need: the 6 V supply switched on, a clear space around the arm, and about "
+                    "15 minutes. The arm must start standing [b]straight up[/b]. To stand it up: hold the arm, press "
+                    "[b]Relax shoulder and elbow[/b], move it by hand, and let go once it balances. "
+                    "Then press [b]Check the arm[/b], and [b]Next step[/b].")
+        if step == 3:
+            return ("[b]Result.[/b] What the measurements found, in plain words. [b]Save the result[/b] keeps it on "
+                    f"this computer ({escape(self.result_path)}); the web console can read that file. Nothing in "
+                    "the servos changes.")
+        key = self.MEAS_JOINT[step]
+        n = len(sysid.POSES[key])
+        what = ("the shoulder leans the arm forward a little more each time, from upright to 45° forward"
+                if key == "J2" else
+                "the shoulder stays upright and the forearm leans out a little more each time, until it is level")
+        last = self.meas_last.get(key)
+        done = ""
+        if last and not self.meas_running:
+            if last["stopped"]:
+                done = (f"\n[yellow]Stopped: {escape(last['stopped'])}[/] "
+                        + ("Every motor is off." if last["stop"] else "The joints hold where they are: support the arm "
+                           "before relaxing it.")
+                        + (f" [b]Carry on[/b] continues from pose {last['carry_from']} (stand the arm up first if it "
+                           "is lower than that pose)." if last["carry_from"] else "") + " [b]Start[/b] measures again "
+                           "from the first pose.")
+            else:
+                done = f"\n[green]Done: {n} poses measured.[/] Press [b]Next step[/b]."
+        return (f"[b]{self.MEAS_STEPS[step]}[/b] ({n} poses, about {n} minutes): {what}. At each pose the motor "
+                "holds the arm, then lets go a little at a time until the arm just starts to sink, a degree or two. "
+                "Then it moves on to the next pose, lower down. Start with the arm standing straight up; keep a hand "
+                "close under the forearm. Press [b]Start[/b]." + done)
+
+    def refresh_measure(self) -> None:
+        marks = []
+        for i, name in enumerate(self.MEAS_STEPS):
+            key = self.MEAS_JOINT.get(i)
+            ok = key and self.meas_last.get(key) and not self.meas_last[key]["stopped"]
+            mark = "[b cyan]▶[/]" if i == self.meas_step else "[green]✓[/]" if ok else "·"
+            marks.append(f"{mark} {i + 1} {name}")
+        self.query_one("#meas-steps", Static).update("     ".join(marks))
+        self.query_one("#meas-pose", Static).update(
+            "[b]Arm now:[/b] " + "  ·  ".join(
+                f"{s.joint.name} {s.angle:+.1f}°" + (" [green]on[/]" if s.torque else "")
+                if s.online and s.fb else f"{s.joint.name} —" for s in self.arm.states))
+        self.query_one("#meas-text", Static).update(self.meas_text())
+        t = self.meas_tester[-1] if self.meas_tester else None
+        status = (t.status if t and self.meas_running else
+                  "[b green]Measuring…[/]" if self.meas_running else "Not measuring.")
+        self.query_one("#meas-status", Static).update(("[b green]● [/]" if self.meas_running else "") + escape(status))
+        last = self.meas_last.get(self.MEAS_JOINT.get(self.meas_step, ""), {})
+        carry = self.query_one("#meas-carry", Button)
+        carry.set_class(not (last.get("carry_from") and not self.meas_running), "hidden")
+        if last.get("carry_from"):
+            carry.label = f"Carry on from pose {last['carry_from']}"
+        for bid in ("#meas-check", "#meas-relax", "#meas-back", "#meas-next", "#meas-save"):
+            self.query_one(bid, Button).disabled = self.meas_running
+        self.query_one("#meas-start", Button).disabled = self.meas_running or self.meas_step not in (1, 2)
+        self.query_one("#meas-save", Button).disabled = self.meas_running or self.meas_result is None
+
+    def meas_problem(self, key: str, from_pose: int = 1) -> str | None:
+        why = sysid.start_problem(self.arm, key, from_pose)
+        if why:
+            return why
+        low = [s for s in self.arm.states if s.online and s.fb and s.joint.key in ("J1", "J2", "J3")
+               and 0 < s.fb.volt < 5.5]
+        if low:
+            return f"The supply is low ({low[0].fb.volt:.1f} V at {low[0].label}): switch on the 6 V supply."
+        return None
+
+    def measure_start(self, carry_from: int = 1) -> None:
+        key = self.MEAS_JOINT[self.meas_step]
+        why = self.meas_problem(key, carry_from)
+        if why:
+            self.say(f"[yellow]Not started. {escape(why)}[/]")
+            return
+        n = len(sysid.POSES[key]) - carry_from + 1
+        name = self.arm.state(key).joint.name.lower()
+
+        def go():
+            o = sysid.options(["poses", "--joint", key, "--out", self.measure_dir, "--yes",
+                               "--from-pose", str(carry_from)] + self.measure_args)
+            demo = isinstance(self.arm.bus.t, SimTransport)
+            self.meas_tester.clear()
+            self.meas_running = True
+
+            def say(m: str) -> None:
+                self.call_from_thread(self.say, escape(m))
+
+            def job():
+                try:
+                    res = sysid.measure(self.arm, "poses", key, o, demo=demo, say=say, cancel=lambda: self.quitting,
+                                        tester=self.meas_tester)
+                except Exception as e:      # noqa: BLE001
+                    res = {"path": None, "stopped": f"error: {e}", "stop": False, "carry_from": None}
+                self.call_from_thread(self.measure_done, key, res)
+            self.run_worker(job, thread=True, group="measure")
+        self.ask(f"Measure the {name}?",
+                 f"The shoulder and elbow switch on and hold. Then the {name} goes through {n} poses, about "
+                 f"{n} minutes, sinking a degree or two at each one.\nKeep a hand close under the forearm, not "
+                 "touching. STOP (Space) switches every motor off: the arm drops.", go, "Start")
+
+    def measure_done(self, key: str, res: dict) -> None:
+        self.meas_running = False
+        self.meas_last[key] = res
+        if res["path"]:
+            self.meas_logs.append(res["path"])
+        name = self.arm.state(key).joint.name
+        if res["stopped"]:
+            self.say(f"[yellow]{name} measurement stopped: {escape(res['stopped'])}[/]")
+        else:
+            self.say(f"[green]{name} measured.[/] Press [b]Next step[/b] on tab 7.")
+        self.refresh_measure()
+
+    def measure_result(self) -> None:
+        import glob
+        paths = self.meas_logs or sorted(glob.glob(os.path.join(self.measure_dir, "sysid_poses_*.json")))
+        docs = []
+        for p in paths:
+            try:
+                docs.append(sysid.load_log(p))
+            except (OSError, ValueError) as e:
+                self.say(f"[yellow]Skipped {escape(os.path.basename(p))}: {escape(str(e))}[/]")
+        doc = sysid.make_result(docs, [os.path.basename(p) for p in paths])
+        self.meas_result = doc if doc["joints"] else None
+        self.query_one("#meas-result", Static).update(
+            "\n".join("• " + escape(w) for w in sysid.result_words(doc)) if doc["joints"]
+            else "[yellow]Nothing measured yet: go back and measure the shoulder and the elbow.[/]")
+
+    def on_measure_button(self, bid: str) -> None:
+        if self.meas_running:
+            return
+        if bid == "meas-check":
+            key = self.MEAS_JOINT.get(self.meas_step, "J2")
+            why = self.meas_problem(key)
+            self.say(f"[yellow]{escape(why)}[/]" if why else
+                     "[green]The arm is ready:[/] both joints answer, the supply is on and the arm stands upright.")
+        elif bid == "meas-relax":
+            def relax():
+                for k in ("J3", "J2"):
+                    st = self.arm.state(k)
+                    if st.online:
+                        self.run_bus(self.arm.hold, st, False)
+            self.ask("Relax the shoulder and elbow?",
+                     "Hold the arm with your hand first: the shoulder and elbow motors switch off and the arm "
+                     "will drop.\nThen stand it straight up by hand and let go once it balances.", relax, "Relax")
+        elif bid == "meas-start":
+            self.measure_start()
+        elif bid == "meas-carry":
+            last = self.meas_last.get(self.MEAS_JOINT.get(self.meas_step, ""), {})
+            if last.get("carry_from"):
+                self.measure_start(last["carry_from"])
+        elif bid in ("meas-next", "meas-back"):
+            self.meas_step = max(0, min(3, self.meas_step + (1 if bid == "meas-next" else -1)))
+            if self.meas_step == 3:
+                self.measure_result()
+            self.refresh_measure()
+        elif bid == "meas-save" and self.meas_result:
+            try:
+                sysid.write_result(self.meas_result, self.result_path)
+                self.query_one("#meas-saved", Static).update(f"Saved to {escape(self.result_path)}")
+                self.say(f"[green]Result saved to {escape(self.result_path)}.[/]")
+            except OSError as e:
+                self.say(f"[red]Could not save the result: {escape(str(e))}[/]")
+
     def on_teach_button(self, bid: str) -> None:
         i = self.teach_row()
         needs_row = bid in ("teach-up", "teach-down", "teach-replace", "teach-goto", "teach-grip", "teach-wait-down",
@@ -1305,6 +1528,8 @@ def main() -> None:
 
     if a.demo:
         transport = SimTransport()
+        from arm import add_sim_gravity
+        add_sim_gravity(transport.servos)       # the arm's weight in force mode, for the Measure tab
     else:
         port = a.port or find_urt2_port()
         if not port:

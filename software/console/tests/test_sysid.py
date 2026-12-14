@@ -1,6 +1,7 @@
 """sysid.py: the measuring script for the model fit (system identification), on the simulated arm."""
 import json
 import os
+import time
 import sys
 
 import pytest
@@ -48,6 +49,7 @@ def test_poses_logs_a_band_and_ends_holding(tmp_path):
     assert len(doc["columns"]) == len(doc["rows"][0]) == 15
     for pose in (0, 1):
         tries = [s for s in doc["segments"] if s["kind"] == "band" and s["pose"] == pose]
+        tries = tries[1:] if tries[0]["moved"] > 0.5 else tries   # started above the band: once, lower
         ma = [s["ma"] for s in tries]
         assert ma == sorted(ma, reverse=True)              # stepping down from above what holds it
         assert all(abs(s["moved"]) <= 0.5 for s in tries[:-1]) and tries[-1]["moved"] < -0.5   # still, then lets down
@@ -131,3 +133,85 @@ def test_from_pose_carries_on(tmp_path):
     o = opts(tmp_path, "poses", "--joint", "J2", "--from-pose", "6", "--try-s", "0.25", "--step-ma", "26")
     doc = load(sysid.run(arm, "poses", "J2", o, demo=True))
     assert sorted({s["pose"] for s in doc["segments"] if s["kind"] == "band"}) == [5, 6]
+
+
+def fake_poses_log(key, kt, fric, step=6.5):
+    """A poses log as the test writes it, for an arm with torque per amp kt and friction fric (letting down)."""
+    j = ["J1", "J2", "J3"].index(key)
+    segs, rows = [], []
+    for n, (q2, q3) in enumerate(sysid.POSES[key]):
+        tau = gravity_torques([0, q2, q3, 0])[j]
+        sg = 1 if tau >= 0 else -1
+        edge = (abs(tau) - fric) / kt * 1000                 # mA towards lifting below which it lets down
+        i = 3 * abs(tau) / 0.65 * 1000 + step
+        while True:
+            down = i < edge
+            segs.append({"seg": len(segs), "kind": "band", "joint": key, "ma": sg * i, "pose": n,
+                         "moved": -1.5 * sg if down else 0.0})
+            rows.append([len(rows) * 0.1, len(segs) - 1, sg * i, 0.0, q2, q3, 0.0] + [0.0] * 8)
+            if down:
+                break
+            i -= step
+    return {"format": sysid.LOG_FORMAT, "test": "poses", "joint": key, "segments": segs, "rows": rows}
+
+
+def test_fit_poses_finds_kt_and_friction():
+    r = sysid.fit_poses([fake_poses_log("J2", 0.22, 0.03)], "J2")
+    assert r["verdict"] == "ok" and r["poses"] == len(sysid.POSES["J2"])
+    assert r["kt_nm_per_a"] == pytest.approx(0.22, rel=0.05)
+    assert r["friction_down_nm"] == pytest.approx(0.03, abs=0.003)
+
+
+def test_fit_poses_gears_that_hold_the_arm_on_their_own():
+    """As the real elbow (2026-12-14): it only let down when pushed, at every pose."""
+    r = sysid.fit_poses([fake_poses_log("J3", 0.22, 0.06)], "J3", kt_ref=0.22)
+    assert r["verdict"] == "holds_itself"
+    assert r["friction_down_nm"] == pytest.approx(0.06, abs=0.003)
+    assert r["friction_down_min_nm"] <= 0.06
+
+
+def test_fit_poses_unclear_and_too_few():
+    doc = fake_poses_log("J2", 0.22, 0.03)
+    assert sysid.fit_poses([doc], "J3")["verdict"] == "too_few"
+    flat = fake_poses_log("J2", 0.22, 0.03)
+    for s in flat["segments"]:                     # every pose lets down at the same current: no slope
+        if s["moved"]:
+            s["ma"] = 80.0
+    assert sysid.fit_poses([flat], "J2")["verdict"] in ("unclear", "ok")
+
+
+def test_result_file_roundtrip_and_words(tmp_path):
+    doc = sysid.make_result([fake_poses_log("J2", 0.22, 0.03), fake_poses_log("J3", 0.22, 0.06)], ["a", "b"])
+    assert doc["joints"]["J2"]["verdict"] == "ok" and doc["joints"]["J3"]["verdict"] == "holds_itself"
+    path = tmp_path / "sysid.json"
+    sysid.write_result(doc, str(path))
+    back = json.loads(path.read_text())
+    assert sysid.check_result(back)[0] is not None
+    words = sysid.result_words(back)
+    assert "Shoulder" in words[0] and "%" in words[0] and "Elbow" in words[1] and "on their own" in words[1]
+    assert sysid.check_result({"format": "x"})[0] is None
+    bad = dict(back, joints={"J2": {"verdict": "ok"}})
+    assert sysid.check_result(bad)[0] is None
+
+
+def test_start_problem_refuses_a_shoulder_that_would_have_to_lift():
+    arm, _ = demo_arm(J2=-30)
+    assert "lift" in sysid.start_problem(arm, "J2")       # first pose -15: it would have to lift
+    assert sysid.start_problem(arm, "J2", from_pose=4) is None   # pose 4 is -30: no lift
+    arm, _ = demo_arm()
+    assert sysid.start_problem(arm, "J2") is None and sysid.start_problem(arm, "J3") is None
+
+
+def test_stop_ends_a_measurement_with_every_motor_off(tmp_path):
+    import threading
+    arm, _ = demo_arm()
+    o = opts(tmp_path, "poses", "--joint", "J2", "--try-s", "0.25")
+    out = {}
+    th = threading.Thread(target=lambda: out.update(sysid.measure(arm, "poses", "J2", o, demo=True, say=lambda m: None)))
+    th.start()
+    time.sleep(1.5)
+    arm.stop_all()
+    th.join(10)
+    assert out["stop"] and out["path"]
+    time.sleep(0.5)
+    assert not any(s.torque for s in arm.states)
