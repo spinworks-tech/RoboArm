@@ -212,8 +212,8 @@ The servo values above are guesses. `console/sysid.py` measures the real joints 
 
 | Number | MuJoCo | Comes from |
 |---|---|---|
-| Torque per amp (kt) | (the consoles' `KT_NM_PER_A`) | `poses`: at 6–8 poses the current where the shoulder / elbow just falls and just rises. The middle carries the weight, so kt = the model's gravity torque / that current |
-| Dry friction | `frictionloss` | `sweep`: the jump in current between moving up and moving down (or half the gap in `poses`) |
+| Torque per amp (kt) | (the consoles' `KT_NM_PER_A`) | `poses`: at 6–7 poses of different weight, the current below which the shoulder / elbow starts to let the arm down. There kt × current = gravity torque − friction, so a straight line through the poses gives kt and the friction when letting down |
+| Dry friction | `frictionloss` | `sweep`: the jump in current between moving up and moving down (or the letting-down friction from `poses`) |
 | Friction growing with speed | `damping` | `sweep`: the slope of the current against speed, at 4 constant speeds |
 | Motor inertia at the joint | `armature` | `steps`: MuJoCo replays each force-mode push with the current that was sent, and the armature is chosen so the simulated angle follows the measured one |
 
@@ -227,6 +227,8 @@ python sysid_fit.py --synthetic      # logs from a model with known numbers: che
 kt and the masses can't be told apart from currents alone, so **weigh the printed parts first**. kt is only reported: to use it, change `KT_NM_PER_A` in `console/arm.py` and `web-console/js/arm.js` and the kt in `free_move.py` together. A new fit keeps the joints it didn't measure from the last `sysid_params.json` (`--fresh` starts over). Delete the file and rebuild to go back to the guesses. Fitting numbers on its own uses only numpy (no scipy). If the servos report the current without its sign, the sweep fit takes the sign from the model.
 
 ## Changelog
+
+**14 December 2026 (2)**: first measurements on the real shoulder (logs in `sysid_logs/`). It lets the arm down at a sharp current, but hardly lifts from standing still: it never lifted at 600 mA where about 300 mA should do, and couldn't lift the straight arm back 5° at −65° even at 1300 mA. So `poses` now only measures letting down. At each pose it starts at twice the model's current and steps down until the arm creeps, then moves on to a lower pose, never lifting back. From 12 poses (21–100 mN·m of weight): **kt ≈ 0.22 N·m/A** (the consoles assume 0.65) and **0.031 N·m** of friction when letting down, with 4.7 mN·m of scatter. Not in `sysid_params.json` yet: MuJoCo's friction is the same both ways, and lifting still needs measuring. One run went wrong: at a nearly balanced pose (forearm leaning back) the real arm was back-heavy and crept 84° backwards, try after try. `sysid.py` now has a drift limit, stops a pose that creeps the wrong way, and only uses poses where the weight clearly pulls forwards.
 
 **14 December 2026**: system identification. `console/sysid.py` (tests `rate`, `poses`, `sweep`, `steps`) logs the real arm, `sysid_fit.py` fits kt, `frictionloss`, `damping` and `armature` per joint, and `braccio_hd1910_light.py` takes them from `sysid_params.json` (per joint; without the file the XML is unchanged). On synthetic logs the fit finds known numbers within about 2 %.
 

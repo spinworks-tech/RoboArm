@@ -5,9 +5,9 @@ reading (angles, speeds, currents of all joints) to a JSON file. software/simula
 then fits the model's numbers to the logs. Tests, in the order to run them:
 
     rate     how many readings a second the bus gives (nothing moves)
-    poses    shoulder / elbow: at several poses, the current that carries the arm's weight and the
-             friction band around it (small force-mode tries, as measure_free_move.py)
-             -> torque per amp (kt) and dry friction
+    poses    shoulder / elbow: at several poses, the current at which the joint just starts to let the
+             arm down (force-mode tries stepping down from what holds it)
+             -> torque per amp (kt) and the friction when letting down
     sweep    slow moves at a few constant speeds, back and forth (position mode)
              -> dry and speed-dependent friction (damping)
     steps    short force-mode pushes from standing still
@@ -53,9 +53,20 @@ MAX_FORE_DEG = 105.0     # ...and the forearm points at most this far from strai
 # Test poses (shoulder, elbow) in degrees. Shoulder below 0 leans the arm to the front (+x); the forearm
 # points at q2 - q3 from upright. A MuJoCo test checks them all against the table and the base.
 POSES = {
-    "J2": [(-60, 0), (-45, 0), (-30, 0), (-15, 0), (-60, -40), (-45, -40), (-30, -40), (-50, 30)],
-    "J3": [(-20, 40), (-20, 70), (0, 60), (0, 90), (-30, 40), (10, 90)],
+    # the shoulder only goes down from pose to pose (it hardly lifts from standing still: 2026-12-14), never past
+    # -45, the forearm always leaning forwards and the weight clearly pulling forwards (model 34..98 mN*m): at a
+    # nearly balanced pose (forearm leaning back) the real arm turned out back-heavy and crept backwards
+    # each pose at least 5 deg lower than the last: letting down by a degree or two never leaves it above the next
+    "J2": [(-15, 0), (-20, 0), (-25, 0), (-30, 0), (-35, 20), (-40, 20), (-45, 20)],
+    # the elbow: shoulder upright, the forearm leaning further out each time (letting down only)
+    "J3": [(0, 25), (0, 40), (0, 55), (0, 70), (0, 85), (0, 95)],
 }
+MIN_POSE_NM = {"J2": 0.03, "J3": 0.015}   # a poses pose: the model's weight torque on the tested joint...
+POSES_STEP_MA = {"J2": 13.0, "J3": 6.5}
+MIN_LEAN_DEG = 15.0      # ...the forearm leaning at least this far forwards...
+DRIFT_DEG = 6.0          # ...and the tested joint stays this close to where it got to at the pose, or the test
+                         # stops (it sags ~1 deg each time it switches back to holding between tries)
+
 SWEEP = {                # joint: (lo, hi, the pose of the shoulder and elbow while it sweeps)
     "J1": (-60.0, 60.0, (0.0, 0.0)),
     "J2": (-65.0, 30.0, (None, 0.0)),
@@ -64,6 +75,7 @@ SWEEP = {                # joint: (lo, hi, the pose of the shoulder and elbow wh
 STEP_START = {"J1": (0.0, 0.0, 0.0), "J2": (0.0, -30.0, 0.0), "J3": (0.0, 0.0, 60.0)}   # J1, J2, J3
 SWEEP_DPS = (4.4, 8.8, 17.6, 35.2)   # the servo's speed comes in steps of ~4.4 deg/s
 STEP_DELTA_MA = (80.0, 160.0, 240.0)
+BAND_MAX_DPS = 20.0      # a band try stops as soon as the joint moves this fast (no hard drops)
 STEP_DELTA_J1_MA = (150.0, 250.0, 350.0)   # no weight on the base: it needs more to beat the friction
 
 
@@ -210,8 +222,10 @@ class Tester:
         while time.monotonic() < end:
             self.read(seg)
 
-    def force_try(self, key: str, ma: float, secs: float, max_move: float, kind: str, **info) -> tuple[float, float]:
-        """From holding: force mode with ma (+ = towards + angles) for secs, or until it has moved max_move.
+    def force_try(self, key: str, ma: float, secs: float, max_move: float, kind: str, max_dps: float = 1e9,
+                  **info) -> tuple[float, float]:
+        """From holding: force mode with ma (+ = towards + angles) for secs, or until it has moved max_move
+        or turns faster than max_dps.
         Returns (moved deg, mean current the servo reports in the second half)."""
         arm, st = self.arm, self.st(key)
         self.read(self.log.seg(kind="hold"))
@@ -232,7 +246,7 @@ class Tester:
             while time.monotonic() - t0 < secs:
                 self.read(seg, sent)
                 cur.append(st.current_now)
-                if abs(st.angle - a0) > max_move:
+                if abs(st.angle - a0) > max_move or abs(st.speed_dps_now or 0.0) > max_dps:
                     break
                 self.check_range()
         finally:
@@ -252,36 +266,59 @@ def need_ma(arm: Arm, key: str, weight: float = 1.0) -> float:
 
 
 def run_poses(t: Tester, key: str, o) -> None:
-    """At each pose: tries from below the weight current upwards until the joint rises (as
-    measure_free_move.py), so the log has the currents where it falls, stays and rises."""
-    other = "J3" if key == "J2" else "J2"
-    poses = POSES[key][: o.max_poses] if o.max_poses else POSES[key]
-    for n, (q2, q3) in enumerate(poses):
+    """At each pose: force-mode tries from above what holds it, stepping down until the joint just starts to
+    let down (creeps the way the weight pulls). Then on to the next pose, without lifting it back: the real
+    shoulder lets down easily but hardly lifts from standing still (2026-12-14), so the poses go downwards.
+    The log has, per pose, the lowest current that kept it still and the one at which it crept down."""
+    first_pose = max(1, o.from_pose)
+    poses = list(enumerate(POSES[key]))[first_pose - 1:]
+    poses = poses[: o.max_poses] if o.max_poses else poses
+    j = KEYS.index(key)
+    step = o.step_ma or POSES_STEP_MA[key]
+    for n, (q2, q3) in poses:
+        tau = gravity_torques([0.0, q2, q3, 0.0])[j]
+        if abs(tau) < MIN_POSE_NM[key] * o.weight or q2 - q3 > -MIN_LEAN_DEG:
+            raise Abort(f"pose {q2:+.0f}, {q3:+.0f}: the weight on {t.st(key).label} is too small to be sure "
+                        "which way it pulls")
         t.move_to({"J2": q2, "J3": q3})
-        t.settle(o.settle_s)
+        pose_deg = t.st(key).angle                  # where it really got to: drift is measured from here
+        seg = t.log.seg(kind="hold")
+        t.settle(max(o.settle_s, 0.3), seg)
         need = need_ma(t.arm, key, o.weight)
         s = 1.0 if need >= 0 else -1.0
-        start = abs(need) * 0.4
-        print(f"pose {n + 1}/{len(poses)}: shoulder {q2:+.0f}, elbow {q3:+.0f}  model: {need:+.0f} mA carries it")
-        for attempt in range(6):
-            i, fell, rose = start, False, False
-            while abs(i) <= o.max_ma + 1e-6:
-                moved, servo = t.force_try(key, s * i, o.try_s, o.max_move, "band", pose=n, q2=q2, q3=q3)
-                up = moved * s
-                what = "rises" if up > 1 else "falls" if up < -1 else "stays"
-                print(f"   set {s * i:+5.0f} mA  servo {servo:+5.0f} mA  moved {moved:+5.1f} deg  {what}")
-                t.move_to({"J2": q2, "J3": q3}, tol=1.0)
-                rose = up > 1
-                fell |= up < -1
-                if rose or not fell:
-                    break                             # found the top of the band, or it didn't fall: start lower
-                i += o.step_ma
-            if rose and fell:
+        held = [r[11 + j] for r in t.log.rows if r[1] == seg and r[11 + j] is not None]
+        held = sum(held) / len(held) if held else 0.0
+        # twice the model's figure: above where the real shoulder lets down (1.6-1.7 x on 2026-12-14), far below
+        # where it lifts (over 600 mA). The current it holds with in position mode varies too much (43..591 mA)
+        i = min(o.max_ma, 2 * abs(need) + step)
+        print(f"pose {n + 1}/{len(POSES[key])}: shoulder {q2:+.0f}, elbow {q3:+.0f}  model: {need:+.0f} mA carries it, "
+              f"holding takes {held:+.0f} mA; first try {s * i:+.0f} mA")
+        first, lifted = True, False
+        while i >= -o.max_ma:
+            off = t.st(key).angle - pose_deg
+            if abs(off) > DRIFT_DEG:
+                raise Abort(f"{t.st(key).label} has drifted {off:+.1f} deg from this pose (at most {DRIFT_DEG:.0f}).")
+            moved, servo = t.force_try(key, s * i, o.try_s, o.max_move, "band", max_dps=o.max_dps, pose=n,
+                                       q2=q2, q3=q3)
+            down = moved * s < -0.5
+            print(f"   set {s * i:+5.0f} mA  servo {servo:+5.0f} mA  moved {moved:+5.1f} deg  "
+                  + ("lets down" if down else "rises" if moved * s > 0.5 else "stays"))
+            t.hold_all()
+            t.settle(0.15)
+            if moved * s > 0.5:
+                if not lifted and i > abs(need):
+                    lifted = True                     # started too high: once, from the model's figure
+                    print("   it lifted: starting again from the model's figure")
+                    i = abs(need)
+                    continue
+                print("   it crept the other way: the weight doesn't pull the way the model says here. Next pose.")
                 break
-            if fell:
-                print(f"   it never rose up to {o.max_ma:.0f} mA: skipping this pose")
+            if down:
+                if first:
+                    print("   it let down at the first try: no edge here")
                 break
-            start -= 4 * o.step_ma
+            first = False
+            i -= step
 
 
 def run_sweep(t: Tester, key: str, o) -> None:
@@ -298,7 +335,7 @@ def run_sweep(t: Tester, key: str, o) -> None:
         for r in range(o.repeats):
             for target in (hi, lo):
                 print(f"  {t.st(key).label}: to {target:+.0f} deg at {real:.1f} deg/s")
-                t.move_to({key: target}, dps=real, tol=1.0, kind="sweep", timeout_extra=4.0)
+                t.move_to({key: target}, dps=real, kind="sweep", timeout_extra=4.0)
                 t.settle(o.settle_s)
 
 
@@ -314,10 +351,10 @@ def run_steps(t: Tester, key: str, o) -> None:
         for s in (1.0, -1.0):
             need = need_ma(t.arm, key, o.weight)
             ma = need + s * d
-            moved, servo = t.force_try(key, ma, o.step_s, o.max_step_move, "step", delta=s * d)
+            moved, servo = t.force_try(key, ma, o.step_s, o.max_step_move, "step", max_dps=o.max_step_dps, delta=s * d)
             print(f"  set {ma:+5.0f} mA (weight {need:+.0f}, push {s * d:+.0f})  servo {servo:+5.0f} mA  "
                   f"moved {moved:+5.1f} deg")
-            t.move_to(start, tol=1.0)
+            t.move_to(start)
             t.settle(o.settle_s)
 
 
@@ -387,23 +424,30 @@ def options(argv=None):
     ap.add_argument("--port", default="/dev/ttyACM0")
     ap.add_argument("--demo", action="store_true", help="simulated arm")
     ap.add_argument("--yes", action="store_true", help="don't ask before starting")
+    ap.add_argument("--base-ok", action="store_true", help="allow the base (J1) tests: its lead must be long enough")
     ap.add_argument("--out", default=LOG_DIR, help="folder for the logs")
     ap.add_argument("--weight", type=float, default=1.0, help="the arm's weight / the model's, for the start currents")
     ap.add_argument("--settle-s", type=float, default=0.5)
     g = ap.add_argument_group("poses")
     g.add_argument("--max-ma", type=float, default=600.0)
-    g.add_argument("--step-ma", type=float, default=13.0)
+    g.add_argument("--step-ma", type=float, help="mA between tries (shoulder 13, elbow 6.5: its weights are small)")
     g.add_argument("--try-s", type=float, default=0.6)
-    g.add_argument("--max-move", type=float, default=4.0)
-    g.add_argument("--max-poses", type=int, default=0, help="only the first N poses")
+    g.add_argument("--max-move", type=float, default=2.0, help="a try stops after this many degrees")
+    g.add_argument("--max-dps", type=float, default=BAND_MAX_DPS, help="...or at this speed")
+    g.add_argument("--max-poses", type=int, default=0, help="only N poses")
+    g.add_argument("--from-pose", type=int, default=1, help="start at pose N (to carry on after a stop)")
     g = ap.add_argument_group("sweep")
     g.add_argument("--speeds", type=float, nargs="+", default=list(SWEEP_DPS), help="deg/s")
     g.add_argument("--repeats", type=int, default=2)
     g = ap.add_argument_group("steps")
     g.add_argument("--deltas", type=float, nargs="+", help="mA pushed on top of the weight current")
     g.add_argument("--step-s", type=float, default=1.0)
-    g.add_argument("--max-step-move", type=float, default=20.0)
+    g.add_argument("--max-step-move", type=float, default=12.0)
+    g.add_argument("--max-step-dps", type=float, default=45.0, help="a push stops at this speed")
     o = ap.parse_args(argv)
+    if o.joint == "J1" and not o.base_ok:
+        ap.error("the base tests wait for a longer servo lead: the base's lead is too short to twist it "
+                 "(2026-12-14). Add --base-ok when it is long enough")
     if o.test == "poses" and o.joint == "J1":
         ap.error("poses is for the shoulder (J2) and elbow (J3): nothing weighs on the base")
     return o

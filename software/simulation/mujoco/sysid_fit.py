@@ -9,8 +9,9 @@ joint J1..J3 it fits:
     armature      the motor's inertia seen at the joint [kg*m^2] steps (MuJoCo replays each push)
 
 How:
-  poses  the current where the joint just falls and where it just rises: their middle carries the
-         weight (the model's gravity torque / kt), half their gap is the dry friction.
+  poses  the current below which the shoulder / elbow starts to let the arm down, at poses of different
+         weight: kt * current = gravity torque - friction, a straight line -> kt and the friction.
+         (Only letting down: the real shoulder hardly lifts from standing still, 2026-12-14.)
   sweep  at a constant speed:  i = gravity torque / kt + sign(speed) * dry / kt + speed * damping / kt
          (straight least squares). If the servos report the current without its sign, the sign comes
          from the model and the fit is repeated until it stops changing.
@@ -153,7 +154,9 @@ class Bench:
 
 # ---- fits ---------------------------------------------------------------------------------
 def band_fit(bench: Bench, logs: list[RunLog], key: str) -> dict | None:
-    """poses: each pose's band -> the weight current (middle) and the dry friction (half the gap)."""
+    """poses: at each pose the edge where the joint starts to let the arm down: between the lowest current
+    that kept it still and the one it crept down at. There  kt * i = gravity - friction, so a straight line
+    through the edges of poses with different weights gives kt (slope) and the letting-down friction."""
     j = KEYS.index(key)
     groups: dict = {}
     for lg in logs:
@@ -163,36 +166,35 @@ def band_fit(bench: Bench, logs: list[RunLog], key: str) -> dict | None:
             rows = lg.rows_of(s["seg"])
             if len(rows) and "moved" in s:
                 groups.setdefault((lg.name, s["pose"]), []).append((s["ma"], s["moved"], lg.q[rows[0]]))
-    tau, mid, half = [], [], []
+    tau, edge = [], []
     for tries in groups.values():
         pose = np.nanmean([q for _, _, q in tries], axis=0)
         tg = bench.gravity(pose)[j]
         sg = 1.0 if tg >= 0 else -1.0
-        up = sorted((sg * ma, sg * mv) for ma, mv, _ in tries)        # current towards lifting, movement up
-        falls = [i for i, mv in up if mv < -1]
-        rises = [i for i, mv in up if mv > 1]
-        if not falls or not rises:
+        up = [(sg * ma, sg * mv) for ma, mv, _ in tries]          # current towards lifting, movement up
+        down = [i for i, mv in up if mv < -0.5]
+        still = [i for i, mv in up if abs(mv) <= 0.5]
+        if not down or not still:
             continue
-        last_fall, first_rise = max(falls), min(rises)
-        stays = [i for i, mv in up if -1 <= mv <= 1 and last_fall < i < first_rise]
-        lo = (last_fall + (min(stays) if stays else first_rise)) / 2
-        hi = ((max(stays) if stays else last_fall) + first_rise) / 2
+        top = max(down)                                            # highest current it still let down at
+        above = [i for i in still if i > top]
+        if not above:
+            continue
         tau.append(tg)
-        mid.append(sg * (lo + hi) / 2 / 1000.0)
-        half.append((hi - lo) / 2 / 1000.0)
-    if len(tau) < 2:
+        edge.append(sg * (top + min(above)) / 2 / 1000.0)
+    if len(tau) < 3:
         return None
-    tau, mid = np.array(tau), np.array(mid)
-    spread = np.ptp(tau) > 0.5 * np.max(np.abs(tau))     # an offset only if the torques differ enough to see it
-    A = np.c_[tau, np.ones_like(tau)] if spread else tau[:, None]
-    x, *_ = np.linalg.lstsq(A, mid, rcond=None)
-    a, e = (x[0], x[1]) if spread else (x[0], 0.0)
-    if not (KT_RANGE[0] < 1.0 / a < KT_RANGE[1]):
+    tau, edge = np.array(tau), np.array(edge)
+    if np.ptp(np.abs(tau)) < 0.02:
+        return None                                                # weights too alike to see a slope
+    sg = np.sign(tau)
+    A = np.c_[edge, sg]                                            # tau = kt * edge + friction * sign
+    (kt, fric), *_ = np.linalg.lstsq(A, tau, rcond=None)
+    if not (KT_RANGE[0] < kt < KT_RANGE[1]):
         return None
-    kt = 1.0 / a
-    return {"kt": float(kt), "offset_ma": float(e * 1000), "frictionloss": float(kt * np.mean(half)),
-            "poses": len(tau), "tau": tau.tolist(), "mid_ma": (mid * 1000).tolist(),
-            "half_ma": (np.array(half) * 1000).tolist()}
+    rms = float(np.sqrt(np.mean((A @ [kt, fric] - tau) ** 2)))
+    return {"kt": float(kt), "frictionloss": float(max(fric, 0.0)), "friction_down": float(fric),
+            "offset_ma": 0.0, "poses": len(tau), "rms_nm": rms, "tau": tau.tolist(), "edge_ma": (edge * 1000).tolist()}
 
 
 def speed_of(t: np.ndarray, q: np.ndarray, span_s: float = 0.1) -> np.ndarray:
@@ -343,8 +345,8 @@ def fit_all(logs: list[RunLog], kt: float | None = None, free=("armature",), xml
         if b:
             details.setdefault(key, {})["poses"] = b
             kts[key] = b["kt"]
-            say(f"{key} poses: kt {b['kt']:.3f} N*m/A from {b['poses']} poses, dry friction {b['frictionloss']:.4f} N*m, "
-                f"offset {b['offset_ma']:+.0f} mA")
+            say(f"{key} poses: kt {b['kt']:.3f} N*m/A from {b['poses']} poses, friction letting down "
+                f"{b['friction_down']:.4f} N*m, rms {b['rms_nm'] * 1000:.1f} mN*m")
     if kt is None:
         for key in ("J2", "J3"):
             if key in kts:
@@ -432,11 +434,12 @@ def plot(res: dict, folder: Path = RISULTATI) -> list[Path]:
             d = det[n]
             if n == "poses":
                 tau = np.array(d["tau"])
-                ax.errorbar(tau, d["mid_ma"], yerr=d["half_ma"], fmt="o", label="band (measured)")
-                xs = np.linspace(min(0, tau.min()), max(0, tau.max()), 2)
-                ax.plot(xs, xs / d["kt"] * 1000 + d["offset_ma"], label=f"kt {d['kt']:.3f} N*m/A")
+                ax.plot(tau, d["edge_ma"], "o", label="lets down below (measured)")
+                xs = np.linspace(tau.min(), tau.max(), 2)
+                ax.plot(xs, (xs - np.sign(xs.mean()) * d["friction_down"]) / d["kt"] * 1000,
+                        label=f"kt {d['kt']:.3f} N*m/A, friction {d['friction_down']:.3f} N*m")
                 ax.set_xlabel("model gravity torque [N*m]")
-                ax.set_ylabel("current that carries it [mA]")
+                ax.set_ylabel("current [mA]")
             elif n == "sweep":
                 tau, w, y, k, c, dd, e = d["_plot"]
                 ax.plot(np.degrees(w), (y - tau / k) * 1000, ".", ms=2, label="measured - gravity")
@@ -499,24 +502,17 @@ def synthetic_logs(true: dict, kt: float, rng=None, dt: float = 0.01, step_delta
             q = [0.0, q2, q3, 0.0]
             tg = bench.gravity(q)[j]
             s = 1.0 if tg >= 0 else -1.0
-            need = abs(tg) / KT_BELIEVED * 1000
-            start = need * 0.4
-            for _ in range(6):                               # as sysid.run_poses: start lower until it falls
-                i, fell, rose = start, False, False
-                while abs(i) <= 600:
-                    ma = s * round(i / ustep) * ustep
-                    torque = kt * ma / 1000
-                    moved = 3.0 if torque > tg + fc else -3.0 if torque < tg - fc else 0.0
-                    segs.append({"seg": len(segs), "kind": "band", "joint": key, "ma": ma, "moved": moved, "pose": n})
-                    rows.append(_row(t, len(segs) - 1, ma, q))
-                    t += 1.0
-                    rose, fell = moved * s > 0, fell or moved * s < 0
-                    if rose or not fell:
-                        break
-                    i += 13.0
-                if fell:
+            i = (abs(tg) + fc) / kt * 1000 + 26.0                # what holds it, plus a bit: it stays
+            while i > -600:
+                ma = s * round(i / ustep) * ustep
+                torque = kt * ma / 1000
+                moved = -2.0 * s if s * torque < abs(tg) - fc else 0.0
+                segs.append({"seg": len(segs), "kind": "band", "joint": key, "ma": ma, "moved": moved, "pose": n})
+                rows.append(_row(t, len(segs) - 1, ma, q))
+                t += 1.0
+                if moved:
                     break
-                start -= 4 * 13.0
+                i -= con.POSES_STEP_MA[key]
         docs.append(_doc("poses", key, segs, rows))
     for key in FITTED:                                           # sweep
         j = KEYS.index(key)

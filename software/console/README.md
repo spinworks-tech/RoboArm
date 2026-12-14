@@ -157,15 +157,17 @@ python measure_free_move.py --demo                 # on the simulated arm
 
 ### Measuring the arm for the simulator (system identification)
 
-`sysid.py` measures how the real joints behave, so the MuJoCo model can be fitted to them (`software/simulation/mujoco/sysid_fit.py`). It moves one joint at a time (base, shoulder or elbow) while the others hold, and saves every reading to a JSON file in `software/simulation/mujoco/sysid_logs/`. It has the same safety rules as `measure_free_move.py`. It refuses to start unless each joint is at least 15° inside its safe range and the arm is well above the table. A first start upright is fine. Every target stays inside those limits, and every return to a start angle is checked. On any problem or Ctrl+C the joints hold where they are. Keep a hand close under the arm and the 6 V supply on.
+`sysid.py` measures how the real joints behave, so the MuJoCo model can be fitted to them (`software/simulation/mujoco/sysid_fit.py`). It moves one joint at a time (shoulder or elbow; the base only with `--base-ok`, once its servo lead is long enough to twist it) while the others hold, and saves every reading to a JSON file in `software/simulation/mujoco/sysid_logs/`. It has the same safety rules as `measure_free_move.py`. It refuses to start unless each joint is at least 15° inside its safe range and the arm is well above the table. A first start upright is fine. Every target stays inside those limits, and every return to a start angle is checked. On any problem or Ctrl+C the joints hold where they are. Keep a hand close under the arm and the 6 V supply on.
 
 ```
 python sysid.py rate                      # how many readings a second the bus gives (nothing moves)
-python sysid.py poses --joint J2          # shoulder, then --joint J3: the current that carries the weight at 8 / 6 poses
-python sysid.py sweep --joint J1          # slow moves at 4 speeds, back and forth (also J2, J3)
-python sysid.py steps --joint J1          # short pushes in force mode (also J2, J3)
+python sysid.py poses --joint J2          # shoulder (7 poses), then --joint J3 (6): the current below which it lets the arm down
+python sysid.py sweep --joint J2          # slow moves at 4 speeds, back and forth (also J3)
+python sysid.py steps --joint J2          # short pushes in force mode (also J3)
 python sysid.py sweep --joint J2 --demo   # on the simulated arm
 ```
+
+`poses` only lets the joint down, never lifts it back: the real shoulder lets down easily but hardly lifts from standing still (14 December 2026). Each pose is lower than the last, and if a run stops, `--from-pose N` carries on from pose N. It stops if the tested joint drifts more than 6° from its pose, and moves on to the next pose if the joint creeps the wrong way.
 
 Then, in `software/simulation/mujoco`: `python sysid_fit.py` (see that folder's README). Weigh the printed parts first: the fit can only tell the motor's strength apart from the arm's weight if the model's masses are right.
 
