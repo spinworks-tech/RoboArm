@@ -126,7 +126,7 @@ TEACH_GRAB_MAX_MA = 1000.0
 TEACH_HELD_DEG = 3.0         # a grab that stops this far short of the closed end has something in it
 GRIP_TOUCH_MA = 150.0        # closing to find the object: at most this current (the gears must still turn)
 GRIP_TOUCH_DPS = 30.0        # ...and this slowly
-GRIP_TOUCH_RISE_MA = 40.0    # touched: the current rises this far above what closing freely takes, or it stops
+GRIP_TOUCH_RISE_MA = 40.0    # touched: the current rises this far above what closing freely takes as it slows, or it stops
 GRIP_PAST_DEG = 1.0          # after the touch it may close this much further...
 GRIP_PAST_DEG_PER_100MA = 1.0  # ...plus this per 100 mA of grab current (500 mA: 6 deg, ~0.5 mm per finger)
 
@@ -1449,12 +1449,17 @@ class Arm:
         if el < 0.3 or st.max_deg - st.angle <= TEACH_HELD_DEG:
             return []                              # starting, or closed: nothing (thick enough) in it
         cur, v = abs(st.fb.current) if st.fb else 0.0, abs(st.speed_dps_now or 0.0)
-        rise = sq["base"] is not None and cur >= sq["base"] + GRIP_TOUCH_RISE_MA
+        slowed = v < 0.5 * GRIP_TOUCH_DPS
+        rise = sq["base"] is not None and cur >= sq["base"] + GRIP_TOUCH_RISE_MA and slowed
         if rise or (v < 1.0 and el > 0.5):
-            sq["touch"] = st.angle
-            self._press(self.squeezing)
-        elif v >= 1.0:
-            sq["base"] = cur if sq["base"] is None else min(sq["base"], 0.8 * sq["base"] + 0.2 * cur)
+            sq["hits"] = sq.get("hits", 0) + 1         # two readings in a row: one slow reading is not a touch
+            if sq["hits"] >= 2:
+                sq["touch"] = st.angle
+                self._press(self.squeezing)
+            return []
+        sq["hits"] = 0
+        if not slowed:                                 # closing freely: what that takes
+            sq["base"] = cur if sq["base"] is None else 0.8 * sq["base"] + 0.2 * cur
         return []
 
     def squeeze_touched(self) -> bool:

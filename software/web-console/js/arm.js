@@ -111,7 +111,7 @@ export const TEACH = {
 export const GRIP = {
   touchMa: 150,        // closing to find the object: at most this current (the gears must still turn)
   touchDps: 30,        // ...and this slowly
-  touchRiseMa: 40,     // touched: the current rises this far above what closing freely takes, or it stops
+  touchRiseMa: 40,     // touched: the current rises this far above what closing freely takes as it slows, or it stops
   pastDeg: 1,          // after the touch it may close this much further...
   pastDegPer100Ma: 1,  // ...plus this per 100 mA of grab current (500 mA: 6°, ~0.5 mm per finger)
 };
@@ -1424,13 +1424,18 @@ export class Arm {
     const el = now() - sq.t;
     if (el < 0.3 || st.maxDeg - st.angle <= TEACH.heldDeg) return;   // starting, or closed: nothing (thick enough) in it
     const cur = st.fb ? Math.abs(st.fb.current) : 0, v = Math.abs(st.speedDpsNow ?? 0);
-    const rise = sq.base !== null && cur >= sq.base + GRIP.touchRiseMa;
+    const slowed = v < 0.5 * GRIP.touchDps;
+    const rise = sq.base !== null && cur >= sq.base + GRIP.touchRiseMa && slowed;
     if (rise || (v < 1 && el > 0.5)) {
-      sq.touch = st.angle;
-      await this._press(this.squeezing);
-    } else if (v >= 1) {
-      sq.base = sq.base === null ? cur : Math.min(sq.base, 0.8 * sq.base + 0.2 * cur);
+      sq.hits = (sq.hits ?? 0) + 1;                // two readings in a row: one slow reading is not a touch
+      if (sq.hits >= 2) {
+        sq.touch = st.angle;
+        await this._press(this.squeezing);
+      }
+      return;
     }
+    sq.hits = 0;
+    if (!slowed) sq.base = sq.base === null ? cur : 0.8 * sq.base + 0.2 * cur;   // closing freely: what that takes
   }
 
   /** The squeeze has found the object (or it is not closing to find it). */
