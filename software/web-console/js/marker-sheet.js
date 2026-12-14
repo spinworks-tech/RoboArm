@@ -70,43 +70,43 @@ export function sheetSvg(AR) {
 </svg>`;
 }
 
+/** The dock seen from above, base frame mm (its outline, from Docking station quickrelease.stl). */
+const DOCK_OUTLINE = [[-41.9, 43.6], [8.5, 43.6], [4.5, 92.4], [-37.9, 92.4]];
+
 /**
- * The base stickers as SVG (A4 portrait, mm): each marker with a white border and a cut line, and a map of
- * the base's top seen from above, showing where each goes. AR = js-aruco2.
+ * The base stickers as SVG (A4 portrait, mm): a 1:1 map of the base's top seen from above (the arm's front
+ * at the top, the dock hatched on its side), with each sticker drawn where it goes, and the stickers to cut
+ * out, each with a small arrow towards the arm's front. No words but FRONT OF THE ARM. AR = js-aruco2.
  */
 export function stickersSvg(AR) {
   const dict = new AR.Dictionary(SHEET.dictionary);
   const s = BASE_STICKERS.marker, pad = BASE_STICKERS.border;   // white border inside the cut line
+  const w = s + 2 * pad;                       // the cut sticker
   const parts = [];
-  // the base's top, from above, 1:1, the arm's front at the top of the page (as on the camera sheet)
-  const b = SHEET.base, ox = 105, oy = 150;    // page point of the base joint's axis
+  const arrow = (cx, top, k) => `<path d="M ${cx - 1.2 * k} ${top} L ${cx} ${top - 1.4 * k} L ${cx + 1.2 * k} ${top} Z" fill="#000"/>`;
+  // the map: the base's top, 1:1, the arm's front at the top of the page (as on the camera sheet)
+  const b = SHEET.base, ox = 120, oy = 175;    // page point of the base joint's axis
   const P = (x, y) => [ox - y, oy - x];        // base mm -> page mm
   const [bx0, by0] = P(b.x1, b.y1), [bx1, by1] = P(b.x0, b.y0);
+  parts.push('<defs><pattern id="hatch" width="3" height="3" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="3" stroke="#777" stroke-width="0.6"/></pattern></defs>');
   parts.push(`<rect x="${bx0}" y="${by0}" width="${bx1 - bx0}" height="${by1 - by0}" fill="none" stroke="#000" stroke-width="0.5"/>`);
-  parts.push(`<rect x="${ox - 24.5}" y="${oy - 10}" width="34" height="20" fill="#ddd" stroke="#999" stroke-width="0.3"/>`);
-  parts.push(svgText(ox - 7.5, oy + 1.5, 3, 'base servo', 'fill="#555"'));
-  parts.push(svgText((bx0 + bx1) / 2, by0 - 14, 5, 'FRONT OF THE ARM', 'font-weight="bold"'));
-  parts.push(`<path d="M ${ox - 4} ${by0 - 4} L ${ox} ${by0 - 10} L ${ox + 4} ${by0 - 4} Z" fill="#000"/>`);
-  parts.push(svgText(bx0 + 2, by1 + 8, 3.4, 'dock side', 'text-anchor="start" fill="#555"'));
-  parts.push(svgText(bx1 - 2, by1 + 8, 3.4, 'right side', 'text-anchor="end" fill="#555"'));
+  parts.push(`<polygon points="${DOCK_OUTLINE.map(([x, y]) => P(x, y).join(',')).join(' ')}" fill="url(#hatch)" stroke="#555" stroke-width="0.5"/>`);
+  parts.push(`<rect x="${ox - 24.5}" y="${oy - 10}" width="34" height="20" fill="#ddd" stroke="#999" stroke-width="0.3"/>`);   // the base servo
   for (const m of BASE_STICKERS.markers) {
     const [cx, cy] = P(m.x, m.y);
-    const w = s + 2 * pad;                     // the cut sticker
-    parts.push(`<rect x="${cx - w / 2}" y="${cy - w / 2}" width="${w}" height="${w}" fill="none" stroke="#000" stroke-width="0.4" stroke-dasharray="1.5 1"/>`);
-    parts.push(svgText(cx, cy + 1.5, 4, `sticker ${m.id}`));
+    parts.push(`<rect x="${cx - w / 2}" y="${cy - w / 2}" width="${w}" height="${w}" fill="none" stroke="#000" stroke-width="0.3" stroke-dasharray="1.5 1"/>`);
+    parts.push(...markerRects(dict, m.id, cx - s / 2, cy - s / 2, s));
+    parts.push(arrow(cx, cy - s / 2 - 0.4, 1));
   }
-  parts.push(svgText(105, by1 + 18, 3.6, 'The base\'s top seen from above, actual size: push each sticker into its corner (dashed),'));
-  parts.push(svgText(105, by1 + 23, 3.6, 'edges flush with the base\'s edges, the small arrow on it towards the arm\'s front.'));
-  // the stickers to cut out
-  BASE_STICKERS.markers.forEach((m, i) => {
-    const x0 = 55 + i * 70, y0 = 30;
-    parts.push(`<rect x="${x0 - pad}" y="${y0 - pad}" width="${s + 2 * pad}" height="${s + 2 * pad}" fill="none" stroke="#999" stroke-width="0.25" stroke-dasharray="2 1"/>`);
+  parts.push(svgText((bx0 + bx1) / 2, by0 - 16, 5, 'FRONT OF THE ARM', 'font-weight="bold"'));
+  parts.push(arrow((bx0 + bx1) / 2, by0 - 4, 4));
+  // the stickers to cut out, in the same order as on the map (left to right)
+  BASE_STICKERS.markers.map((m) => [m, P(m.x, m.y)[1]]).sort((p, q) => p[1] - q[1]).forEach(([m], i) => {
+    const x0 = 70 + i * 50, y0 = 25;
+    parts.push(`<rect x="${x0 - pad}" y="${y0 - pad}" width="${w}" height="${w}" fill="none" stroke="#999" stroke-width="0.25" stroke-dasharray="2 1"/>`);
     parts.push(...markerRects(dict, m.id, x0, y0, s));
-    parts.push(`<path d="M ${x0 + s / 2 - 1.2} ${y0 - 0.4} L ${x0 + s / 2} ${y0 - 1.8} L ${x0 + s / 2 + 1.2} ${y0 - 0.4} Z" fill="#000"/>`);
-    parts.push(svgText(x0 + s / 2, y0 + s + pad + 5, 3.6, `sticker ${m.id}`));
+    parts.push(arrow(x0 + s / 2, y0 - 0.4, 1));
   });
-  parts.push(svgText(105, 16, 5, 'RoboArm base stickers', 'font-weight="bold"'));
-  parts.push(svgText(105, 22, 3.2, 'Print at 100 %. Cut along the grey lines, keeping the white border. The black square must measure ' + s + ' mm.', 'fill="#555"'));
   return `<svg xmlns="http://www.w3.org/2000/svg" width="210mm" height="297mm" viewBox="0 0 210 297">
   <rect width="210" height="297" fill="#fff"/>
   ${parts.join('\n  ')}
