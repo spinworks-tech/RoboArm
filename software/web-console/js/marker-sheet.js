@@ -40,38 +40,37 @@ function markerRects(dict, id, x0, y0, size) {
 
 const svgText = (x, y, size, s, extra = '') => `<text x="${x}" y="${y}" font-size="${size}" font-family="sans-serif" ${extra.includes('text-anchor') ? '' : 'text-anchor="middle" '}${extra}>${s}</text>`;
 
-/** The sheet as SVG, in millimetres. AR = js-aruco2. */
+/** The dock seen from above, base frame mm (its outline, from Docking station quickrelease.stl). */
+const DOCK_OUTLINE = [[-41.9, 43.6], [8.5, 43.6], [4.5, 92.4], [-37.9, 92.4]];
+const HATCH = '<defs><pattern id="hatch" width="3" height="3" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="3" stroke="#777" stroke-width="0.6"/></pattern></defs>';
+
+/** The sheet as SVG, in millimetres: the markers, the base's outline with the dock hatched on its side,
+ *  FRONT OF THE ARM and a 100 mm line to check the print's scale. No other words. AR = js-aruco2. */
 export function sheetSvg(AR) {
   const dict = new AR.Dictionary(SHEET.dictionary);
-  const parts = SHEET.markers.flatMap((m) => markerRects(dict, m.id, m.x, m.y, SHEET.marker));
   const b = SHEET.base;
   const [bx0, by0] = worldToPage(b.x1 / 1000, b.y1 / 1000);
   const [bx1, by1] = worldToPage(b.x0 / 1000, b.y0 / 1000);
   const [ox, oy] = [SHEET.origin.x, SHEET.origin.y];
   const midX = (bx0 + bx1) / 2;
-  const text = svgText;
+  const dockPts = DOCK_OUTLINE.map(([x, y]) => worldToPage(x / 1000, y / 1000).join(',')).join(' ');
+  const parts = SHEET.markers.flatMap((m) => markerRects(dict, m.id, m.x, m.y, SHEET.marker));
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${SHEET.width}mm" height="${SHEET.height}mm" viewBox="0 0 ${SHEET.width} ${SHEET.height}">
+  ${HATCH}
   <rect width="${SHEET.width}" height="${SHEET.height}" fill="#fff"/>
+  <polygon points="${dockPts}" fill="url(#hatch)" stroke="#555" stroke-width="0.5"/>
   ${parts.join('\n  ')}
   <rect x="${bx0}" y="${by0}" width="${bx1 - bx0}" height="${by1 - by0}" fill="none" stroke="#000" stroke-width="0.5" stroke-dasharray="3 2"/>
-  ${text(midX, by0 + 14, 5, 'Stand the arm\'s base here')}
-  ${text(midX, by0 + 21, 3.2, 'edges on the dashed line', 'fill="#555"')}
   <line x1="${ox - 4}" y1="${oy}" x2="${ox + 4}" y2="${oy}" stroke="#000" stroke-width="0.3"/>
   <line x1="${ox}" y1="${oy - 4}" x2="${ox}" y2="${oy + 4}" stroke="#000" stroke-width="0.3"/>
   <line x1="${midX}" y1="${by0 - 3}" x2="${midX}" y2="${by0 - 30}" stroke="#000" stroke-width="1"/>
   <path d="M ${midX - 4} ${by0 - 24} L ${midX} ${by0 - 32} L ${midX + 4} ${by0 - 24} Z" fill="#000"/>
-  ${text(midX, by0 - 36, 5, 'FRONT OF THE ARM', 'font-weight="bold"')}
-  ${text(midX, by1 + 8, 3.4, 'With the Base joint at 0°, the arm leans this way (towards FRONT) when the Shoulder goes below 0°.')}
-  <line x1="${midX - 50}" y1="${SHEET.height - 22}" x2="${midX + 50}" y2="${SHEET.height - 22}" stroke="#000" stroke-width="0.6"/>
-  <line x1="${midX - 50}" y1="${SHEET.height - 25}" x2="${midX - 50}" y2="${SHEET.height - 19}" stroke="#000" stroke-width="0.6"/>
-  <line x1="${midX + 50}" y1="${SHEET.height - 25}" x2="${midX + 50}" y2="${SHEET.height - 19}" stroke="#000" stroke-width="0.6"/>
-  ${text(midX, SHEET.height - 14, 3.4, 'This line must measure exactly 100 mm. If not, print again at 100 % (turn off "fit to page").')}
-  ${text(midX, SHEET.height - 8, 3, 'RoboArm camera sheet · keep it flat and do not cover the black squares', 'fill="#555"')}
+  ${svgText(midX, by0 - 36, 5, 'FRONT OF THE ARM', 'font-weight="bold"')}
+  <line x1="${midX - 50}" y1="${SHEET.height - 14}" x2="${midX + 50}" y2="${SHEET.height - 14}" stroke="#000" stroke-width="0.6"/>
+  <line x1="${midX - 50}" y1="${SHEET.height - 17}" x2="${midX - 50}" y2="${SHEET.height - 11}" stroke="#000" stroke-width="0.6"/>
+  <line x1="${midX + 50}" y1="${SHEET.height - 17}" x2="${midX + 50}" y2="${SHEET.height - 11}" stroke="#000" stroke-width="0.6"/>
 </svg>`;
 }
-
-/** The dock seen from above, base frame mm (its outline, from Docking station quickrelease.stl). */
-const DOCK_OUTLINE = [[-41.9, 43.6], [8.5, 43.6], [4.5, 92.4], [-37.9, 92.4]];
 
 /**
  * The base stickers as SVG (A4 portrait, mm): a 1:1 map of the base's top seen from above (the arm's front
@@ -88,7 +87,7 @@ export function stickersSvg(AR) {
   const b = SHEET.base, ox = 120, oy = 175;    // page point of the base joint's axis
   const P = (x, y) => [ox - y, oy - x];        // base mm -> page mm
   const [bx0, by0] = P(b.x1, b.y1), [bx1, by1] = P(b.x0, b.y0);
-  parts.push('<defs><pattern id="hatch" width="3" height="3" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="3" stroke="#777" stroke-width="0.6"/></pattern></defs>');
+  parts.push(HATCH);
   parts.push(`<rect x="${bx0}" y="${by0}" width="${bx1 - bx0}" height="${by1 - by0}" fill="none" stroke="#000" stroke-width="0.5"/>`);
   parts.push(`<polygon points="${DOCK_OUTLINE.map(([x, y]) => P(x, y).join(',')).join(' ')}" fill="url(#hatch)" stroke="#555" stroke-width="0.5"/>`);
   parts.push(`<rect x="${ox - 24.5}" y="${oy - 10}" width="34" height="20" fill="#ddd" stroke="#999" stroke-width="0.3"/>`);   // the base servo
