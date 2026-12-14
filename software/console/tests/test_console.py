@@ -208,3 +208,81 @@ def test_teach_tab_add_play_and_keep(tmp_path):
     asyncio.run(run())
     again = RoboArmConsole(Arm(Bus(SimTransport())), sequence_path=keep)
     assert len(again.seq) == 2 and again.seq.speed_dps == 60 and again.seq.waypoints[1]["grab_ma"] == 525
+
+
+def measure_app(tmp_path):
+    from arm import add_sim_gravity
+    t = SimTransport()
+    add_sim_gravity(t.servos, scale=1.3)
+    app = RoboArmConsole(Arm(Bus(t)), sequence_path=None, measure_dir=str(tmp_path),
+                         result_path=str(tmp_path / "sysid.json"),
+                         measure_args=["--try-s", "0.2", "--step-ma", "39", "--settle-s", "0.05", "--max-poses", "3"])
+    return app, t
+
+
+async def start_measuring(app, pilot):
+    await pilot.click("#meas-start")
+    assert await wait_for(pilot, lambda: isinstance(app.screen, Confirm))
+    await pilot.click("#yes")
+    assert await wait_for(pilot, lambda: app.meas_running)
+
+
+def test_measure_tab_shoulder_elbow_result(tmp_path):
+    import json
+    import sysid
+    app, t = measure_app(tmp_path)
+
+    async def run():
+        async with app.run_test(size=(160, 60)) as pilot:
+            assert await wait_for(pilot, lambda: app.arm.state("J2").online and app.arm.state("J3").online)
+            app.query_one(TabbedContent).active = "tab-measure"
+            await pilot.pause(0.5)
+            await pilot.click("#meas-next")
+            assert app.meas_step == 1
+            await start_measuring(app, pilot)
+            said = []
+            app.say = lambda text, say=app.say: (said.append(text), say(text))
+            app.run_bus(app.arm.hold, app.arm.state("J1"), False)   # another tab's command waits for the measurement
+            assert any("measurement is running" in m for m in said)
+            assert await wait_for(pilot, lambda: not app.meas_running, 90)
+            assert app.meas_last["J2"]["stopped"] is None and app.meas_last["J2"]["path"]
+            await pilot.click("#meas-next")
+            assert app.meas_step == 2
+            await pilot.click("#meas-start")                # the shoulder leans forward: it would have to lift
+            await pilot.pause(0.3)
+            assert not app.meas_running and not isinstance(app.screen, Confirm) and "J3" not in app.meas_last
+            await pilot.click("#meas-relax")
+            assert await wait_for(pilot, lambda: isinstance(app.screen, Confirm))
+            await pilot.click("#yes")
+            assert await wait_for(pilot, lambda: not app.arm.state("J2").torque and not app.arm.state("J3").torque)
+            for sv in t.servos[1:3]:                        # the user stands the arm up by hand
+                sv.raw = 2048.0
+            await start_measuring(app, pilot)
+            assert await wait_for(pilot, lambda: not app.meas_running, 90)
+            assert app.meas_last["J3"]["stopped"] is None
+            await pilot.click("#meas-next")
+            assert app.meas_step == 3 and set(app.meas_result["joints"]) == {"J2", "J3"}
+            await pilot.click("#meas-save")
+            doc = json.loads((tmp_path / "sysid.json").read_text())
+            assert sysid.check_result(doc)[0] is not None
+            assert len(doc["logs"]) == 2
+    asyncio.run(run())
+
+
+def test_measure_tab_stop_switches_everything_off(tmp_path):
+    app, _ = measure_app(tmp_path)
+
+    async def run():
+        async with app.run_test(size=(160, 60)) as pilot:
+            assert await wait_for(pilot, lambda: app.arm.state("J2").online and app.arm.state("J3").online)
+            app.query_one(TabbedContent).active = "tab-measure"
+            await pilot.pause(0.5)
+            await pilot.click("#meas-next")
+            await start_measuring(app, pilot)
+            await pilot.pause(1.5)
+            await pilot.press("space")
+            assert await wait_for(pilot, lambda: not app.meas_running, 10)
+            assert app.meas_last["J2"]["stop"] and app.meas_last["J2"]["carry_from"]
+            await pilot.pause(1.0)                           # nothing switches back on afterwards
+            assert not any(s.torque for s in app.arm.states)
+    asyncio.run(run())

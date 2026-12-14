@@ -43,6 +43,7 @@ uv run python roboarm_console.py
 
 | Date | Tab | Change |
 |---|---|---|
+| 14 Dec 2026 | **7 · Measure** (new) | Measure how strong the shoulder and elbow motors really are and how much their gears hold back, step by step, then save the result (`~/.config/roboarm/sysid.json`) for the simulator and the web console |
 | 13 Dec 2026 | **3 · Move** | The shoulder starts with a 1300 mA strength limit (800 mA stalled it with the arm straight out). A joint that can't reach its target because it uses all the current it is allowed now says so, with what to do |
 | 13 Dec 2026 | **6 · Teach** | **Teach a grab**: with the object in the gripper, press *Squeeze (try it)* and set how hard it holds; each waypoint keeps its own strength. Sequence files are now version 3; older files still load |
 | 13 Dec 2026 | **6 · Teach** | The gripper can also **grab** (close until it holds something, at a grab strength you set) or **open to** a set opening. Sequence files are now version 2; older files still load |
@@ -101,6 +102,17 @@ On tab **6 · Teach**, put the arm in a pose (by hand with the motors off, or wi
 
 Waypoints are angles in the simulator's direction, so a sequence works on any calibrated arm. A pose outside a joint's allowed range can't be added, and a sequence with a waypoint outside it (marked **!**) won't play. The replay ends with the joints holding if a joint loses contact, switches its motor off, changes mode, or doesn't reach a waypoint. The sequence is kept in `~/.config/roboarm/sequence.json`; **Save sequence to file** / **Load from file** use the same format as the web console. The web console's README explains the details: [The Teach tab](../web-console/README.md#the-teach-tab).
 
+### 7 · Measure
+
+Measures your arm so the simulator can behave like it: how strong the **shoulder** and **elbow** motors really are, and how much their gears hold back. It takes about 15 minutes and goes step by step: **1 Get ready**, **2 Shoulder**, **3 Elbow**, **4 Result**. Each step says what will happen. **Next step** and **Back** move between them.
+
+- **Get ready.** Switch on the 6 V supply. Hold the arm and press **Relax shoulder and elbow**, stand the arm straight up by hand, and let go once it balances. **Check the arm** says whether it is ready to start.
+- **Shoulder** (7 poses) and **Elbow** (6 poses). **Start** asks first. The shoulder and elbow switch on and hold. Then, at each pose, the motor lets go a little at a time until the arm just starts to sink a degree or two, and moves on to the next pose, lower down. The arm only ever moves downwards, because the shoulder can hardly lift the arm from standing still. Keep a hand close under the forearm. Before the elbow, stand the arm straight up again: the console refuses to start while the shoulder leans forward. The status line shows which pose it is on.
+- **If it stops** (the arm drifts more than 6° from a pose, a joint doesn't get where it should, a warning comes up), the joints hold where they are. **Carry on from pose N** continues from the next pose; **Start** begins again. **STOP** (Space) switches every motor off and nothing switches back on: catch the arm. While it measures, the other tabs' buttons wait.
+- **Result** says, in plain words, what it found. For example: "Shoulder: its motor gives about 34 % of the force the console counts on", or "Elbow: its gears hold the arm up on their own". **Save the result** keeps it in `~/.config/roboarm/sysid.json`, and the readings themselves stay in `~/.config/roboarm/sysid_logs/`. The web console can read that file. Nothing in the servos changes.
+
+The base isn't measured. `sysid.py` does the same from the command line, with more tests for developers: see [Measuring the arm for the simulator](#measuring-the-arm-for-the-simulator-system-identification).
+
 ## Arm profile, and limits for short cables
 
 **Where things are kept.** Centres, the gripper's two ends, angle limits and every other setting on tab 5 are stored **inside the servos**: they stay after power-off, whichever computer or console you use. The **arm profile** holds what the servos can't: which way each joint turns compared with the simulator, and the dock's angles. The terminal console keeps it in `~/.config/roboarm/profile.json`, so a new version of the console keeps it. With no profile, the console uses its built-in values.
@@ -154,6 +166,22 @@ python measure_free_move.py --direction            # from upright: which way doe
 python measure_free_move.py                        # arm leaning out: the current that carries the shoulder
 python measure_free_move.py --demo                 # on the simulated arm
 ```
+
+### Measuring the arm for the simulator (system identification)
+
+`sysid.py` measures how the real joints behave, so the MuJoCo model can be fitted to them (`software/simulation/mujoco/sysid_fit.py`). It moves one joint at a time (shoulder or elbow; the base only with `--base-ok`, once its servo lead is long enough to twist it) while the others hold, and saves every reading to a JSON file in `software/simulation/mujoco/sysid_logs/`. It has the same safety rules as `measure_free_move.py`. It refuses to start unless each joint is at least 15° inside its safe range and the arm is well above the table. A first start upright is fine. Every target stays inside those limits, and every return to a start angle is checked. On any problem or Ctrl+C the joints hold where they are. Keep a hand close under the arm and the 6 V supply on.
+
+```
+python sysid.py rate                      # how many readings a second the bus gives (nothing moves)
+python sysid.py poses --joint J2          # shoulder (7 poses), then --joint J3 (6): the current below which it lets the arm down
+python sysid.py sweep --joint J2          # slow moves at 4 speeds, back and forth (also J3)
+python sysid.py steps --joint J2          # short pushes in force mode (also J3)
+python sysid.py sweep --joint J2 --demo   # on the simulated arm
+```
+
+`poses` only lets the joint down, never lifts it back: the real shoulder lets down easily but hardly lifts from standing still (14 December 2026). Each pose is lower than the last, and if a run stops, `--from-pose N` carries on from pose N. It stops if the tested joint drifts more than 6° from its pose, and moves on to the next pose if the joint creeps the wrong way.
+
+Then, in `software/simulation/mujoco`: `python sysid_fit.py` (see that folder's README). Weigh the printed parts first: the fit can only tell the motor's strength apart from the arm's weight if the model's masses are right.
 
 ### Factory values (read from a new HD1910M, firmware 3.46)
 
