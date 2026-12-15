@@ -20,6 +20,7 @@ The [terminal console](../console) as a web page. Set up, centre, move and monit
 
 | Date | Tab | Change |
 |---|---|---|
+| 15 Dec 2026 | **9 · Gamepad** | **Record only part of the camera picture**, for privacy: tick the box, then drag the frame around what you want to show |
 | 15 Dec 2026 | **2 · Centre** | **Measure closing**: with the gripper empty, finds how much current it needs to close smoothly (stiff rails got a gentle grab stuck, and the console thought it held something). Grabs then close with it to find the object; kept in the arm profile |
 | 13 Dec 2026 | **3 · Move** | The shoulder starts with a 1300 mA strength limit (800 mA stalled it with the arm straight out). A joint that can't reach its target because it uses all the current it is allowed now says so, with what to do |
 | 13 Dec 2026 | **9 · Gamepad** | Shows the **simulated arm** copying the real one as you drive; **on top of the camera picture** if the camera was lined up on tab 6 |
@@ -158,6 +159,10 @@ Above the controls the tab shows the **simulated arm**, copying the real one as 
 | **D-pad** | ↑ ↓ speed (slow, normal, fast); ← → grab strength for A, 25 mA a step |
 | **View ⧉** | Crane mode / table mode |
 
+**Record a video**: the camera picture alone, or with the simulated arm on top (once the camera is lined up). Press **● Record**, then **■ Stop recording**, and use the **Download** link. The video is made in your browser and is not sent anywhere; leaving the tab stops it.
+
+To keep the rest of the room out of it, tick **Only part of the picture (privacy)**. A live preview shows a box: drag it to move it, or a corner to change its size. Only what is inside the box goes into the video file. The browser remembers the box. If the camera was off, the first press of Record only starts it, so you can check the box before anything is recorded. The box can't be changed while recording, and it doesn't follow the camera: if the camera is moved, check it again.
+
 **Rumble**: a firm pulse = got hold of something; two quick buzzes = closed on nothing; a gentle rumble while you pull RT on something held, stronger as it squeezes harder; a soft bump = an edge; a long buzz = STOP. If the computer passes no rumble to the pad, everything else still works.
 
 - **Edges**: the tip keeps at least 15 mm above the table, 70 mm high near the base, and out of the base's axis; each joint keeps to its allowed range (tab 3's limits). At an edge the tip stops there (and still slides along it), and the pad bumps.
@@ -255,6 +260,7 @@ Plain JavaScript modules. There is no build step and no npm dependencies. [Pico 
 | `js/free-panel.js` | The Free move tab. The logic (`startFreeMove`, `freeMoveCurrents`, `gravityTorques`) is in `arm.js` | `arm.py` has the logic; the terminal console has no Free move screen yet |
 | `js/teach-panel.js` | The Teach tab. The logic (`TeachSequence`, `startPlay`, `poseNow`) is in `arm.js` | `roboarm_console.py` (Teach tab) |
 | `js/gamepad-panel.js`, `js/gamepad.js`, `js/arm-ik.js` | The Gamepad tab: the pad, the tip's moves and the inverse kinematics. Streaming to the joints is `startJog` / `setJogTarget` in `arm.js` | (no gamepad tab; `start_jog` in `arm.py`) |
+| `js/recorder.js`, `js/record-region.js` | Recording a video on the Gamepad tab, and the box for recording only part of the picture | (web only) |
 | `js/gravity-model.js` | Masses and centres of mass for the gravity formula, generated from the MuJoCo model | `gravity_model.py` |
 
 Why Web Serial and not WebUSB: the USB boards (CH343 chip on the URT-2) show up as serial ports, and the computer's own driver holds them, so WebUSB cannot open them.
@@ -280,6 +286,7 @@ npm test          # or: node --test tests/*.test.mjs
 
 - `tests/arm.test.mjs`: the cases from `../console/tests/test_arm.py`. Each one runs twice, straight on the simulated servos and through the packet code over the simulated cable.
 - `tests/gamepad.test.mjs`: the arm's sizes against the MuJoCo model, the inverse kinematics, the edges, the stick directions in both modes, and short / long presses.
+- `tests/recorder.test.mjs`: the video's format and file name, and the privacy box: it stays inside the picture, and no pixel outside it is used.
 - `tests/feetech.test.mjs`: the bytes match what `scservo_sdk` sends, replies split across chunks, junk bytes, echoes from half-duplex adapters, bad checksums, timeouts and broadcast messages.
 
 ### Still to check on real hardware

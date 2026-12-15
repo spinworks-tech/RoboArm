@@ -5,6 +5,7 @@
 import { TEACH } from './arm.js';
 import { fk } from './arm-ik.js';
 import { clock, size, startRecording } from './recorder.js';
+import { checkRegion, createRegionPicker } from './record-region.js';
 import { PAD, PadButtons, READY, jogStart, jogStep, nearlyStraight, readPad, shape, stickCmd, triggerMa } from './gamepad.js';
 
 const $ = (sel, root) => root.querySelector(sel);
@@ -40,7 +41,7 @@ export function createGamepadPanel({ root, getArm, run, say, stopAll, teach, cam
     edgeAt: 0, buzzAt: 0, openedFull: false, pad: null, status: null, stuckS: 0,
   };
   const SAVE_KEY = 'roboarm-gamepad';
-  const opts = { flipLx: true };
+  const opts = { flipLx: true, recPart: false, recRegion: null };
   try { Object.assign(opts, JSON.parse(localStorage.getItem(SAVE_KEY) || '{}')); } catch { /* keep the defaults */ }
 
   root.innerHTML = `
@@ -59,9 +60,14 @@ export function createGamepadPanel({ root, getArm, run, say, stopAll, teach, cam
       <strong>Record a video</strong>
       <label><input type="radio" name="pad-rec-what" value="camera" checked> Camera only</label>
       <label><input type="radio" name="pad-rec-what" value="overlay"> Camera + the simulated arm on top</label>
+      <label><input type="checkbox" data-opt="recPart" ${opts.recPart ? 'checked' : ''}> Only part of the picture (privacy)</label>
       <button data-act="rec">● Record</button>
       <span data-rec-status class="muted"></span>
       <a data-rec-file hidden></a>
+      <div class="rec-part" data-rec-part hidden>
+        <p class="muted" data-rec-note></p>
+        <div data-rec-pick></div>
+      </div>
     </article>
     <div class="pad-grid">
       <article>
@@ -273,6 +279,7 @@ export function createGamepadPanel({ root, getArm, run, say, stopAll, teach, cam
   function show(t) {
     if (t - c.shown < 100) return;
     c.shown = t;
+    showPart();
     const a = arm();
     $('[data-pad]', root).textContent = c.pad ? `Gamepad: ${c.pad.id.replace(/\s*\(.*$/, '') || 'connected'}` : 'No gamepad. Plug it in and press any button on it.';
     $('[data-rumble]', root).textContent = c.pad ? (c.pad.vibrationActuator ? '· rumble works' : '· no rumble on this computer (everything else works)') : '';
@@ -300,11 +307,16 @@ export function createGamepadPanel({ root, getArm, run, say, stopAll, teach, cam
     for (const tr of root.querySelectorAll('tr[data-k]')) tr.classList.toggle('on', !!live[tr.dataset.k]);
   }
 
+  function saveOpts() {
+    try { localStorage.setItem(SAVE_KEY, JSON.stringify(opts)); } catch { /* not saved, still used */ }
+  }
+
   root.addEventListener('change', (e) => {
     const box = e.target.closest('[data-opt=flipLx]');
+    if (e.target.closest('[data-opt=recPart]')) { setPart(e.target.checked); return; }
     if (!box) return;
     opts.flipLx = box.checked;
-    try { localStorage.setItem(SAVE_KEY, JSON.stringify(opts)); } catch { /* not saved, still used */ }
+    saveOpts();
     say(`Gamepad: left stick left / right ${opts.flipLx ? 'flipped' : 'as the pad reports it'}.`);
   });
   // ---- recording a video ----
@@ -312,7 +324,44 @@ export function createGamepadPanel({ root, getArm, run, say, stopAll, teach, cam
   let rec = null, recTimer = 0, recUrl = null;
   const recWhat = () => $('[name=pad-rec-what]:checked', root).value;
 
+  // only part of the picture: the box on a live preview
+  const recPart = $('[data-opt=recPart]', root), recNote = $('[data-rec-note]', root);
+  const picker = createRegionPicker($('[data-rec-pick]', root), checkRegion(opts.recRegion), (region) => {
+    opts.recRegion = region;
+    saveOpts();
+  });
+  let recStarting = false;
+
+  /** The preview follows the tick box and the camera. */
+  function showPart() {
+    const on = opts.recPart && c.visible;
+    $('[data-rec-part]', root).hidden = !opts.recPart;
+    $('[data-rec-pick]', root).hidden = !camera.stream;
+    picker.setStream(on ? camera.stream : null);
+    const text = !camera.stream
+      ? 'The camera is off. Press Record: the camera starts and shows here, so you can check the box before anything is recorded.'
+      : rec ? 'Only what is inside the box is being recorded. The box stays where it is until you stop.'
+        : 'Only what is inside the box is recorded; the dark part never gets into the video. Drag the box to move it, or a corner to change its size. The box does not follow the camera: if you move the camera, check it again.';
+    if (recNote.textContent !== text) recNote.textContent = text;
+  }
+
+  async function setPart(on) {
+    opts.recPart = on;
+    saveOpts();
+    showPart();
+    if (on && !camera.stream) {
+      await camera.startForTab();
+      showPart();
+    }
+  }
+
   async function startRec() {
+    if (recStarting) return;
+    recStarting = true;
+    try { await beginRec(); } finally { recStarting = false; }
+  }
+
+  async function beginRec() {
     const what = recWhat();
     if (what === 'overlay' && !camera.overlayOn) {
       say(camera.linedUp
@@ -324,9 +373,17 @@ export function createGamepadPanel({ root, getArm, run, say, stopAll, teach, cam
       say('Not recording: the camera did not start.', 'warn');
       return;
     }
+    const part = opts.recPart;
+    if (part && !picker.live) {                   // never record a box the user hasn't seen on the picture
+      showPart();
+      say('Not recording yet: check that the box under the Record button holds only what you want to show, then press Record again.', 'warn');
+      return;
+    }
     try {
       rec = startRecording({
-        what, stream: camera.stream, video: camera.video, view: camera.view,
+        what, stream: camera.stream, view: camera.view,
+        video: part && what === 'camera' ? picker.video : camera.video,
+        region: part ? picker.region : null,
         onDone({ blob, name, seconds }) {
           if (recUrl) URL.revokeObjectURL(recUrl);
           recUrl = URL.createObjectURL(blob);
@@ -342,10 +399,13 @@ export function createGamepadPanel({ root, getArm, run, say, stopAll, teach, cam
       say(`Not recording: ${e.message}`, 'err');
       return;
     }
+    picker.lock(true);
+    recPart.disabled = true;
+    showPart();
     recFile.hidden = true;
     recBtn.textContent = '■ Stop recording';
     recBtn.classList.add('recording');
-    say(`Recording ${what === 'camera' ? 'the camera picture' : 'the camera picture with the simulated arm on top'}${rec.ext === 'mp4' ? '' : ' (this browser can only make WebM files, not MP4)'}.`);
+    say(`Recording ${what === 'camera' ? 'the camera picture' : 'the camera picture with the simulated arm on top'}${part ? ', only the part inside the box' : ''}${rec.ext === 'mp4' ? '' : ' (this browser can only make WebM files, not MP4)'}.`);
     const tick = () => {
       if (!rec) return;
       recStatus.textContent = `● ${clock(rec.seconds())} · ${size(rec.bytes())}`;
@@ -360,6 +420,9 @@ export function createGamepadPanel({ root, getArm, run, say, stopAll, teach, cam
     clearInterval(recTimer);
     rec.stop();
     rec = null;
+    picker.lock(false);
+    recPart.disabled = false;
+    showPart();
     recBtn.textContent = '● Record';
     recBtn.classList.remove('recording');
     if (why) say(why);
@@ -378,6 +441,7 @@ export function createGamepadPanel({ root, getArm, run, say, stopAll, teach, cam
       if (on && !c.raf) { c.last = 0; c.raf = requestAnimationFrame(frame); }
       if (!on && arm()?.jogOn) run(arm().stopJog('Gamepad control ended: you left the Gamepad tab. The joints hold where they are.'));
       if (!on) stopRec('Recording stopped: you left the Gamepad tab.');
+      showPart();
       if (on) camera.lend($('.pad-view', root), showViewNote).then(showViewNote);
       else camera.giveBack();
     },

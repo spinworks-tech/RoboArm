@@ -312,6 +312,20 @@ dialog footer button { margin: 0; }
 .pad-rec label { margin: 0; }
 .pad-rec button { margin: 0; width: auto; padding: .3rem .9rem; }
 .pad-rec button.recording { background: #c62828; border-color: #c62828; }
+.rec-part { flex-basis: 100%; }
+.rec-part[hidden], .rec-part [hidden] { display: none; }
+.rec-part p { margin: 0 0 .4rem; font-size: .85em; }
+.rec-pick { position: relative; max-width: 480px; overflow: hidden; border-radius: 6px; }
+.rec-pick video { display: block; width: 100%; }
+.rec-box { position: absolute; box-sizing: border-box; border: 2px solid #ffd400; box-shadow: 0 0 0 4000px rgba(0, 0, 0, .65); cursor: move; touch-action: none; }
+.rec-box i { position: absolute; width: 22px; height: 22px; touch-action: none; }
+.rec-box i::after { content: ""; position: absolute; inset: 5px; background: #ffd400; border: 1px solid #333; border-radius: 2px; }
+.rec-box [data-h="nw"] { left: -6px; top: -6px; cursor: nwse-resize; }
+.rec-box [data-h="ne"] { right: -6px; top: -6px; cursor: nesw-resize; }
+.rec-box [data-h="sw"] { left: -6px; bottom: -6px; cursor: nesw-resize; }
+.rec-box [data-h="se"] { right: -6px; bottom: -6px; cursor: nwse-resize; }
+.rec-pick.locked .rec-box { border-color: #c62828; cursor: default; }
+.rec-pick.locked .rec-box i { display: none; }
 .pad-status { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
 .pad-status button { margin: 0; }
 .pad-status [data-ctrl].playing { color: var(--ok); font-weight: 600; }
