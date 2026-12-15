@@ -118,6 +118,7 @@ export class SimServo {
     const m = this.mem = new Uint8Array(90);
     this.wall = null;            // [lo, hi] positions it can't leave (something in the way), for tests
     this.soft = null;            // a soft wall (a gummy bear): it gives way this many mA per step pushed into it
+    this.snag = null;            // [lo, hi, mA]: a stiff stretch (a catching rail), for tests
     m[0] = 3; m[1] = 46; m[3] = 10; m[4] = 31;          // firmware / servo version
     m[ADDR_ID] = sid;
     m[8] = 1;
@@ -163,7 +164,8 @@ export class SimServo {
     this.t = t;
     const m = this.mem, mode = m[ADDR_MODE], on = m[ADDR_TORQUE] === 1;
     const limitMa = this.r2(ADDR_GOAL_CURRENT) * MA_PER_UNIT;
-    const frictionMa = 120;
+    let frictionMa = 120;
+    if (this.snag && this.snag[0] <= this.present() && this.present() <= this.snag[1]) frictionMa += this.snag[2];
     let v = 0, stalled = false;
     if (on && (mode === MODE_POSITION || mode === 4)) {
       const goal = decSm(this.r2(ADDR_GOAL_POS));

@@ -129,6 +129,9 @@ GRIP_TOUCH_DPS = 30.0        # ...and this slowly
 GRIP_TOUCH_RISE_MA = 40.0    # touched: the current rises this far above what closing freely takes as it slows, or it stops
 GRIP_PAST_DEG = 1.0          # after the touch it may close this much further...
 GRIP_PAST_DEG_PER_100MA = 1.0  # ...plus this per 100 mA of grab current (500 mA: 6 deg, ~0.5 mm per finger)
+GRIP_GOAL_TOL_DEG = 2.0      # a press that stops this near its goal without pushing touched nothing: it closes on
+                             # (an empty gripper said it held something, 2026-12-15: it had caught for a moment)
+GRIP_STILL_S = 1.5           # not seen closing for this long: it can't move, the object is already between the fingers
 
 
 def grip_past_deg(ma: float) -> float:
@@ -1420,7 +1423,8 @@ class Arm:
         st = self.state("J4")
         ma = min(clamp_grab(ma), st.prot_ma)
         if self.squeezing is None or self.sq is None:
-            self.sq = {"t": time.monotonic(), "touch": None, "base": None, "goal": round(st.max_deg, 1)}
+            self.sq = {"t": time.monotonic(), "touch": None, "base": None, "goal": round(st.max_deg, 1),
+                       "closing": False, "sure": False}
         self.squeezing = ma
         if self.sq["touch"] is not None:
             self._press(ma)
@@ -1435,38 +1439,53 @@ class Arm:
         st = self.state("J4")
         goal = min(st.max_deg, self.sq["touch"] + grip_past_deg(ma))
         st.goal_deg = self.sq["goal"] = round(goal, 1)
+        self.sq["press_t"] = time.monotonic()
         self.bus.move_block(st.id, ACC, st.pos_for(goal), self._units(ma), dps_to_speed_units(GRIP_TOUCH_DPS))
 
     def _squeeze_step(self) -> list[str]:
         """A squeeze closing to find the object, after every reading: touched when the current rises above
-        what closing freely takes (GRIP_TOUCH_RISE_MA), or when the gripper stops short of its closed end."""
+        what closing freely takes (GRIP_TOUCH_RISE_MA), or when the gripper stops short of its closed end.
+        Then checked: a press that reaches its goal without pushing on anything touched nothing (the gripper
+        only caught for a moment): it closes on from there to find the object."""
         st, sq = self.state("J4"), self.sq
         if self.squeezing is None or not (st.online and st.torque and st.mode == MODE_POSITION) \
                 or st.goal_deg != sq["goal"]:
             self.sq = None                         # it ended, or the gripper was moved from elsewhere
             return []
+        cur, v = abs(st.fb.current) if st.fb else 0.0, abs(st.speed_dps_now or 0.0)
         if sq["touch"] is not None:
+            if sq["sure"] or time.monotonic() - sq["press_t"] < 0.4 or v >= 1.0:
+                return []
+            pushing = cur >= (sq["base"] or 0.0) + GRIP_TOUCH_RISE_MA
+            if abs(st.angle - sq["goal"]) <= GRIP_GOAL_TOL_DEG and not pushing \
+                    and st.max_deg - st.angle > TEACH_HELD_DEG:
+                sq.update(t=time.monotonic(), touch=None, hits=0, closing=False)   # nothing there: close on
+                self._send_squeeze(self.squeezing)
+            else:
+                sq["sure"] = True
             return []
         el = time.monotonic() - sq["t"]
         if el < 0.3 or st.max_deg - st.angle <= TEACH_HELD_DEG:
             return []                              # starting, or closed: nothing (thick enough) in it
-        cur, v = abs(st.fb.current) if st.fb else 0.0, abs(st.speed_dps_now or 0.0)
+        closing = (st.speed_dps_now or 0.0) * (1 if st.max_deg >= st.min_deg else -1)   # deg/s towards closed
+        if closing >= 0.5 * GRIP_TOUCH_DPS:
+            sq["closing"] = True                   # seen closing: a stop from now on is a touch, not the turn round
         slowed = v < 0.5 * GRIP_TOUCH_DPS
         rise = sq["base"] is not None and cur >= sq["base"] + GRIP_TOUCH_RISE_MA and slowed
-        if rise or (v < 1.0 and el > 0.5):
+        if rise or (v < 1.0 and el > 0.5 and (sq["closing"] or el > GRIP_STILL_S)):
             sq["hits"] = sq.get("hits", 0) + 1         # two readings in a row: one slow reading is not a touch
             if sq["hits"] >= 2:
                 sq["touch"] = st.angle
                 self._press(self.squeezing)
             return []
         sq["hits"] = 0
-        if not slowed:                                 # closing freely: what that takes
+        if closing >= 0.5 * GRIP_TOUCH_DPS:            # closing freely: what that takes
             sq["base"] = cur if sq["base"] is None else 0.8 * sq["base"] + 0.2 * cur
         return []
 
     def squeeze_touched(self) -> bool:
         """The squeeze has found the object (or it is not closing to find it)."""
-        return self.sq is None or self.sq["touch"] is not None
+        return self.sq is None or (self.sq["touch"] is not None and self.sq["sure"])
 
     def squeeze(self, ma: float) -> tuple[bool, str]:
         """Teach a grab: with the object in the gripper, close on it and keep squeezing with ma. The motor

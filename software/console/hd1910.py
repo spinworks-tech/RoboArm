@@ -190,6 +190,7 @@ class SimServo:
         self.mem = bytearray(90)
         self.wall: tuple[int, int] | None = None   # positions it can't leave (something in the way), for tests
         self.soft: float | None = None   # a soft wall (a gummy bear): it gives way this many mA per step pushed into it
+        self.snag: tuple[int, int, float] | None = None   # (lo, hi, mA): a stiff stretch (a catching rail), for tests
         self.mem[0], self.mem[1], self.mem[3], self.mem[4] = 3, 46, 10, 31   # firmware / servo version
         self.mem[ADDR_ID] = sid
         self.mem[8] = 1
@@ -240,6 +241,8 @@ class SimServo:
         mode, on = self.mem[ADDR_MODE], self.mem[ADDR_TORQUE] == 1
         limit_ma = self.r2(ADDR_GOAL_CURRENT) * MA_PER_UNIT
         friction_ma = 120.0
+        if self.snag and self.snag[0] <= self.present() <= self.snag[1]:
+            friction_ma += self.snag[2]
         v = 0.0
         stalled = False
         if on and mode in (MODE_POSITION, 4):

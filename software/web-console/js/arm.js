@@ -114,6 +114,9 @@ export const GRIP = {
   touchRiseMa: 40,     // touched: the current rises this far above what closing freely takes as it slows, or it stops
   pastDeg: 1,          // after the touch it may close this much further...
   pastDegPer100Ma: 1,  // ...plus this per 100 mA of grab current (500 mA: 6°, ~0.5 mm per finger)
+  goalTolDeg: 2,       // a press that stops this near its goal without pushing touched nothing: it closes on
+                       // (an empty gripper said it held something, 2026-12-15: it had caught for a moment)
+  stillS: 1.5,         // not seen closing for this long: it can't move, the object is already between the fingers
 };
 /** How far past the touch a grab of ma may close the gripper (degrees). */
 export const gripPastDeg = (ma) => GRIP.pastDeg + (ma / 100) * GRIP.pastDegPer100Ma;
@@ -1393,7 +1396,9 @@ export class Arm {
   async _sendSqueeze(ma) {
     const st = this.state('J4');
     ma = Math.min(clampGrab(ma), st.protMa);
-    if (this.squeezing === null || !this.sq) this.sq = { t: now(), touch: null, base: null, goal: r1dp(st.maxDeg) };
+    if (this.squeezing === null || !this.sq) {
+      this.sq = { t: now(), touch: null, base: null, goal: r1dp(st.maxDeg), closing: false, sure: false };
+    }
     this.squeezing = ma;
     if (this.sq.touch !== null) {
       await this._press(ma);
@@ -1409,24 +1414,39 @@ export class Arm {
     const st = this.state('J4');
     const goal = Math.min(st.maxDeg, this.sq.touch + gripPastDeg(ma));
     st.goalDeg = this.sq.goal = r1dp(goal);
+    this.sq.pressT = now();
     await this.bus.moveBlock(st.id, ACC, st.posFor(goal), this._units(ma), dpsToSpeedUnits(GRIP.touchDps));
   }
 
   /** A squeeze closing to find the object, after every reading: touched when the current rises above what
-   *  closing freely takes (GRIP.touchRiseMa), or when the gripper stops short of its closed end. */
+   *  closing freely takes (GRIP.touchRiseMa), or when the gripper stops short of its closed end.
+   *  Then checked: a press that reaches its goal without pushing on anything touched nothing (the gripper
+   *  only caught for a moment): it closes on from there to find the object. */
   async _squeezeStep() {
     const st = this.state('J4'), sq = this.sq;
     if (this.squeezing === null || !(st.online && st.torque && st.mode === MODE_POSITION) || st.goalDeg !== sq.goal) {
       this.sq = null;                              // it ended, or the gripper was moved from elsewhere
       return;
     }
-    if (sq.touch !== null) return;
+    const cur = st.fb ? Math.abs(st.fb.current) : 0, v = Math.abs(st.speedDpsNow ?? 0);
+    if (sq.touch !== null) {
+      if (sq.sure || now() - sq.pressT < 0.4 || v >= 1) return;
+      const pushing = cur >= (sq.base ?? 0) + GRIP.touchRiseMa;
+      if (Math.abs(st.angle - sq.goal) <= GRIP.goalTolDeg && !pushing && st.maxDeg - st.angle > TEACH.heldDeg) {
+        Object.assign(sq, { t: now(), touch: null, hits: 0, closing: false });   // nothing there: close on
+        await this._sendSqueeze(this.squeezing);
+      } else {
+        sq.sure = true;
+      }
+      return;
+    }
     const el = now() - sq.t;
     if (el < 0.3 || st.maxDeg - st.angle <= TEACH.heldDeg) return;   // starting, or closed: nothing (thick enough) in it
-    const cur = st.fb ? Math.abs(st.fb.current) : 0, v = Math.abs(st.speedDpsNow ?? 0);
+    const closing = (st.speedDpsNow ?? 0) * (st.maxDeg >= st.minDeg ? 1 : -1);   // °/s towards closed
+    if (closing >= 0.5 * GRIP.touchDps) sq.closing = true;   // seen closing: a stop from now on is a touch, not the turn round
     const slowed = v < 0.5 * GRIP.touchDps;
     const rise = sq.base !== null && cur >= sq.base + GRIP.touchRiseMa && slowed;
-    if (rise || (v < 1 && el > 0.5)) {
+    if (rise || (v < 1 && el > 0.5 && (sq.closing || el > GRIP.stillS))) {
       sq.hits = (sq.hits ?? 0) + 1;                // two readings in a row: one slow reading is not a touch
       if (sq.hits >= 2) {
         sq.touch = st.angle;
@@ -1435,11 +1455,11 @@ export class Arm {
       return;
     }
     sq.hits = 0;
-    if (!slowed) sq.base = sq.base === null ? cur : 0.8 * sq.base + 0.2 * cur;   // closing freely: what that takes
+    if (closing >= 0.5 * GRIP.touchDps) sq.base = sq.base === null ? cur : 0.8 * sq.base + 0.2 * cur;   // closing freely: what that takes
   }
 
   /** The squeeze has found the object (or it is not closing to find it). */
-  get squeezeTouched() { return !this.sq || this.sq.touch !== null; }
+  get squeezeTouched() { return !this.sq || (this.sq.touch !== null && this.sq.sure); }
 
   /** Teach a grab: with the object in the gripper, close on it and keep squeezing with ma. The motor switches
    *  on holding where it is first. setSqueeze changes how hard, live; releaseGrip opens. -> [ok, message] */

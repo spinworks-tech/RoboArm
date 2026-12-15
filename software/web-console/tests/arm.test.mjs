@@ -893,6 +893,35 @@ for (const [stackName, makeTransport] of Object.entries(STACKS)) {
       assert.equal(arm.sq.goal, Math.round((arm.sq.touch + gripPastDeg(100)) * 10) / 10);
     });
 
+    const snagAt = (arm, t, loDeg, hiDeg, ma = 60) => {   // the gripper closes stiffly here (a catching rail)
+      const g = arm.state('J4');
+      const [a, b] = [g.posFor(loDeg), g.posFor(hiDeg)].sort((x, y) => x - y);
+      t.servos[3].snag = [a, b, ma];
+    };
+
+    test('an empty gripper that catches on the way is not said to hold something', async () => {
+      // 2026-12-15, gamepad: it took a moment's catch for a touch and said twice that it held something
+      const { arm, t } = await makeArm();
+      const g = arm.state('J4');
+      await arm.releaseGrip();
+      await settle(arm, 3);
+      snagAt(arm, t, g.angle + 10, g.angle + 13);   // 150 mA can't pass it, the press's 1000 mA can
+      const [ok] = await arm.squeeze(1000);
+      assert.ok(ok);
+      const events = await settle(arm, 8);
+      assert.ok(!events.some((e) => e.includes('holds something')), events.join('; '));
+      assert.ok(events.some((e) => e.includes('nothing between the fingers')), events.join('; '));
+      assert.ok(Math.abs(g.angle - g.maxDeg) < 2.5, `${g.angle}`);
+    });
+
+    test('a squeeze on an object already between the fingers finds it', async () => {
+      const { arm, t } = await makeArm();
+      wallAt(arm, t, arm.state('J4').angle);        // it can't close at all
+      await arm.squeeze(300);
+      const events = await settle(arm, 4);
+      assert.ok(events.some((e) => e.includes('holds something')), events.join('; '));
+    });
+
     test('teach a squeeze live, then let go', async () => {
       const { arm, t } = await makeArm();
       wallAt(arm, t, 25);

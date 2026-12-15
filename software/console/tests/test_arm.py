@@ -839,6 +839,38 @@ def test_a_squeeze_stops_a_little_past_where_it_touches_a_soft_object():
     assert arm.sq["goal"] == round(arm.sq["touch"] + grip_past_deg(100), 1) and GRIP_TOUCH_MA > 100
 
 
+def snag_at(arm, lo_deg, hi_deg, ma=60.0):
+    """The gripper's simulated servo closes stiffly between these angles (a catching rail)."""
+    g = arm.state("J4")
+    a, b = sorted((g.pos_for(lo_deg), g.pos_for(hi_deg)))
+    arm.bus.t.servos[3].snag = (a, b, ma)
+
+
+def test_an_empty_gripper_that_catches_on_the_way_is_not_said_to_hold_something():
+    """2026-12-15, gamepad: an empty gripper caught for a moment while closing; the squeeze took that for a touch
+    and said twice that it held something. A press that reaches its goal without pushing on anything closes on."""
+    arm, t = make_arm()
+    g = arm.state("J4")
+    arm.release_grip()
+    settle(arm, 3)
+    snag_at(arm, g.angle + 10, g.angle + 13)       # 150 mA can't pass it, the press's 1000 mA can
+    ok, _ = arm.squeeze(1000)
+    assert ok
+    events = settle_events(arm, 8)
+    assert not any("holds something" in e for e in events), events
+    assert any("nothing between the fingers" in e for e in events), events
+    assert abs(g.angle - g.max_deg) < 2.5, g.angle
+
+
+def test_a_squeeze_on_an_object_already_between_the_fingers_finds_it():
+    arm, t = make_arm()
+    g = arm.state("J4")
+    wall_at(arm, g.angle)                          # it can't close at all
+    ok, _ = arm.squeeze(300)
+    events = settle_events(arm, 4)
+    assert any("holds something" in e for e in events), events
+
+
 def test_teach_a_squeeze_live_then_let_go():
     arm, t = make_arm()
     wall_at(arm, 25)
