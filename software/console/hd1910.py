@@ -190,6 +190,7 @@ class SimServo:
         self.mem = bytearray(90)
         self.wall: tuple[int, int] | None = None   # positions it can't leave (something in the way), for tests
         self.soft: float | None = None   # a soft wall (a gummy bear): it gives way this many mA per step pushed into it
+        self.dead = 0                    # position mode gives up this many steps short of its goal (gear friction), for tests
         self.snag: tuple[int, int, float] | None = None   # (lo, hi, mA): a stiff stretch (a catching rail), for tests
         self.mem[0], self.mem[1], self.mem[3], self.mem[4] = 3, 46, 10, 31   # firmware / servo version
         self.mem[ADDR_ID] = sid
@@ -249,7 +250,9 @@ class SimServo:
             goal = dec_sm(self.r2(ADDR_GOAL_POS))
             vmax = abs(dec_sm(self.r2(ADDR_GOAL_SPEED))) * STEPS_PER_SPEED_UNIT
             err = goal - self.present()
-            if vmax and limit_ma > friction_ma:
+            if self.dead and abs(err) <= self.dead:
+                pass
+            elif vmax and limit_ma > friction_ma:
                 v = max(-vmax, min(vmax, err * 12.0))
                 if abs(v * dt) > abs(err):
                     v = err / dt if dt else 0.0

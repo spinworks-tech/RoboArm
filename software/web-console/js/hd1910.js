@@ -118,6 +118,7 @@ export class SimServo {
     const m = this.mem = new Uint8Array(90);
     this.wall = null;            // [lo, hi] positions it can't leave (something in the way), for tests
     this.soft = null;            // a soft wall (a gummy bear): it gives way this many mA per step pushed into it
+    this.dead = 0;               // position mode gives up this many steps short of its goal (gear friction), for tests
     this.snag = null;            // [lo, hi, mA]: a stiff stretch (a catching rail), for tests
     m[0] = 3; m[1] = 46; m[3] = 10; m[4] = 31;          // firmware / servo version
     m[ADDR_ID] = sid;
@@ -171,7 +172,9 @@ export class SimServo {
       const goal = decSm(this.r2(ADDR_GOAL_POS));
       const vmax = Math.abs(decSm(this.r2(ADDR_GOAL_SPEED))) * STEPS_PER_SPEED_UNIT;
       const err = goal - this.present();
-      if (vmax && limitMa > frictionMa) {
+      if (this.dead && Math.abs(err) <= this.dead) {
+        v = 0;
+      } else if (vmax && limitMa > frictionMa) {
         v = Math.max(-vmax, Math.min(vmax, err * 12));
         if (Math.abs(v * dt) > Math.abs(err)) v = dt ? err / dt : 0;
       } else if (vmax && Math.abs(err) > 2) {

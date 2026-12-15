@@ -112,6 +112,8 @@ TEACH_MIN_MOVE_S = 1.0       # shortest move: small moves stay gentle too
 TEACH_LEAD_S = 0.1           # each target is this far ahead on the curve, so the servo keeps up
 TEACH_ARRIVE_DEG = 2.0       # a joint has reached a waypoint this close to it...
 TEACH_LATE_S = 1.5           # ...at most this long after the move's planned end, or the replay stops
+TEACH_SHORT_DEG = 4.0        # ...unless it stands still this close without pushing hard: gear friction holds it there
+                             # (the real shoulder stops ~2 deg short, 2026-12-15), so the replay carries on
 TEACH_GRIP_TIMEOUT_S = 8.0   # the gripper's open / close / grab is done after this even if something stops it (a grab from fully open: ~5 s)
 TEACH_EDGE_DEG = 0.5         # a pose this little past the end of a range is taken as the end
 TEACH_MAX_PAUSE_S = 60.0
@@ -1772,6 +1774,13 @@ class Arm:
                     "Change the strength until it holds firmly without crushing it."]
         return ["The gripper closed all the way: nothing between the fingers."]
 
+    def _stopped_short(self, key: str, off: float) -> bool:
+        """A joint that is `off` degrees from its waypoint stands still there without pushing hard: friction in its
+        gears holds it, nothing is in its way."""
+        st = self.state(key)
+        return (off <= TEACH_SHORT_DEG and abs(st.speed_dps_now or 0.0) < 2.0
+                and abs(st.fb.current) < STUCK_SHARE * st.strength_ma)
+
     def _play_step(self) -> list[str]:
         """One replay update, after every reading (~20 a second)."""
         p = self.play
@@ -1790,16 +1799,21 @@ class Arm:
                 return []
             off = {k: abs(self.state(k).angle - seg["b"][k]) for k in seg["keys"] if k != "J4"}
             worst = max(off, key=off.get, default=None)
-            if worst is not None and off[worst] > TEACH_ARRIVE_DEG:
+            if worst is not None and off[worst] > TEACH_ARRIVE_DEG and not seg.get("short"):
                 if el <= seg["T"] + TEACH_LATE_S:
                     return []
-                self.play = None
                 st = self.state(worst)
+                name = st.joint.name.lower()
                 where = "the pose" if p["kind"] == "goto" else f"waypoint {p['i'] + 1}"
-                return [self._hold_all(
-                    f"Replay stopped: the {st.joint.name.lower()} did not reach {where} (it is {off[worst]:.0f}° "
-                    "away). Something may be in the way, or its strength limit (tab 3) is too low. "
-                    "The joints hold where they are.")]
+                if not all(self._stopped_short(k, d) for k, d in off.items() if d > TEACH_ARRIVE_DEG):
+                    self.play = None
+                    return [self._hold_all(
+                        f"Replay stopped: the {name} did not reach {where} (it is {off[worst]:.1f}° away, using "
+                        f"{abs(st.fb.current):.0f} of the {st.strength_ma:.0f} mA it is allowed). Something may be in "
+                        "the way, or its strength limit (tab 3) is too low. The joints hold where they are.")]
+                seg["short"] = True                    # close enough: the next reading carries on
+                return [f"The {name} stopped {off[worst]:.1f}° short of {where} (friction in its gears). "
+                        "Carrying on."] if p["lap"] == 1 else []
             wp = p["wps"][p["i"]]
             if p["kind"] == "play" and wp["gripper"]:
                 st, act = self.state("J4"), wp["gripper"]

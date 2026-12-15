@@ -1173,6 +1173,33 @@ for (const [stackName, makeTransport] of Object.entries(STACKS)) {
       assert.ok(arm.states.every((st) => st.torque));
     });
 
+    test('teach: a joint stopped a little short by its gears carries on', async () => {
+      // 2026-12-15: the real shoulder stopped 2° short of waypoint 5 and the replay gave up
+      const { arm, t } = await makeArm();
+      t.servos[1].dead = 34;                                      // 3°
+      const start = here(arm);
+      await arm.startPlay([12, 24].map((d) => ({ deg: shift(start, { J2: d }), pause_s: 0, gripper: null })), { speedDps: 60 });
+      const events = await playOut(arm, 12);
+      assert.ok(events.some((e) => e.includes('shoulder stopped') && e.includes('short of waypoint 1')), events.join('; '));
+      assert.ok(events.some((e) => e.startsWith('Replay finished')), events.join('; '));
+    });
+
+    test('teach: a joint stopped far short, or pushing hard, still stops the replay', async () => {
+      for (const [dead, wall] of [[68, null], [0, 3]]) {          // 6° short; something 3° before the waypoint
+        const { arm, t } = await makeArm();
+        const s = arm.state('J2'), target = s.angle + 12;
+        t.servos[1].dead = dead;
+        if (wall) {
+          const at = s.posFor(target - wall);
+          t.servos[1].wall = s.posFor(target) < at ? [at, 4095] : [0, at];
+        }
+        await arm.startPlay([{ deg: shift(here(arm), { J2: 12 }), pause_s: 0, gripper: null }], { speedDps: 60 });
+        const events = await playOut(arm, 8);
+        assert.ok(events.some((e) => e.startsWith('Replay stopped: the shoulder did not reach waypoint 1')), events.join('; '));
+        assert.ok(arm.states.every((st) => st.torque));
+      }
+    });
+
     test('teach: go to a pose, the gripper included', async () => {
       const { arm } = await makeArm();
       const target = shift(here(arm), { J1: 5, J4: 8 });

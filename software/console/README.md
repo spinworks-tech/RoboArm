@@ -146,7 +146,7 @@ The base isn't measured. `sysid.py` does the same from the command line, with mo
 - Changing mode switches the motor off first.
 - Target angles are kept inside each joint's allowed range: the MuJoCo model's safe range, narrowed by the joint's limits (the gripper: its two calibrated ends).
 - In speed and force modes the console stops the joint before it reaches the end of its range.
-- A replay (Teach) refuses waypoints outside the allowed range, goes slowly to its first waypoint, and stops with the joints holding if a joint is lost, switches off or doesn't arrive.
+- A replay (Teach) refuses waypoints outside the allowed range, goes slowly to its first waypoint, and stops with the joints holding if a joint is lost, switches off or doesn't arrive. A joint that stops 2–4° short without pushing hard (friction in its gears) doesn't stop it: the console says so and carries on.
 - On quit you choose between relaxing the motors and keeping them holding. Relaxing also restores the servo's original mode.
 
 **Units:** angles are degrees from upright (servo step 2048 = 0°, 4096 steps per turn). One speed unit is about 50 steps/s (4.4°/s). Current is in mA (6.5 mA per unit).

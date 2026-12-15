@@ -93,6 +93,8 @@ export const TEACH = {
   leadS: 0.1,          // each target is this far ahead on the curve, so the servo keeps up
   arriveDeg: 2,        // a joint has reached a waypoint this close to it...
   lateS: 1.5,          // ...at most this long after the move's planned end, or the replay stops
+  shortDeg: 4,         // ...unless it stands still this close without pushing hard: gear friction holds it there
+                       // (the real shoulder stops ~2° short, 2026-12-15), so the replay carries on
   gripTimeoutS: 8,     // the gripper's open / close / grab is done after this even if something stops it (a grab from fully open: ~5 s)
   edgeDeg: 0.5,        // a pose this little past the end of a range is taken as the end
   maxPauseS: 60,
@@ -1749,6 +1751,14 @@ export class Arm {
     return ['The gripper closed all the way: nothing between the fingers.'];
   }
 
+  /** A joint that is `off` degrees from its waypoint stands still there without pushing hard: friction in its
+   *  gears holds it, nothing is in its way. */
+  _stoppedShort(key, off) {
+    const st = this.state(key);
+    return off <= TEACH.shortDeg && Math.abs(st.speedDpsNow ?? 0) < 2
+      && Math.abs(st.fb.current) < STUCK.share * st.strengthMa;
+  }
+
   /** One replay update, after every reading (~20 a second). */
   async _playStep() {
     const p = this.play;
@@ -1765,17 +1775,23 @@ export class Arm {
       const el = t - seg.t0;
       if (seg.T > 0) await this._sendSegment(seg, el);
       if (el < seg.T) return [];
-      let worst = null, off = 0;
+      let worst = null, off = 0, short = true;
       for (const k of seg.keys) {
         if (k === 'J4') continue;
         const e = Math.abs(this.state(k).angle - seg.b[k]);
         if (e > off) { off = e; worst = k; }
+        if (e > TEACH.arriveDeg && !this._stoppedShort(k, e)) short = false;
       }
-      if (worst !== null && off > TEACH.arriveDeg) {
+      if (worst !== null && off > TEACH.arriveDeg && !seg.short) {
         if (el <= seg.T + TEACH.lateS) return [];
-        this.play = null;
+        const st = this.state(worst), name = st.joint.name.toLowerCase();
         const where = p.kind === 'goto' ? 'the pose' : `waypoint ${p.i + 1}`;
-        return [await this._holdAll(p.stops, `Replay stopped: the ${this.state(worst).joint.name.toLowerCase()} did not reach ${where} (it is ${off.toFixed(0)}° away). Something may be in the way, or its strength limit (tab 3) is too low. The joints hold where they are.`)];
+        if (short) {
+          seg.short = true;                        // close enough: the next reading carries on
+          return p.lap === 1 ? [`The ${name} stopped ${off.toFixed(1)}° short of ${where} (friction in its gears). Carrying on.`] : [];
+        }
+        this.play = null;
+        return [await this._holdAll(p.stops, `Replay stopped: the ${name} did not reach ${where} (it is ${off.toFixed(1)}° away, using ${Math.abs(st.fb.current).toFixed(0)} of the ${st.strengthMa.toFixed(0)} mA it is allowed). Something may be in the way, or its strength limit (tab 3) is too low. The joints hold where they are.`)];
       }
       const wp = p.wps[p.i];
       if (p.kind === 'play' && wp.gripper) {

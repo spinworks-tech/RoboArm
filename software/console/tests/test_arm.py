@@ -1070,6 +1070,32 @@ def test_teach_a_joint_that_cannot_keep_up_stops_the_replay():
     assert all(st.torque for st in arm.states)
 
 
+def test_teach_a_joint_stopped_a_little_short_by_its_gears_carries_on():
+    """2026-12-15: the real shoulder stopped 2 deg short of waypoint 5 and the replay gave up."""
+    arm, t = make_arm()
+    t.servos[1].dead = 34                                          # 3 deg
+    start = here(arm)
+    arm.start_play([wp(shift(start, J2=12)), wp(shift(start, J2=24))], 60)
+    events = play_out(arm, 12)
+    assert any("shoulder stopped" in e and "short of waypoint 1" in e for e in events), events
+    assert any(e.startswith("Replay finished") for e in events), events
+
+
+def test_teach_a_joint_stopped_far_short_or_pushing_hard_still_stops_the_replay():
+    for dead, wall in ((68, None), (0, 3)):                        # 6 deg short; something 3 deg before the waypoint
+        arm, t = make_arm()
+        s = arm.state("J2")
+        target = s.angle + 12
+        t.servos[1].dead = dead
+        if wall:
+            at = s.pos_for(target - wall)
+            t.servos[1].wall = (at, 4095) if s.pos_for(target) < at else (0, at)
+        arm.start_play([wp(shift(here(arm), J2=12))], 60)
+        events = play_out(arm, 8)
+        assert any(e.startswith("Replay stopped: the shoulder did not reach waypoint 1") for e in events), events
+        assert all(st.torque for st in arm.states)
+
+
 def test_teach_go_to_a_pose():
     arm, _ = make_arm()
     target = shift(here(arm), J1=5, J4=8)
