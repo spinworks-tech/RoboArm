@@ -256,6 +256,9 @@ function refresh(events) {
     localStorage.setItem(PROFILE_STORE, JSON.stringify(ui.arm.profile));
     ui.profileSource = 'the profile kept in this browser';
     showProfile();
+    ask('Save the arm profile to a file?',
+      'The measurement is kept in this browser. Save the profile to a file as well, so you have a copy and the terminal console can load it. (It also holds a copy of every servo\'s calibration.)',
+      'Save to file').then((yes) => { if (yes) saveProfileFile(); });
   }
   const states = ui.arm.states;
   const on = states.filter((s) => s.online && s.fb);
