@@ -132,6 +132,17 @@ GRIP_PAST_DEG_PER_100MA = 1.0  # ...plus this per 100 mA of grab current (500 mA
 GRIP_GOAL_TOL_DEG = 2.0      # a press that stops this near its goal without pushing touched nothing: it closes on
                              # (an empty gripper said it held something, 2026-12-15: it had caught for a moment)
 GRIP_STILL_S = 1.5           # not seen closing for this long: it can't move, the object is already between the fingers
+# Measuring the gripper's closing (Centre tab, measure_grip_close): with the gripper empty, it closes at
+# GRIP_TOUCH_DPS with each current in turn until it closes smoothly; a squeeze then closes to the touch with
+# that current, kept in the arm profile (gripper_close_ma). The real gripper's rails take ~170 mA to slide:
+# 150 mA stalled it, and a moment's catch looked like an object (2026-12-15)
+GRIP_MEASURE_LEVELS_MA = (150.0, 200.0, 250.0, 300.0, 350.0, 400.0, 500.0, 600.0)
+GRIP_MEASURE_TRIES = 2       # it must close smoothly this many times in a row
+GRIP_MEASURE_OPEN_MA = 600.0  # opening between tries (it is empty: nothing to crush)
+GRIP_MEASURE_END_DEG = 5.0   # it stays this far from either end
+GRIP_MEASURE_EDGE_DEG = 15.0  # the speed is judged this far from where it starts and stops (speeding up, slowing)
+GRIP_MEASURE_STALL_S = 1.5   # not moving for this long: stuck (or at the end)
+GRIP_CLOSE_MA_RANGE = (50.0, 1000.0)   # a profile's gripper_close_ma must be inside this
 
 
 def grip_past_deg(ma: float) -> float:
@@ -355,7 +366,7 @@ def default_profile() -> dict:
     """The built-in values: what this version of the console assumes when no profile is kept."""
     return {"format": PROFILE_FORMAT, "version": PROFILE_VERSION,
             "joints": {j.key: {"sign": j.sign} for j in JOINTS},
-            "dock_pose": dict(DOCK_POSE)}
+            "dock_pose": dict(DOCK_POSE), "gripper_close_ma": None}
 
 
 def check_profile(p) -> tuple[dict | None, str]:
@@ -380,6 +391,12 @@ def check_profile(p) -> tuple[dict | None, str]:
         if not isinstance(v, (int, float)) or isinstance(v, bool) or not j.min_deg <= v <= j.max_deg:
             return None, f"Dock angle of the {j.name.lower()}: {v!r} is outside {j.min_deg:+.0f}..{j.max_deg:+.0f} deg."
         out["dock_pose"][j.key] = float(v)
+    close = p.get("gripper_close_ma")
+    if close is not None:
+        lo, hi = GRIP_CLOSE_MA_RANGE
+        if not isinstance(close, (int, float)) or isinstance(close, bool) or not lo <= close <= hi:
+            return None, f"The gripper's closing current must be {lo:.0f}..{hi:.0f} mA, not {close!r}."
+        out["gripper_close_ma"] = float(close)
     if isinstance(p.get("servos"), dict):
         out["servos"] = p["servos"]
     return out, ""
@@ -396,6 +413,10 @@ def profile_changes(old: dict, new: dict) -> list[str]:
         if old["dock_pose"].get(k) != v:
             name = next(j.name for j in JOINTS if j.key == k).lower()
             out.append(f"Dock angle of the {name}: {old['dock_pose'].get(k, 0):+.1f} -> {v:+.1f} deg")
+    a, b = old.get("gripper_close_ma"), new.get("gripper_close_ma")
+    if a != b:
+        word = lambda x: "not measured" if x is None else f"{x:.0f} mA"   # noqa: E731
+        out.append(f"The gripper's closing current: {word(a)} -> {word(b)}")
     return out
 
 
@@ -591,6 +612,8 @@ class Arm:
         self.jog: dict | None = None    # gamepad control: the joints' target, streamed by poll(), while it is on
         self.dock_pose = dict(DOCK_POSE)
         self.profile = default_profile()
+        self.profile_changed = False    # the arm changed the profile itself (a measurement): the console keeps it
+        self.gmeas: dict | None = None  # measuring the gripper's closing (measure_grip_close), while it runs
 
     # ---- connection ----
     def state(self, key: str) -> JointState:
@@ -690,6 +713,8 @@ class Arm:
                 events += self._grip_step()
             if self.jog:
                 events += self._jog_step()
+            if self.gmeas:
+                events += self._gmeas_step()
             if self.rec_writer:
                 self._record()
         return events
@@ -850,7 +875,7 @@ class Arm:
         """Emergency stop: motor power off everywhere (broadcast, then each servo to be sure)."""
         with self.lock:
             self.stops += 1
-            self.free = self.play = self.grip = self.squeezing = self.jog = None
+            self.free = self.play = self.grip = self.squeezing = self.jog = self.gmeas = None
             self.bus.w1(BROADCAST_ID, ADDR_TORQUE, 0)
             for st in self.states:
                 st.speed_dps = st.force_ma = 0.0
@@ -1430,9 +1455,112 @@ class Arm:
             self._press(ma)
             return ma
         st.goal_deg = self.sq["goal"] = round(st.max_deg, 1)
-        self.bus.move_block(st.id, ACC, st.pos_for(st.max_deg), self._units(min(ma, GRIP_TOUCH_MA)),
+        self.bus.move_block(st.id, ACC, st.pos_for(st.max_deg), self._units(self.touch_ma(ma)),
                             dps_to_speed_units(GRIP_TOUCH_DPS))
         return ma
+
+    def touch_ma(self, ma: float) -> float:
+        """The current a squeeze closes to the touch with: the gripper's measured closing current (Centre tab),
+        or else a small one, at most the grab's."""
+        close = self.profile.get("gripper_close_ma")
+        return min(close, self.state("J4").prot_ma) if close else min(ma, GRIP_TOUCH_MA)
+
+    # ---- measuring the gripper's closing ----
+    def measure_grip_close(self) -> tuple[bool, str]:
+        """With the gripper empty: it opens, then closes slowly with each of GRIP_MEASURE_LEVELS_MA in turn until
+        it closes smoothly GRIP_MEASURE_TRIES times; that current goes into the profile (gripper_close_ma).
+        Runs inside poll() (_gmeas_step); ends with the gripper open, holding. Nothing is written to the servo."""
+        st = self.state("J4")
+        if not st.online or st.fb is None:
+            return False, f"{st.label} is not connected."
+        if self.play is not None or self.jog is not None or self.free is not None:
+            return False, "Stop the replay, the gamepad or free move first."
+        with self.lock:
+            self.grip = self.squeezing = self.sq = None
+            if st.mode != MODE_POSITION:
+                self.set_mode(st, MODE_POSITION)       # motor off first, as for every mode change
+            if not st.torque:
+                msg = self.hold(st, True)
+                if not st.torque:
+                    return False, msg
+            self.gmeas = {"level": 0, "try": 0, "currents": [], "stops": self.stops}
+            self._gm_move("open")
+        return True, ("Measuring the gripper: it opens, then closes slowly, a little harder each time, until it "
+                      "closes smoothly. About a minute.")
+
+    @property
+    def gmeas_on(self) -> bool:
+        return self.gmeas is not None
+
+    def _gm_move(self, phase: str) -> None:
+        st, gm = self.state("J4"), self.gmeas
+        if phase == "open":
+            target, ma, dps = st.min_deg + GRIP_MEASURE_END_DEG, GRIP_MEASURE_OPEN_MA, TEACH_GRIP_DPS
+        else:
+            target, ma, dps = st.max_deg - GRIP_MEASURE_END_DEG, GRIP_MEASURE_LEVELS_MA[gm["level"]], GRIP_TOUCH_DPS
+        now = time.monotonic()
+        st.goal_deg = gm["goal"] = round(target, 1)
+        gm.update(phase=phase, start=st.angle, best=st.angle, moved_t=now, slow=0, cur=[])
+        self.bus.move_block(st.id, ACC, st.pos_for(target), self._units(min(ma, st.prot_ma)), dps_to_speed_units(dps))
+
+    def _gm_end(self) -> None:
+        """The measurement is over: the gripper opens and holds there."""
+        st = self.state("J4")
+        self.gmeas = None
+        st.goal_deg = round(st.min_deg + GRIP_MEASURE_END_DEG, 1)
+        self.bus.move_block(st.id, ACC, st.pos_for(st.goal_deg), self._units(st.strength_ma),
+                            dps_to_speed_units(TEACH_GRIP_DPS))
+
+    def _gmeas_step(self) -> list[str]:
+        """Measuring the gripper's closing, after every reading."""
+        st, gm = self.state("J4"), self.gmeas
+        if self.stops != gm["stops"]:
+            self.gmeas = None
+            return []
+        if not (st.online and st.torque and st.mode == MODE_POSITION) or st.angle is None:
+            self.gmeas = None
+            return ["Measuring the gripper stopped: its motor is off or its contact was lost."]
+        if st.goal_deg != gm["goal"]:
+            self.gmeas = None
+            return ["Measuring the gripper stopped: the gripper was moved from elsewhere."]
+        now, a = time.monotonic(), st.angle
+        if abs(a - gm["best"]) > 1.0:
+            gm["best"], gm["moved_t"] = a, now
+        arrived = abs(a - gm["goal"]) < 2.0
+        stalled = now - gm["moved_t"] > GRIP_MEASURE_STALL_S
+        if gm["phase"] == "open":
+            if arrived or stalled:         # stalled: its open end comes before the model's (not saved yet)
+                self._gm_move("close")
+            return []
+        if gm["start"] + GRIP_MEASURE_EDGE_DEG <= a <= gm["goal"] - GRIP_MEASURE_EDGE_DEG:
+            gm["cur"].append(abs(st.fb.current))
+            if (st.speed_dps_now or 0.0) < 0.5 * GRIP_TOUCH_DPS:
+                gm["slow"] += 1
+        if not (arrived or stalled):
+            return []
+        ma = GRIP_MEASURE_LEVELS_MA[gm["level"]]
+        reached = arrived or a >= gm["goal"] - GRIP_MEASURE_EDGE_DEG   # fingers that meet a little early: closed
+        if reached and gm["slow"] == 0:
+            gm["try"] += 1
+            gm["currents"] += gm["cur"]
+            if gm["try"] < GRIP_MEASURE_TRIES:
+                self._gm_move("open")
+                return [f"Gripper: closes smoothly with {ma:.0f} mA ({gm['try']} of {GRIP_MEASURE_TRIES})."]
+            cur = sorted(gm["currents"]) or [0.0]
+            self.profile = dict(self.profile, gripper_close_ma=ma)
+            self.profile_changed = True
+            self._gm_end()
+            return [f"Gripper measured: it closes smoothly with {ma:.0f} mA (sliding takes about "
+                    f"{cur[len(cur) // 2]:.0f} mA). A grab now closes with {ma:.0f} mA to find the object."]
+        what = "drags" if reached else "gets stuck"
+        gm.update(level=gm["level"] + 1, currents=[])
+        gm["try"] = 0
+        if gm["level"] >= len(GRIP_MEASURE_LEVELS_MA):
+            self._gm_end()
+            return [f"Gripper: it still {what} with {ma:.0f} mA, the most this tries. Its rails are too stiff: look "
+                    "for rough spots, sand or grease them, and measure again. Nothing was changed."]
+        self._gm_move("open")
+        return [f"Gripper: it {what} with {ma:.0f} mA. Trying {GRIP_MEASURE_LEVELS_MA[gm['level']]:.0f} mA."]
 
     def _press(self, ma: float) -> None:
         """Touched: squeeze with ma, to at most grip_past_deg(ma) past the touch."""
@@ -1506,8 +1634,10 @@ class Arm:
                 self.jog["target"].pop("J4", None)     # the squeeze moves the gripper now, not the gamepad
             ma = self._send_squeeze(ma)
             self.grip = {"t": time.monotonic(), "said": None}
+        tip = "" if self.profile.get("gripper_close_ma") else (
+            " Tip: measure the gripper's closing on tab 2 · Centre, so a stiff spot isn't taken for an object.")
         return True, (f"Squeezing: the gripper closes gently until it touches the object, then squeezes with up to "
-                      f"{ma:.0f} mA, only a little further.")
+                      f"{ma:.0f} mA, only a little further." + tip)
 
     def set_squeeze(self, ma: float) -> None:
         """A new squeeze strength while teaching a grab, at once."""

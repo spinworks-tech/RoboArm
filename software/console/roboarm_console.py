@@ -292,6 +292,15 @@ class RoboArmConsole(App):
             with Horizontal(classes="row"):
                 yield Button("Save closed", variant="warning", id="cgrip-closed", compact=True)
                 yield Button("Save open", variant="warning", id="cgrip-open", compact=True)
+            yield Static(
+                "[b]Gripper: how hard it closes[/b]. A grab closes gently until it touches the object. If the "
+                "gripper's rails are stiff, a gentle close gets stuck on the way and the console thinks it holds "
+                "something. [b]Measure closing[/b] finds how much current your gripper needs to close smoothly "
+                "(about a minute, with the gripper [b]empty[/b]). Do it again after changing the rails.",
+                classes="intro")
+            with Horizontal(classes="row"):
+                yield Button("Measure closing", id="cgrip-measure", compact=True)
+                yield Static("", id="cgrip-close-info")
 
     def compose_move(self) -> ComposeResult:
         with Horizontal(id="move-body"):
@@ -539,6 +548,7 @@ class RoboArmConsole(App):
 
     def profile_from_screen(self) -> None:
         p = default_profile()
+        p["gripper_close_ma"] = self.arm.profile.get("gripper_close_ma")   # measured, not on this screen
         for j in JOINTS:
             p["joints"][j.key]["sign"] = self.query_one(f"#prof-sign-{j.key}", Select).value
             if j.key in p["dock_pose"]:
@@ -660,6 +670,13 @@ class RoboArmConsole(App):
     def _refresh_view(self, events: list[str]) -> None:
         for e in events:
             self.say(e if e.startswith("[") else escape(e))
+        if self.arm.profile_changed:            # the arm measured something for the profile: keep it
+            self.arm.profile_changed = False
+            try:
+                write_profile_file(PROFILE_PATH, self.arm.profile)
+                self.profile_source = "measured on this arm, kept on this computer"
+            except OSError as e:
+                self.say(f"[yellow]Measured, but it could not be kept on this computer: {escape(str(e))}[/]")
         states = self.arm.states
         on = [s for s in states if s.online and s.fb]
         total = sum(abs(s.fb.current) for s in on)
@@ -679,6 +696,12 @@ class RoboArmConsole(App):
                 txt = (f"now [b]{s.angle:+7.1f}°[/b]" + (" [green]on[/]" if s.torque else "")) if s.online and s.fb \
                     else "[red]not connected[/]"
                 self.query_one(f"#cangle-{s.joint.key}", Static).update(txt)
+            close = self.arm.profile.get("gripper_close_ma")
+            self.query_one("#cgrip-close-info", Static).update(
+                "[b green]● measuring…[/]" if self.arm.gmeas_on else
+                f"Closes with [b]{close:.0f} mA[/b] (measured)" if close else
+                "[yellow]Not measured yet: grabs close with 150 mA[/]")
+            self.query_one("#cgrip-measure", Button).disabled = self.arm.gmeas_on
         elif tab == "tab-readings":
             self.refresh_readings(on, total)
         elif tab == "tab-teach":
@@ -892,6 +915,13 @@ class RoboArmConsole(App):
                      body + "The arm does not move: their motors switch off. The settings are stored inside "
                      "the servos. The gripper is not changed.",
                      lambda: self.run_bus(self.arm.center_all_here), "Calibrate")
+        elif bid == "cgrip-measure":
+            self.ask("Measure how hard the gripper closes?",
+                     "Take everything out of the gripper first.\n"
+                     "Its motor switches on. The gripper opens, then closes slowly, a little harder each time, until "
+                     "it closes smoothly: about a minute. It ends open, holding.\n"
+                     "Nothing is stored in the servo: the result is kept in the arm profile.",
+                     lambda: self.run_bus(self.arm.measure_grip_close), "Measure")
         elif bid in ("cgrip-closed", "cgrip-open"):
             s = self.arm.state("J4")
             if not s.online:

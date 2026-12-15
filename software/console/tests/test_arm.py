@@ -862,6 +862,75 @@ def test_an_empty_gripper_that_catches_on_the_way_is_not_said_to_hold_something(
     assert abs(g.angle - g.max_deg) < 2.5, g.angle
 
 
+def measure_out(arm, secs=60):
+    """Poll until measuring the gripper's closing ends -> its messages."""
+    events, end = [], time.monotonic() + secs
+    while arm.gmeas_on and time.monotonic() < end:
+        events += arm.poll()
+        time.sleep(0.01)
+    return events + settle_events(arm, 0.3)
+
+
+def stiff_rails(arm, ma):
+    """The simulated gripper needs ma more to slide, all along its travel."""
+    arm.bus.t.servos[3].snag = (0, 4095, ma)
+
+
+def test_measure_grip_close_finds_the_current_that_closes_smoothly():
+    from arm import GRIP_MEASURE_END_DEG
+    arm, t = make_arm()
+    stiff_rails(arm, 100)                         # friction 220 mA: 150 and 200 get stuck, 250 slides
+    ok, msg = arm.measure_grip_close()
+    assert ok and arm.gmeas_on, msg
+    events = measure_out(arm)
+    assert any("gets stuck with 150 mA" in e for e in events), events
+    assert any("Gripper measured: it closes smoothly with 250 mA" in e for e in events), events
+    assert arm.profile["gripper_close_ma"] == 250 and arm.profile_changed
+    g = arm.state("J4")
+    settle(arm, 3)
+    assert g.torque and abs(g.angle - (g.min_deg + GRIP_MEASURE_END_DEG)) < 2.5, g.angle   # ends open, holding
+    assert arm.touch_ma(100) == 250                # a squeeze now closes with it
+    stiff_rails(arm, 0)
+    arm.bus.t.servos[3].snag = (0, 4095, 60)       # 180 mA: the old gentle 150 would stall
+    ok, msg = arm.squeeze(400)
+    assert ok and "Tip" not in msg
+    events = settle_events(arm, 8)
+    assert any("nothing between the fingers" in e for e in events), events
+    assert not any("holds something" in e for e in events), events
+
+
+def test_measure_grip_close_rails_too_stiff_and_stop(monkeypatch):
+    import arm as arm_mod
+    monkeypatch.setattr(arm_mod, "GRIP_MEASURE_LEVELS_MA", (150.0, 200.0))
+    arm, t = make_arm()
+    stiff_rails(arm, 500)
+    assert arm.measure_grip_close()[0]
+    events = measure_out(arm)
+    assert any("too stiff" in e for e in events), events
+    assert arm.profile["gripper_close_ma"] is None and not arm.profile_changed
+    assert arm.measure_grip_close()[0]             # STOP ends it: every motor off, nothing switches back on
+    settle(arm, 0.5)
+    arm.stop_all()
+    events = settle_events(arm, 2)
+    assert not arm.gmeas_on and not any(s.torque for s in arm.states)
+
+
+def test_profile_keeps_the_gripper_closing_current():
+    from arm import check_profile, default_profile, profile_changes
+    p = default_profile()
+    assert p["gripper_close_ma"] is None
+    clean, why = check_profile(dict(p, gripper_close_ma=300))
+    assert clean["gripper_close_ma"] == 300, why
+    assert "closing current: not measured -> 300 mA" in "; ".join(profile_changes(p, clean))
+    assert check_profile(dict(p, gripper_close_ma=5000))[0] is None
+    assert check_profile(dict(p, gripper_close_ma="300"))[0] is None
+    old = dict(p)
+    del old["gripper_close_ma"]                    # a profile from before: not measured
+    assert check_profile(old)[0]["gripper_close_ma"] is None
+    arm, _ = make_arm()
+    assert "Tip" in arm.squeeze(300)[1]
+
+
 def test_a_squeeze_on_an_object_already_between_the_fingers_finds_it():
     arm, t = make_arm()
     g = arm.state("J4")

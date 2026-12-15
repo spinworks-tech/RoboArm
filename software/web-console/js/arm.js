@@ -118,6 +118,19 @@ export const GRIP = {
                        // (an empty gripper said it held something, 2026-12-15: it had caught for a moment)
   stillS: 1.5,         // not seen closing for this long: it can't move, the object is already between the fingers
 };
+// Measuring the gripper's closing (Centre tab, measureGripClose; as arm.py's GRIP_MEASURE_*): with the gripper
+// empty, it closes at GRIP.touchDps with each current in turn until it closes smoothly; a squeeze then closes to
+// the touch with that current, kept in the arm profile (gripper_close_ma). The real gripper's rails take ~170 mA
+// to slide: 150 mA stalled it, and a moment's catch looked like an object (2026-12-15)
+export const GRIP_MEASURE = {
+  levelsMa: [150, 200, 250, 300, 350, 400, 500, 600],
+  tries: 2,            // it must close smoothly this many times in a row
+  openMa: 600,         // opening between tries (it is empty: nothing to crush)
+  endDeg: 5,           // it stays this far from either end
+  edgeDeg: 15,         // the speed is judged this far from where it starts and stops (speeding up, slowing)
+  stallS: 1.5,         // not moving for this long: stuck (or at the end)
+};
+export const GRIP_CLOSE_MA_RANGE = [50, 1000];   // a profile's gripper_close_ma must be inside this
 /** How far past the touch a grab of ma may close the gripper (degrees). */
 export const gripPastDeg = (ma) => GRIP.pastDeg + (ma / 100) * GRIP.pastDegPer100Ma;
 
@@ -282,6 +295,7 @@ export function defaultProfile() {
     format: PROFILE_FORMAT, version: PROFILE_VERSION,
     joints: Object.fromEntries(JOINTS.map((j) => [j.key, { sign: j.sign }])),
     dock_pose: { ...DOCK_POSE },
+    gripper_close_ma: null,
   };
 }
 
@@ -308,6 +322,14 @@ export function checkProfile(p) {
     }
     out.dock_pose[j.key] = v;
   }
+  const close = p.gripper_close_ma ?? null;
+  if (close !== null) {
+    const [lo, hi] = GRIP_CLOSE_MA_RANGE;
+    if (typeof close !== 'number' || !Number.isFinite(close) || close < lo || close > hi) {
+      return [null, `The gripper's closing current must be ${lo}..${hi} mA, not ${JSON.stringify(close)}.`];
+    }
+    out.gripper_close_ma = close;
+  }
   if (p.servos && typeof p.servos === 'object') out.servos = p.servos;
   return [out, ''];
 }
@@ -324,6 +346,11 @@ export function profileChanges(old, next) {
       const name = JOINTS.find((j) => j.key === k).name.toLowerCase();
       out.push(`Dock angle of the ${name}: ${sgn(old.dock_pose[k] ?? 0)} -> ${sgn(v)}°`);
     }
+  }
+  const a = old.gripper_close_ma ?? null, b = next.gripper_close_ma ?? null;
+  if (a !== b) {
+    const word = (x) => (x === null ? 'not measured' : `${x.toFixed(0)} mA`);
+    out.push(`The gripper's closing current: ${word(a)} -> ${word(b)}`);
   }
   return out;
 }
@@ -481,6 +508,8 @@ export class Arm {
     this.jog = null;             // gamepad control: the joints' target, streamed by poll(), while it is on
     this.dockPose = { ...DOCK_POSE };
     this.profile = defaultProfile();
+    this.profileChanged = false;  // the arm changed the profile itself (a measurement): the page keeps it
+    this.gmeas = null;            // measuring the gripper's closing (measureGripClose), while it runs
     this.t0 = now();
   }
 
@@ -595,6 +624,7 @@ export class Arm {
       if (this.play) events.push(...(await this._playStep()));
       if (this.grip) events.push(...this._gripStep());
       if (this.jog) events.push(...(await this._jogStep()));
+      if (this.gmeas) events.push(...(await this._gmeasStep()));
       if (this.rec) this._record();
       return events;
     });
@@ -755,7 +785,7 @@ export class Arm {
    */
   async stopAll() {
     this.stops += 1;
-    this.free = this.play = this.grip = this.squeezing = this.jog = null;
+    this.free = this.play = this.grip = this.squeezing = this.jog = this.gmeas = null;
     for (const st of this.states) {
       st.speedDps = st.forceMa = 0;
       st.torque = false;
@@ -1405,8 +1435,109 @@ export class Arm {
       return ma;
     }
     st.goalDeg = this.sq.goal = r1dp(st.maxDeg);
-    await this.bus.moveBlock(st.id, ACC, st.posFor(st.maxDeg), this._units(Math.min(ma, GRIP.touchMa)), dpsToSpeedUnits(GRIP.touchDps));
+    await this.bus.moveBlock(st.id, ACC, st.posFor(st.maxDeg), this._units(this.touchMa(ma)), dpsToSpeedUnits(GRIP.touchDps));
     return ma;
+  }
+
+  /** The current a squeeze closes to the touch with: the gripper's measured closing current (Centre tab), or
+   *  else a small one, at most the grab's. */
+  touchMa(ma) {
+    const close = this.profile.gripper_close_ma;
+    return close ? Math.min(close, this.state('J4').protMa) : Math.min(ma, GRIP.touchMa);
+  }
+
+  // ---- measuring the gripper's closing ----
+  /** With the gripper empty: it opens, then closes slowly with each of GRIP_MEASURE.levelsMa in turn until it
+   *  closes smoothly GRIP_MEASURE.tries times; that current goes into the profile (gripper_close_ma). Runs
+   *  inside poll() (_gmeasStep); ends with the gripper open, holding. Nothing is written to the servo. */
+  measureGripClose() {
+    const stops = this.stops;
+    return this.lock.run(async () => {
+      const st = this.state('J4');
+      if (!st.online || !st.fb) return [false, `${st.label} is not connected.`];
+      if (this.play || this.jog || this.free) return [false, 'Stop the replay, the gamepad or free move first.'];
+      if (this.stops !== stops) return [false, 'Not started, because STOP was pressed.'];
+      this.grip = this.squeezing = this.sq = null;
+      if (st.mode !== MODE_POSITION) await this._setMode(st, MODE_POSITION);   // motor off first
+      if (!st.torque) {
+        const msg = await this._hold(st, true, stops);
+        if (!st.torque) return [false, msg];
+      }
+      if (this.stops !== stops) return [false, 'Not started, because STOP was pressed.'];
+      this.gmeas = { level: 0, try: 0, currents: [], stops };
+      await this._gmMove('open');
+      return [true, 'Measuring the gripper: it opens, then closes slowly, a little harder each time, until it closes smoothly. About a minute.'];
+    });
+  }
+
+  get gmeasOn() { return this.gmeas !== null; }
+
+  async _gmMove(phase) {
+    const st = this.state('J4'), gm = this.gmeas;
+    const [target, ma, dps] = phase === 'open'
+      ? [st.minDeg + GRIP_MEASURE.endDeg, GRIP_MEASURE.openMa, TEACH.gripDps]
+      : [st.maxDeg - GRIP_MEASURE.endDeg, GRIP_MEASURE.levelsMa[gm.level], GRIP.touchDps];
+    st.goalDeg = gm.goal = r1dp(target);
+    Object.assign(gm, { phase, start: st.angle, best: st.angle, movedT: now(), slow: 0, cur: [] });
+    await this.bus.moveBlock(st.id, ACC, st.posFor(target), this._units(Math.min(ma, st.protMa)), dpsToSpeedUnits(dps));
+  }
+
+  /** The measurement is over: the gripper opens and holds there. */
+  async _gmEnd() {
+    const st = this.state('J4');
+    this.gmeas = null;
+    st.goalDeg = r1dp(st.minDeg + GRIP_MEASURE.endDeg);
+    await this.bus.moveBlock(st.id, ACC, st.posFor(st.goalDeg), this._units(st.strengthMa), dpsToSpeedUnits(TEACH.gripDps));
+  }
+
+  /** Measuring the gripper's closing, after every reading. */
+  async _gmeasStep() {
+    const st = this.state('J4'), gm = this.gmeas;
+    if (this.stops !== gm.stops) { this.gmeas = null; return []; }
+    if (!(st.online && st.torque && st.mode === MODE_POSITION) || st.angle === null) {
+      this.gmeas = null;
+      return ['Measuring the gripper stopped: its motor is off or its contact was lost.'];
+    }
+    if (st.goalDeg !== gm.goal) {
+      this.gmeas = null;
+      return ['Measuring the gripper stopped: the gripper was moved from elsewhere.'];
+    }
+    const t = now(), a = st.angle;
+    if (Math.abs(a - gm.best) > 1) { gm.best = a; gm.movedT = t; }
+    const arrived = Math.abs(a - gm.goal) < 2;
+    const stalled = t - gm.movedT > GRIP_MEASURE.stallS;
+    if (gm.phase === 'open') {
+      if (arrived || stalled) await this._gmMove('close');   // stalled: its open end comes before the model's
+      return [];
+    }
+    if (a >= gm.start + GRIP_MEASURE.edgeDeg && a <= gm.goal - GRIP_MEASURE.edgeDeg) {
+      gm.cur.push(Math.abs(st.fb.current));
+      if ((st.speedDpsNow ?? 0) < 0.5 * GRIP.touchDps) gm.slow += 1;
+    }
+    if (!(arrived || stalled)) return [];
+    const ma = GRIP_MEASURE.levelsMa[gm.level];
+    const reached = arrived || a >= gm.goal - GRIP_MEASURE.edgeDeg;   // fingers that meet a little early: closed
+    if (reached && gm.slow === 0) {
+      gm.try += 1;
+      gm.currents.push(...gm.cur);
+      if (gm.try < GRIP_MEASURE.tries) {
+        await this._gmMove('open');
+        return [`Gripper: closes smoothly with ${ma} mA (${gm.try} of ${GRIP_MEASURE.tries}).`];
+      }
+      const cur = [...gm.currents].sort((x, y) => x - y);
+      this.profile = { ...this.profile, gripper_close_ma: ma };
+      this.profileChanged = true;
+      await this._gmEnd();
+      return [`Gripper measured: it closes smoothly with ${ma} mA (sliding takes about ${(cur[Math.floor(cur.length / 2)] ?? 0).toFixed(0)} mA). A grab now closes with ${ma} mA to find the object.`];
+    }
+    const what = reached ? 'drags' : 'gets stuck';
+    Object.assign(gm, { level: gm.level + 1, try: 0, currents: [] });
+    if (gm.level >= GRIP_MEASURE.levelsMa.length) {
+      await this._gmEnd();
+      return [`Gripper: it still ${what} with ${ma} mA, the most this tries. Its rails are too stiff: look for rough spots, sand or grease them, and measure again. Nothing was changed.`];
+    }
+    await this._gmMove('open');
+    return [`Gripper: it ${what} with ${ma} mA. Trying ${GRIP_MEASURE.levelsMa[gm.level]} mA.`];
   }
 
   /** Touched: squeeze with ma, to at most gripPastDeg(ma) past the touch. */
@@ -1479,7 +1610,8 @@ export class Arm {
       ma = await this._sendSqueeze(ma);
       if (this.jog) delete this.jog.target.J4;            // the squeeze moves the gripper now, not the gamepad
       this.grip = { t: now(), said: null };
-      return [true, `Squeezing: the gripper closes gently until it touches the object, then squeezes with up to ${ma.toFixed(0)} mA, only a little further.`];
+      const tip = this.profile.gripper_close_ma ? '' : " Tip: measure the gripper's closing on tab 2 · Centre, so a stiff spot isn't taken for an object.";
+      return [true, `Squeezing: the gripper closes gently until it touches the object, then squeezes with up to ${ma.toFixed(0)} mA, only a little further.${tip}`];
     });
   }
 

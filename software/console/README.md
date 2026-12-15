@@ -5,7 +5,7 @@ A program that runs in the terminal to set up and drive the arm's four Feetech H
 | Tab | What it does |
 |---|---|
 | **1 · Servo IDs** | Finds the servos on the cable and gives each one its ID (Base 1, Shoulder 2, Elbow 3, Gripper 4) |
-| **2 · Centre** | Calibrates the arm: tells each servo where its 0° (straight up) is. **Calibrate in the dock** with the arm resting in the [calibration dock](../../docs/calibration_dock.md) (base +90°, shoulder −50°, elbow +130° by default: see the arm profile), or *Save this as 0°* one joint at a time. Calibrating doesn't move the arm; **Stand the arm straight up** then checks it. The gripper is set from its two ends: *Save closed*, then *Save open* |
+| **2 · Centre** | Calibrates the arm: tells each servo where its 0° (straight up) is. **Calibrate in the dock** with the arm resting in the [calibration dock](../../docs/calibration_dock.md) (base +90°, shoulder −50°, elbow +130° by default: see the arm profile), or *Save this as 0°* one joint at a time. Calibrating doesn't move the arm; **Stand the arm straight up** then checks it. The gripper is set from its two ends: *Save closed*, then *Save open*; **Measure closing** finds how hard it must close |
 | **3 · Move** | Drives one joint to an angle, at a steady speed, or with a set force, and shows the whole arm |
 | **4 · Readings** | Live angle, speed, current, effort, voltage, temperature and health of every servo; records them to a CSV file |
 | **5 · Settings** | Stiffness and damping (P, D, I), angle limits, current and power limits, temperature and voltage limits. The **arm profile**: each joint's direction and the dock's angles, saved to and loaded from a file with every servo's calibration |
@@ -43,6 +43,7 @@ uv run python roboarm_console.py
 
 | Date | Tab | Change |
 |---|---|---|
+| 15 Dec 2026 | **2 · Centre** | **Measure closing**: with the gripper empty, finds how much current it needs to close smoothly (stiff rails got a gentle grab stuck, and the console thought it held something). Grabs then close with it to find the object; kept in the arm profile |
 | 14 Dec 2026 | **7 · Measure** (new) | Measure how strong the shoulder and elbow motors really are and how much their gears hold back, step by step, then save the result (`~/.config/roboarm/sysid.json`) for the simulator and the web console |
 | 13 Dec 2026 | **3 · Move** | The shoulder starts with a 1300 mA strength limit (800 mA stalled it with the arm straight out). A joint that can't reach its target because it uses all the current it is allowed now says so, with what to do |
 | 13 Dec 2026 | **6 · Teach** | **Teach a grab**: with the object in the gripper, press *Squeeze (try it)* and set how hard it holds; each waypoint keeps its own strength. Sequence files are now version 3; older files still load |
@@ -75,6 +76,7 @@ Calibrating tells each servo where its 0° (straight up, as in the simulator) is
 - **Go to 0°** before fitting the printed parts, then attach each part pointing straight up.
 - **Stand the arm straight up** checks the result: the arm should stand upright and match the simulator.
 - **The gripper**, by hand with its motor off: close it tight, **Save closed**; open it all the way, **Save open**. The servo and the console then keep to those two ends.
+- **Measure closing** (gripper empty): a grab closes gently until it touches the object, and stiff rails can stop a gentle close on the way, which looks like an object. This opens and closes the gripper slowly, a little harder each time (150, 200, 250 … 600 mA), until it closes smoothly twice. Grabs then close with that current. It is kept in the arm profile, not in the servo. Measure again after changing the rails; if it still drags at 600 mA, the rails need sanding or grease.
 
 ### 3 · Move
 

@@ -144,6 +144,15 @@
           <button id="cgrip-closed" class="warning">Save closed</button>
           <button id="cgrip-open" class="warning">Save open</button>
         </div>
+        <h4>Gripper: how hard it closes</h4>
+        <p class="intro">A grab closes gently until it touches the object. If the gripper's rails are stiff, a gentle
+          close gets stuck on the way and the console thinks it holds something. <strong>Measure closing</strong> finds
+          how much current your gripper needs to close smoothly (about a minute, with the gripper <strong>empty</strong>).
+          Do it again after changing the rails.</p>
+        <div role="group" style="max-width: 24rem">
+          <button id="cgrip-measure" class="secondary">Measure closing</button>
+        </div>
+        <p id="cgrip-close-info"></p>
       </section>
 
       <!-- 3 · Move: filled in by js/move-panel.js -->

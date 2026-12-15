@@ -5,7 +5,7 @@ The [terminal console](../console) as a web page. Set up, centre, move and monit
 | Tab | What it does |
 |---|---|
 | **1 · Servo IDs** | Finds the servos on the cable and gives each one its ID (Base 1, Shoulder 2, Elbow 3, Gripper 4) |
-| **2 · Centre** | Calibrates the arm: tells each servo where its 0° (straight up) is. **Calibrate in the dock** with the arm resting in the [calibration dock](../../docs/calibration_dock.md) (base +90°, shoulder −50°, elbow +130° by default: see the arm profile), or *Save this as 0°* one joint at a time. Calibrating doesn't move the arm; **Stand the arm straight up** then checks it. The gripper is set from its two ends: *Save closed*, then *Save open* |
+| **2 · Centre** | Calibrates the arm: tells each servo where its 0° (straight up) is. **Calibrate in the dock** with the arm resting in the [calibration dock](../../docs/calibration_dock.md) (base +90°, shoulder −50°, elbow +130° by default: see the arm profile), or *Save this as 0°* one joint at a time. Calibrating doesn't move the arm; **Stand the arm straight up** then checks it. The gripper is set from its two ends: *Save closed*, then *Save open*; **Measure closing** finds how hard it must close |
 | **3 · Move** | All four joints at once, each with a motor switch, *Angle / Speed / Force* buttons and a slider |
 | **4 · Readings** | Live angle, speed, current, effort, voltage, temperature and health of every servo, a chart of the total current, and recording to a CSV file |
 | **5 · Settings** | Stiffness and damping (P, D, I), angle limits, current and power limits, temperature and voltage limits. The **arm profile**: each joint's direction and the dock's angles, saved to and loaded from a file with every servo's calibration |
@@ -20,6 +20,7 @@ The [terminal console](../console) as a web page. Set up, centre, move and monit
 
 | Date | Tab | Change |
 |---|---|---|
+| 15 Dec 2026 | **2 · Centre** | **Measure closing**: with the gripper empty, finds how much current it needs to close smoothly (stiff rails got a gentle grab stuck, and the console thought it held something). Grabs then close with it to find the object; kept in the arm profile |
 | 13 Dec 2026 | **3 · Move** | The shoulder starts with a 1300 mA strength limit (800 mA stalled it with the arm straight out). A joint that can't reach its target because it uses all the current it is allowed now says so, with what to do |
 | 13 Dec 2026 | **9 · Gamepad** | Shows the **simulated arm** copying the real one as you drive; **on top of the camera picture** if the camera was lined up on tab 6 |
 | 13 Dec 2026 | **9 · Gamepad** (new) | Drive the arm with an Xbox pad, in crane or table mode, with the squeeze on the triggers, rumble, and waypoints saved and played from the pad |
@@ -58,6 +59,8 @@ Calibrating tells each servo where its 0° is (0° = the joint points straight u
 To check, take the arm out of the dock and press **Stand the arm straight up**: it should stand upright and match the simulator.
 
 **The gripper** has no "straight up", so it is set from its two ends, by hand with its motor off: close it tight and press **Save closed**, then open it all the way and press **Save open**. The servo then never drives it past these ends (open stops 2° short, so the motor never stalls on it), and the console keeps to them too.
+
+**Measure closing** (gripper empty): a grab closes gently until it touches the object, and stiff rails can stop a gentle close on the way, which looks like an object. This opens and closes the gripper slowly, a little harder each time (150, 200, 250 … 600 mA), until it closes smoothly twice. Grabs (Teach, Gamepad) then close with that current. It is kept in the arm profile (in this browser, and in the profile file), not in the servo. Measure again after changing the rails; if it still drags at 600 mA, the rails need sanding or grease.
 
 ### The Move tab
 

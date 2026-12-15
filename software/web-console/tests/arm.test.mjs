@@ -5,8 +5,8 @@ import { readFileSync } from 'node:fs';
 import { describe, test } from 'node:test';
 
 import {
-  GRIP, GRIPPER_ACTIONS, JOG_DPS, gripPastDeg, TEACH, TEACH_FORMAT, TEACH_VERSION, TeachSequence, checkSequence, moveTime, smoothStep, waypointProblems,
-  Arm, DOCK_JOINTS, DOCK_POSE, FREE_MOVE, PROFILE_FORMAT, checkProfile, defaultProfile, GRIPPER_CLOSED_DEG, GRIPPER_OPEN_MARGIN_DEG, JOINTS, addSimGravity, degFromPos, freeMoveCurrents, gravityTorques, posFromDeg,
+  GRIP, GRIP_CLOSE_MA_RANGE, GRIP_MEASURE, GRIPPER_ACTIONS, JOG_DPS, gripPastDeg, TEACH, TEACH_FORMAT, TEACH_VERSION, TeachSequence, checkSequence, moveTime, smoothStep, waypointProblems,
+  Arm, DOCK_JOINTS, DOCK_POSE, FREE_MOVE, PROFILE_FORMAT, checkProfile, defaultProfile, profileChanges, GRIPPER_CLOSED_DEG, GRIPPER_OPEN_MARGIN_DEG, JOINTS, addSimGravity, degFromPos, freeMoveCurrents, gravityTorques, posFromDeg,
 } from '../js/arm.js';
 import { PacketLink, PacketTransport, SimWire } from '../js/feetech.js';
 import {
@@ -216,6 +216,17 @@ test('teach: same numbers and file format as the terminal console', () => {
   }
   assert.ok(src.includes('"speed_dps": self.speed_dps, "waypoints"'));
   assert.ok(src.includes('"gripper": None,\n            "grab_ma": TEACH_GRAB_MA}'));
+  const levels = /^GRIP_MEASURE_LEVELS_MA = \(([^)]*)\)/m.exec(src);    // measuring the gripper, as arm.py's
+  assert.deepEqual(levels[1].split(',').map(Number).filter((x) => x), GRIP_MEASURE.levelsMa);
+  for (const [k, v] of Object.entries(GRIP_MEASURE)) {
+    if (k === 'levelsMa') continue;
+    const name = `GRIP_MEASURE_${k.replace(/[A-Z0-9]+/g, (c) => `_${c}`).toUpperCase()}`;
+    const m = new RegExp(`^${name} = ([0-9.]+)`, 'm').exec(src);
+    assert.ok(m, `${name} is missing in arm.py`);
+    assert.equal(Number(m[1]), v, name);
+  }
+  const range = /^GRIP_CLOSE_MA_RANGE = \(([0-9.]+), ([0-9.]+)\)/m.exec(src);
+  assert.deepEqual([Number(range[1]), Number(range[2])], GRIP_CLOSE_MA_RANGE);
   for (const [k, v] of Object.entries(GRIP)) {             // the squeeze's touch, as arm.py's GRIP_*
     const name = `GRIP_${k.replace(/[A-Z0-9]+/g, (c) => `_${c}`).toUpperCase()}`;
     const m = new RegExp(`^${name} = ([0-9.]+)`, 'm').exec(src);
@@ -920,6 +931,71 @@ for (const [stackName, makeTransport] of Object.entries(STACKS)) {
       await arm.squeeze(300);
       const events = await settle(arm, 4);
       assert.ok(events.some((e) => e.includes('holds something')), events.join('; '));
+    });
+
+    const measureOut = async (arm, secs = 60) => {   // poll until measuring the gripper's closing ends
+      const events = [], end = now() + secs;
+      while (arm.gmeasOn && now() < end) {
+        events.push(...(await arm.poll()));
+        await sleep(10);
+      }
+      return [...events, ...(await settle(arm, 0.3))];
+    };
+    const stiffRails = (t, ma) => { t.servos[3].snag = [0, 4095, ma]; };   // more to slide, all along
+
+    test('measuring the gripper finds the current that closes it smoothly', async () => {
+      const { arm, t } = await makeArm();
+      stiffRails(t, 100);                         // friction 220 mA: 150 and 200 get stuck, 250 slides
+      const [ok, msg] = await arm.measureGripClose();
+      assert.ok(ok && arm.gmeasOn, msg);
+      let events = await measureOut(arm);
+      assert.ok(events.some((e) => e.includes('gets stuck with 150 mA')), events.join('; '));
+      assert.ok(events.some((e) => e.includes('Gripper measured: it closes smoothly with 250 mA')), events.join('; '));
+      assert.ok(arm.profile.gripper_close_ma === 250 && arm.profileChanged);
+      await settle(arm, 3);
+      const g = arm.state('J4');
+      assert.ok(g.torque && Math.abs(g.angle - (g.minDeg + GRIP_MEASURE.endDeg)) < 2.5, `${g.angle}`);   // ends open, holding
+      assert.equal(arm.touchMa(100), 250);           // a squeeze now closes with it
+      t.servos[3].snag = [0, 4095, 60];              // 180 mA: the old gentle 150 would stall
+      const [ok2, msg2] = await arm.squeeze(400);
+      assert.ok(ok2 && !msg2.includes('Tip'));
+      events = await settle(arm, 8);
+      assert.ok(events.some((e) => e.includes('nothing between the fingers')), events.join('; '));
+      assert.ok(!events.some((e) => e.includes('holds something')), events.join('; '));
+    });
+
+    test('measuring the gripper: rails too stiff, and STOP', async () => {
+      const levels = GRIP_MEASURE.levelsMa;
+      GRIP_MEASURE.levelsMa = [150, 200];
+      try {
+        const { arm, t } = await makeArm();
+        stiffRails(t, 500);
+        assert.ok((await arm.measureGripClose())[0]);
+        const events = await measureOut(arm);
+        assert.ok(events.some((e) => e.includes('too stiff')), events.join('; '));
+        assert.ok(arm.profile.gripper_close_ma === null && !arm.profileChanged);
+        assert.ok((await arm.measureGripClose())[0]);   // STOP ends it: every motor off, nothing switches back on
+        await settle(arm, 0.5);
+        await arm.stopAll();
+        await settle(arm, 2);
+        assert.ok(!arm.gmeasOn && !arm.states.some((s) => s.torque));
+      } finally {
+        GRIP_MEASURE.levelsMa = levels;
+      }
+    });
+
+    test('the profile keeps the gripper\'s closing current', async () => {
+      const p = defaultProfile();
+      assert.equal(p.gripper_close_ma, null);
+      const [clean, why] = checkProfile({ ...p, gripper_close_ma: 300 });
+      assert.equal(clean?.gripper_close_ma, 300, why);
+      assert.ok(profileChanges(p, clean).join('; ').includes('closing current: not measured -> 300 mA'));
+      assert.equal(checkProfile({ ...p, gripper_close_ma: 5000 })[0], null);
+      assert.equal(checkProfile({ ...p, gripper_close_ma: '300' })[0], null);
+      const { gripper_close_ma: _, ...old } = p;    // a profile from before: not measured
+      assert.equal(checkProfile(old)[0].gripper_close_ma, null);
+      const { arm } = await makeArm();
+      assert.ok((await arm.squeeze(300))[1].includes('Tip'));
     });
 
     test('teach a squeeze live, then let go', async () => {

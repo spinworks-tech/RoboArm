@@ -250,7 +250,13 @@ async function boardLost() {
 
 // ---- refresh (after every reading) ---------------------------------------------------------
 function refresh(events) {
-  for (const e of events) say(e, /stopped|Lost|switched its motor off|error|Free move ended|Replay ended|did not reach|can't reach|end of its safe range/i.test(e) ? 'warn' : '');
+  for (const e of events) say(e, /stopped|Lost|switched its motor off|error|Free move ended|Replay ended|did not reach|can't reach|end of its safe range|too stiff/i.test(e) ? 'warn' : '');
+  if (ui.arm.profileChanged) {                 // the arm measured something for the profile: keep it
+    ui.arm.profileChanged = false;
+    localStorage.setItem(PROFILE_STORE, JSON.stringify(ui.arm.profile));
+    ui.profileSource = 'the profile kept in this browser';
+    showProfile();
+  }
   const states = ui.arm.states;
   const on = states.filter((s) => s.online && s.fb);
   const total = on.reduce((a, s) => a + Math.abs(s.fb.current), 0);
@@ -370,6 +376,11 @@ function refreshCenter() {
       ? `now <strong>${sgn(s.angle)}°</strong>${s.torque ? ' <span class="badge on">on</span>' : ''}`
       : '<span class="h-bad">not connected</span>';
   }
+  const close = ui.arm.profile.gripper_close_ma;
+  $('#cgrip-close-info').innerHTML = ui.arm.gmeasOn ? '<span class="badge on">measuring…</span>'
+    : close ? `Closes with <strong>${close} mA</strong> (measured)`
+      : '<span class="h-warn">Not measured yet: grabs close with 150 mA</span>';
+  $('#cgrip-measure').disabled = ui.arm.gmeasOn;
 }
 
 async function onCenterClick(e) {
@@ -529,6 +540,7 @@ function showProfile() {
 
 function profileFromScreen() {
   const p = defaultProfile();
+  p.gripper_close_ma = ui.arm?.profile.gripper_close_ma ?? null;   // measured, not on this screen
   for (const j of JOINTS) p.joints[j.key].sign = Number($(`[data-sign=${j.key}]`).value);
   for (const k of Object.keys(p.dock_pose)) p.dock_pose[k] = Number($(`[data-dock-in=${k}]`).value);
   return p;
@@ -771,6 +783,13 @@ function wireEvents() {
       if (ok) await run(which === 'closed' ? ui.arm.gripperClosedHere() : ui.arm.gripperOpenHere());
     });
   }
+  $('#cgrip-measure').addEventListener('click', async () => {
+    if (!ui.arm) return;
+    if (await ask('Measure how hard the gripper closes?',
+      'Take everything out of the gripper first.\nIts motor switches on. The gripper opens, then closes slowly, a little harder each time, until it closes smoothly: about a minute. It ends open, holding.\nNothing is stored in the servo: the result is kept in the arm profile.', 'Measure')) {
+      await run(ui.arm.measureGripClose());
+    }
+  });
   $('#cgo-all').addEventListener('click', async () => {
     if (await ask('Move every joint to its centre?',
       'All four motors switch on and move slowly to 0°, so the arm stands straight up.\nMake sure nothing is in the way: lift the arm out of the dock first.', 'Move them')) {
