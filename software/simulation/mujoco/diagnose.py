@@ -58,7 +58,7 @@ class Video:
 
 
 def main(a):
-    pol = policy_np.load(a.policy) if a.policy != "rule" else None
+    pol = policy_np.load(a.policy) if a.policy not in ("rule", "random") else None
     rng = np.random.default_rng(a.seed + 1)
     world = ArmPushEnv(a.seed)
     world.shadow = []
@@ -78,7 +78,7 @@ def main(a):
             vid.grab()
         obs, done = world.observe(), False
         while not done:
-            act = pol(obs) if pol else heuristic_policy(world, rng)
+            act = pol(obs) if pol else (rng.uniform(-1, 1, 3) if a.policy == "random" else heuristic_policy(world, rng))
             obs, r, done, info = world.step(act)
         ends[info["why"]] = ends.get(info["why"], 0) + 1
         if info["why"] != "grasp" and rec and saved < a.videos:
@@ -105,6 +105,10 @@ def main(a):
         print(f"how far it turned:          flat {math.degrees(np.median(turn_p)):.1f} deg, arm {math.degrees(np.median(turn_a)):.1f} deg (medians)")
         print(f"pushes that moved nothing in the arm model but something in the flat world: {missed.sum()} of {len(sh)}")
         print(f"flat world turned the object more than the arm model in {np.mean(turn_p > turn_a + math.radians(3)) * 100:.0f}% of pushes, less in {np.mean(turn_p < turn_a - math.radians(3)) * 100:.0f}%")
+    if a.save_shadow:
+        import pickle
+        pickle.dump(sh, open(a.save_shadow, "wb"))
+        print("saved", len(sh), "pushes to", a.save_shadow)
     for p in kept:
         print("video:", p)
 
@@ -115,5 +119,6 @@ if __name__ == "__main__":
     ap.add_argument("--policy", default=os.path.expanduser("~/.config/roboarm/push_policy_v2.npz"))
     ap.add_argument("--seed", type=int, default=31)
     ap.add_argument("--video-episodes", type=int, default=40, help="only the first this many episodes are filmed (filming is slow)")
+    ap.add_argument("--save-shadow", default=None, help="pickle every push (flat prediction, arm result) here")
     ap.add_argument("--videos", type=int, default=0, help="save up to this many failed episodes as videos")
     main(ap.parse_args())

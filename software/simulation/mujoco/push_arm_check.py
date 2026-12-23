@@ -25,7 +25,7 @@ sys.path.insert(0, str(HERE.parent.parent / "console"))
 from rl import arm_ik, policy_np  # noqa: E402
 from rl.grasp_geometry import can_grasp, in_reach  # noqa: E402
 from rl.baselines import heuristic_policy, random_policy  # noqa: E402
-from rl.push_env import MAX_PUSHES, PushEnv, _gyration  # noqa: E402
+from rl.push_env import FIT_MU, FIT_RHO, MAX_PUSHES, PushEnv, _gyration  # noqa: E402
 
 XML = HERE / "braccio_hd1910_light.xml"
 SAFE_DEG = np.array([[-180.0, 180.0], [-120.0, 120.0], [-149.0, 149.0], [-79.8, 71.4]])
@@ -177,8 +177,8 @@ def closed_loop(rig, choose, episodes=30, seed=11):
     wins, used, why = 0, [], {}
     for _ in range(episodes):
         env.reset()
-        env.mu = FRICTION
-        env.rho = _gyration(env.pts)
+        env.mu = FIT_MU
+        env.rho = _gyration(env.pts) * FIT_RHO
         l, w = 2 * np.abs(env.pts[:, 0]).max(), 2 * np.abs(env.pts[:, 1]).max()
         end = "out of pushes"
         for n in range(1, MAX_PUSHES + 1):
@@ -216,8 +216,8 @@ def main(trials=60, policy_path=None, seed=3, quiet=False, episodes=0):
     why, rows = {}, []
     for _ in range(trials):
         env.reset()
-        env.mu = FRICTION
-        env.rho = _gyration(env.pts)
+        env.mu = FIT_MU
+        env.rho = _gyration(env.pts) * FIT_RHO
         a = pol(env.observe())
         w0, w1 = env.plan(a)
         if not (in_reach(*w0) and in_reach(*w1)):

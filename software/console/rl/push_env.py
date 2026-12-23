@@ -14,13 +14,18 @@ import numpy as np
 
 from .grasp_geometry import GRIPPER_OPEN_MM, can_grasp, closing_angle, grasp_gap, in_reach
 
-PUSHER_R = 6.0              # radius of the tip that touches the object
+PUSHER_R = 6.0              # radius of the round tip (used when blade=None)
+BLADE = (9.6, 8.3)          # half sizes (along the closing axis, across it) of the closed fingers, mm:
+                            # finger boxes of braccio_hd1910_light.xml pressed together. It turns with J1.
 STEP_MM = 1.5               # the pusher is moved in steps this long
 PUSH_MIN, PUSH_MAX = 10.0, 40.0
 CONE = math.radians(45.0)
 MAX_PUSHES = 8
 OBS_RAYS = 16
 OBS_DIM = 4 + OBS_RAYS + 6
+# Fitted to pushes in the MuJoCo arm model (simulation/mujoco/fit_flat.py): a wide flat blade turns objects less
+# than one contact point would, so the object's turning resistance is ~2x its radius of gyration; friction low.
+FIT_MU, FIT_RHO = 0.1, 2.0
 R_GONE = (60.0, 215.0)      # an object whose middle is outside this ring is lost for good
 
 
@@ -106,13 +111,64 @@ def _closest(pts, p):
     return float(d[i]), c, nn
 
 
+
+def _blade_corners(p, hu, hv):
+    """Corners (CCW) of the blade centred at p, turned with the arm's base angle there."""
+    a = closing_angle(p[0], p[1])
+    u, v = np.array([math.cos(a), math.sin(a)]), np.array([-math.sin(a), math.cos(a)])
+    return np.array([p - hu * u - hv * v, p + hu * u - hv * v, p + hu * u + hv * v, p - hu * u + hv * v])
+
+
+def _sat(P, B):
+    """Two convex CCW polygons: None if apart, else (depth, n) with n the direction from P to B to separate them."""
+    best, bn = 1e9, None
+    for poly in (P, B):
+        e = np.roll(poly, -1, axis=0) - poly
+        n = np.stack([e[:, 1], -e[:, 0]], 1)
+        n /= np.sqrt((n * n).sum(1))[:, None]
+        for k in range(len(n)):
+            pa, pb = P @ n[k], B @ n[k]
+            ov = min(pa.max() - pb.min(), pb.max() - pa.min())
+            if ov <= 0:
+                return None
+            if ov < best:
+                best, bn = ov, n[k]
+    if bn @ (B.mean(0) - P.mean(0)) < 0:
+        bn = -bn
+    return best, bn
+
+
+def _clip(subject, clip):
+    """Sutherland-Hodgman: the part of the convex polygon `subject` inside the convex CCW polygon `clip`."""
+    out = [tuple(v) for v in subject]
+    for i in range(len(clip)):
+        c0, c1 = clip[i], clip[(i + 1) % len(clip)]
+        e = c1 - c0
+        inp, out = out, []
+        if not inp:
+            break
+        for j in range(len(inp)):
+            a, b = np.array(inp[j]), np.array(inp[(j + 1) % len(inp)])
+            ina = e[0] * (a[1] - c0[1]) - e[1] * (a[0] - c0[0]) >= 0
+            inb = e[0] * (b[1] - c0[1]) - e[1] * (b[0] - c0[0]) >= 0
+            if ina != inb:
+                da, db = b - a, c1 - c0
+                den = da[0] * db[1] - da[1] * db[0]
+                t = ((c0[0] - a[0]) * db[1] - (c0[1] - a[1]) * db[0]) / den if abs(den) > 1e-12 else 0.0
+                out.append(tuple(a + t * da))
+            if inb:
+                out.append(tuple(b))
+    return np.array(out)
+
 class PushEnv:
-    def __init__(self, seed=None, opening=GRIPPER_OPEN_MM, kinds=None, obs_noise=True, mu_range=(0.1, 0.7),
-                 rho_range=(0.8, 1.2), noise=(1.5, 0.04), long_max=62.0):
+    def __init__(self, seed=None, opening=GRIPPER_OPEN_MM, kinds=None, obs_noise=True, mu_range=(0.05, 0.5),
+                 rho_range=(1.4, 2.8), noise=(1.5, 0.04), long_max=62.0, blade=BLADE, snap=True):
         self.rng = np.random.default_rng(seed)
         self.opening = opening
         self.kinds = kinds
         self.obs_noise = obs_noise
+        self.blade = blade                # None: a round tip of PUSHER_R
+        self.snap = snap                  # an unreachable contact is moved to the nearest reachable one
         self.clock = 0.0                  # seconds the real arm would have spent (only the arm-model world counts)
         self.mu_range, self.rho_range, self.noise, self.long_max = mu_range, rho_range, noise, long_max
         self.reset()
@@ -156,6 +212,14 @@ class PushEnv:
         ]).astype(np.float32)
 
     # ----- the push primitive -----
+    def _clear(self, nw, pos):
+        """How far the pusher's middle must stay from the outline, along the outward normal nw, to be clear of it."""
+        if self.blade is None:
+            return PUSHER_R + 1.0
+        a = closing_angle(pos[0], pos[1])
+        u, v = np.array([math.cos(a), math.sin(a)]), np.array([-math.sin(a), math.cos(a)])
+        return self.blade[0] * abs(nw @ u) + self.blade[1] * abs(nw @ v) + 1.0
+
     def plan(self, a):
         """action -> (start, end) of the tip on the table, world frame."""
         a = np.clip(np.asarray(a, float), -1, 1)
@@ -166,30 +230,70 @@ class PushEnv:
         _, c, n = _closest(self.pts, c)
         beta = a[1] * CONE
         direction = _rot(beta) @ (-n)                  # inward normal, turned
-        start = c + n * (PUSHER_R + 1.0)
         length = PUSH_MIN + (a[2] + 1) / 2 * (PUSH_MAX - PUSH_MIN)
         R = _rot(self.th)
         o = np.array([self.x, self.y])
-        w0 = o + R @ start
+        cw, nw = o + R @ c, R @ n
+        clear = self._clear(nw, cw + nw * 8.0)
+        for _ in range(2):                              # the blade's turn depends on where it stands
+            clear = self._clear(nw, cw + nw * clear)
+        w0 = cw + nw * clear
         w1 = w0 + R @ direction * length
         return w0, w1
 
     def _can_reach(self, w0, w1):
         return in_reach(*w0) and in_reach(*w1)
 
+    def _fit(self, w0, w1):
+        """The push as asked if the arm can do it, else the longest shorter one it can (at least 6 mm), else None."""
+        d = w1 - w0
+        L = float(np.hypot(*d))
+        for frac in (1.0, 0.8, 0.6, 0.45, 0.3):
+            if frac * L >= 6.0:
+                e = w0 + d * frac
+                if self._can_reach(w0, e):
+                    self.fit_fraction = frac
+                    return e
+        return None
+
+    def _on_refused(self, w0, w1):
+        pass
+
+    def _snap(self, a):
+        """The asked contact is out of the arm's reach: the nearest other contact on the outline that it can do
+        (same push direction and length). -> (w0, w1) or None."""
+        a = np.clip(np.asarray(a, float), -1, 1).copy()
+        for k in range(1, 17):
+            for sign in (1, -1):
+                b = a.copy()
+                b[0] = (a[0] + sign * k / 16.0 + 1.0) % 2.0 - 1.0
+                w0, w1 = self.plan(b)
+                e = self._fit(w0, w1)
+                if e is not None:
+                    return w0, e
+        return None
+
     def step(self, a):
         w0, w1 = self.plan(a)
         self.n += 1
         gap0 = self.gap()
-        if not self._can_reach(w0, w1):
+        self.fit_fraction = 0.0
+        w1 = self._fit(w0, w1) if self._fit_ok else (w1 if self._can_reach(w0, w1) else None)
+        snapped = False
+        if w1 is None and self.snap:
+            hit = self._snap(a)
+            if hit is not None:
+                (w0, w1), snapped = hit, True
+        if w1 is None:
             # the arm can't go there: nothing moves
+            self._on_refused(w0, w1)
             reward, done, info = -0.1 - 0.02, False, {"why": "unreachable"}
         else:
             self._push(w0, w1)
             lost = not (R_GONE[0] <= math.hypot(self.x, self.y) <= R_GONE[1]) \
                 or abs(math.atan2(self.y, self.x)) > math.radians(80)
             ok = self.graspable()
-            reward = (gap0 - self.gap()) / 20.0 - 0.02
+            reward = (gap0 - self.gap()) / 20.0 - 0.02 - (0.03 if snapped else 0.0)
             done, info = False, {"why": ""}
             if ok:
                 reward, done, info = reward + 1.0, True, {"why": "grasp"}
@@ -199,6 +303,8 @@ class PushEnv:
             done, info = True, {"why": "out of pushes"}
         info["success"] = info["why"] == "grasp"
         return self.observe(), float(reward), done, info
+
+    _fit_ok = True
 
     def _push(self, w0, w1):
         d = w1 - w0
@@ -210,15 +316,32 @@ class PushEnv:
             p = p + step
             self._contact(p, step)
 
-    def _contact(self, p, step):
+    def _geometry(self, p):
+        """Pusher at p against the object: None if apart, else (depth, outward normal, contact point relative
+        to the object's middle), all in the world frame."""
         R = _rot(self.th)
-        for _ in range(3):
-            q = R.T @ (p - np.array([self.x, self.y]))
+        o = np.array([self.x, self.y])
+        if self.blade is None:
+            q = R.T @ (p - o)
             dist, c, n = _closest(self.pts, q)
             pen = PUSHER_R - dist
-            if pen <= 1e-6:
+            return None if pen <= 1e-6 else (pen, R @ n, R @ c)
+        P = o + self.pts @ R.T
+        B = _blade_corners(p, *self.blade)
+        hit = _sat(P, B)
+        if hit is None:
+            return None
+        clipped = _clip(P, B)
+        if len(clipped) == 0:
+            return None
+        return hit[0], hit[1], clipped.mean(0) - o
+
+    def _contact(self, p, step):
+        for _ in range(3):
+            g = self._geometry(p)
+            if g is None:
                 return
-            nw, cw = R @ n, R @ c
+            pen, nw, cw = g
             tang = step - (step @ nw) * nw
             tn = float(np.hypot(*tang))
             f = -nw
@@ -232,5 +355,4 @@ class PushEnv:
             self.x += s * f[0]
             self.y += s * f[1]
             self.th += s * omega
-            R = _rot(self.th)
         self.th = (self.th + math.pi) % (2 * math.pi) - math.pi

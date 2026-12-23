@@ -18,7 +18,7 @@ import mujoco  # noqa: E402
 import push_arm_check as P  # noqa: E402
 from rl import arm_ik  # noqa: E402
 from rl.grasp_geometry import can_grasp, in_reach  # noqa: E402
-from rl.push_env import PushEnv, _gyration  # noqa: E402
+from rl.push_env import FIT_MU, FIT_RHO, PushEnv, _gyration  # noqa: E402
 
 TRANSIT_S = 2.5        # the real arm going from its resting pose to the start of a push and back (each push)
 LOOK_S = 1.0           # the camera looking
@@ -50,8 +50,8 @@ class ArmPushEnv(PushEnv):
     # ----- the object -----
     def reset(self, kind=None):
         obs = super().reset(kind or "box")
-        self.mu = P.FRICTION
-        self.rho = _gyration(self.pts)
+        self.mu = FIT_MU                    # for the flat world's prediction (shadow); the arm model has its own physics
+        self.rho = _gyration(self.pts) * FIT_RHO
         self._sync_box()
         return obs
 
@@ -66,16 +66,18 @@ class ArmPushEnv(PushEnv):
     # ----- pushing -----
     def _can_reach(self, w0, w1):
         if not super()._can_reach(w0, w1):
-            self.noops += 1
-            self.refused['out of the arm\'s zone'] = self.refused.get('out of the arm\'s zone', 0) + 1
             return False
         qs, why = P.joint_path(P.tip_path(w0, w1))
         if qs is None:
-            self.refused[why] = self.refused.get(why, 0) + 1
-            self.noops += 1
+            self._why = why
             return False
         self._qs = qs
         return True
+
+    def _on_refused(self, w0, w1):
+        self.noops += 1
+        why = getattr(self, "_why", None) or "out of the arm's zone"
+        self.refused[why] = self.refused.get(why, 0) + 1
 
     def _push(self, w0, w1):
         self._sync_box()
@@ -84,13 +86,14 @@ class ArmPushEnv(PushEnv):
         pred = None
         if self.shadow is not None:           # what the flat world would have done from the same state
             f = PushEnv.__new__(PushEnv)
-            f.__dict__.update(x=self.x, y=self.y, th=self.th, pts=self.pts, rho=self.rho, mu=self.mu)
+            f.__dict__.update(x=self.x, y=self.y, th=self.th, pts=self.pts, rho=self.rho, mu=self.mu, blade=self.blade)
             PushEnv._push(f, w0, w1)
             pred = (f.x, f.y, f.th)
         self.rig.run(self._qs)
         self.x, self.y, self.th, z = self.rig.box_pose()
         if pred is not None:
-            self.shadow.append(dict(start=start, pred=pred, actual=(self.x, self.y, self.th), w0=tuple(w0), w1=tuple(w1)))
+            self.shadow.append(dict(start=start, pred=pred, actual=(self.x, self.y, self.th), w0=tuple(w0), w1=tuple(w1),
+                                    pts=self.pts, rho=self.rho, mu=self.mu))
         self.clock += (self.rig.d.time - steps0) + TRANSIT_S + LOOK_S
 
     # ----- grasping -----

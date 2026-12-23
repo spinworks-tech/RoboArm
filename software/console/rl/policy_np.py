@@ -5,19 +5,31 @@ import sys
 import numpy as np
 
 
+def forward(layers, obs):
+    """-> (mean, log std) of the pre-tanh action."""
+    x = np.asarray(obs, np.float32)
+    for i, (W, b) in enumerate(layers):
+        x = W @ x + b
+        if i < 2:
+            x = np.maximum(x, 0.0)
+    return x[:3], np.clip(x[3:], -5.0, 1.5)
+
+
+def sample(layers, obs, rng):
+    mu, ls = forward(layers, obs)
+    return np.tanh(mu + rng.normal(size=3) * np.exp(ls))
+
+
+def layers_of(actor):
+    """The (W, b) pairs of a torch Actor, as numpy, for the workers."""
+    net = actor.net
+    return [(net[k].weight.detach().numpy().copy(), net[k].bias.detach().numpy().copy()) for k in (0, 2, 4)]
+
+
 def load(npz_path):
     w = np.load(npz_path)
     layers = [(w[f"W{i}"], w[f"b{i}"]) for i in range(3)]
-
-    def policy_obs(obs):
-        x = np.asarray(obs, np.float32)
-        for i, (W, b) in enumerate(layers):
-            x = W @ x + b
-            if i < 2:
-                x = np.maximum(x, 0.0)
-        return np.tanh(x[:3])            # the first half of the output is the mean: deterministic action
-
-    return policy_obs
+    return lambda obs: np.tanh(forward(layers, obs)[0])      # the mean: the deterministic action
 
 
 def export(pt_path, npz_path):

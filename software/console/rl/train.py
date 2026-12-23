@@ -103,6 +103,10 @@ class Buffer:
         self.i += 1
         self.n = min(self.i, self.cap)
 
+    def add_many(self, O, A, R, O2, D):
+        for i in range(len(R)):
+            self.add(O[i], A[i], R[i], O2[i], D[i])
+
     def sample(self, rng, k):
         idx = rng.integers(0, self.n, k)
         return self.O[idx], self.A[idx], self.R[idx], self.O2[idx], self.D[idx]
@@ -112,7 +116,8 @@ def terminal(info):
     return float(info["why"] in ("grasp", "lost"))
 
 
-def train(steps, out, seed=0, eval_every=5000, log=print, guide=0.25):
+def train(steps, out, seed=0, eval_every=5000, log=print, guide=0.25, threads=4):
+    torch.set_num_threads(threads)
     rng = np.random.default_rng(seed)
     env = PushEnv(seed)
     agent = SAC(seed)
@@ -139,10 +144,83 @@ def train(steps, out, seed=0, eval_every=5000, log=print, guide=0.25):
     return agent.actor
 
 
+def train_parallel(steps, out, seed=0, workers=8, utd=0.5, eval_every=20000, eval_episodes=400, chunk=64,
+                   threads=4, resume=False, log=print):
+    """Collect pushes on `workers` processes with the current actor, learn in this process.
+    Writes the best actor to `out` and, every evaluation, a checkpoint `out + '.ckpt'` (resume=True continues it)."""
+    import multiprocessing as mp
+    from concurrent.futures import ProcessPoolExecutor
+
+    from . import parallel, policy_np
+    torch.set_num_threads(threads)
+    agent = SAC(seed)
+    buf = Buffer(300000)                  # a fixed size, so a checkpoint fits a longer resumed run
+    t, best, ck = 0, -1.0, out + ".ckpt"
+    if resume and os.path.exists(ck):
+        c = torch.load(ck, weights_only=False)
+        agent.actor.load_state_dict(c["actor"]); agent.critic.load_state_dict(c["critic"])
+        agent.targ.load_state_dict(c["targ"]); agent.log_alpha.data.fill_(c["log_alpha"])
+        t, best = c["t"], c["best"]
+        n = c["buf"]["n"]
+        for k in ("O", "A", "R", "O2", "D"):
+            getattr(buf, k)[:n] = c["buf"][k]
+        buf.i = buf.n = n
+        log(f"resumed at step {t}")
+    ex = ProcessPoolExecutor(workers, mp_context=mp.get_context("spawn"))
+    t0, round_ = time.time(), 0
+    last_eval = t // eval_every
+    while t < steps:
+        layers = policy_np.layers_of(agent.actor)
+        warm = t < 3000
+        futs = [ex.submit(parallel.collect, layers, chunk, seed * 1000 + (round_ * workers + i) % 100000, warm)
+                for i in range(workers)]
+        round_ += 1
+        for f in futs:
+            O, A, R, O2, D, _, _ = f.result()
+            buf.add_many(O, A, R, O2, D)
+            t += len(R)
+        if buf.n >= 1000:
+            for _ in range(int(workers * chunk * utd)):
+                agent.update([buf])
+        if t // eval_every > last_eval or t >= steps:
+            last_eval = t // eval_every
+            per = max(1, eval_episodes // workers)
+            efuts = [ex.submit(parallel.evaluate_chunk, layers, per, 900000 + i) for i in range(workers)]
+            res = [f.result() for f in efuts]
+            n = per * workers
+            wins = sum(r[0] for r in res)
+            used = [u for r in res for u in r[1]]
+            why = {}
+            for r in res:
+                for k, v in r[2].items():
+                    why[k] = why.get(k, 0) + v
+            sr = wins / n
+            log(f"step {t:8d}  success {sr:.2f}  pushes {np.mean(used) if used else float('nan'):.1f}  {why}  alpha "
+                f"{agent.log_alpha.exp().item():.3f}  {time.time() - t0:.0f}s")
+            if sr >= best:
+                best = sr
+                os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
+                torch.save(agent.actor.state_dict(), out)
+            torch.save(dict(actor=agent.actor.state_dict(), critic=agent.critic.state_dict(), targ=agent.targ.state_dict(),
+                            log_alpha=float(agent.log_alpha.item()), t=t, best=best,
+                            buf=dict(O=buf.O[:buf.n], A=buf.A[:buf.n], R=buf.R[:buf.n], O2=buf.O2[:buf.n], D=buf.D[:buf.n], n=buf.n)), ck)
+    ex.shutdown()
+    return agent.actor
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--steps", type=int, default=60000)
     ap.add_argument("--out", default=os.path.expanduser("~/.config/roboarm/push_policy.pt"))
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--workers", type=int, default=0, help="collect on this many processes (0: one process)")
+    ap.add_argument("--utd", type=float, default=0.5, help="learning updates per collected push (with --workers)")
+    ap.add_argument("--threads", type=int, default=4, help="torch threads for the learning")
+    ap.add_argument("--eval-every", type=int, default=20000)
+    ap.add_argument("--eval-episodes", type=int, default=400)
+    ap.add_argument("--resume", action="store_true")
     a = ap.parse_args()
-    train(a.steps, a.out, a.seed)
+    if a.workers:
+        train_parallel(a.steps, a.out, a.seed, a.workers, a.utd, a.eval_every, a.eval_episodes, threads=a.threads, resume=a.resume)
+    else:
+        train(a.steps, a.out, a.seed, threads=a.threads)
