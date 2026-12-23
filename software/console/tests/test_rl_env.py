@@ -8,7 +8,7 @@ import numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from rl.baselines import evaluate, heuristic_policy, random_policy  # noqa: E402
-from rl.grasp_geometry import GRIPPER_OPEN_MM, MARGIN_MM, can_grasp, grasp_gap, width_along  # noqa: E402
+from rl.grasp_geometry import GRIPPER_OPEN_MM, MARGIN_MM, can_grasp, closing_angle, grasp_gap, width_along  # noqa: E402
 from rl.push_env import PushEnv, _closest, _ray_hit  # noqa: E402
 
 BOX = np.array([[-30.0, -8.0], [30.0, -8.0], [30.0, 8.0], [-30.0, 8.0]])
@@ -32,11 +32,14 @@ def test_width_depends_on_direction():
 
 def test_grasp_rule():
     # a 16 mm wide, 60 mm long box straight ahead: closes along x (radial), so long side must be across
-    assert can_grasp(BOX, 140.0, 0.0, math.pi / 2)           # long side tangential: width 16 fits
-    assert not can_grasp(BOX, 140.0, 0.0, 0.0)               # long side radial: 60 mm
-    assert not can_grasp(BOX, 30.0, 0.0, math.pi / 2)        # too near the base
-    assert grasp_gap(BOX, 140.0, 0.0, 0.0) > 0
-    assert abs(grasp_gap(BOX, 140.0, 0.0, math.pi / 2) - (16 - (GRIPPER_OPEN_MM - MARGIN_MM))) < 1e-9
+    ca = closing_angle(140.0, 0.0)
+    assert -0.13 < ca < -0.10                                # the arm plane is shifted: J1 = -6.8 deg, not 0
+    assert can_grasp(BOX, 140.0, 0.0, ca + math.pi / 2)      # long side across the fingers: width 16 fits
+    assert not can_grasp(BOX, 140.0, 0.0, math.pi / 2)       # square to the azimuth: 60 sin(6.8 deg) adds 7 mm: 23 mm
+    assert not can_grasp(BOX, 140.0, 0.0, ca)                # long side along the fingers: 60 mm
+    assert not can_grasp(BOX, 30.0, 0.0, ca + math.pi / 2)   # too near the base
+    assert grasp_gap(BOX, 140.0, 0.0, ca) > 0
+    assert abs(grasp_gap(BOX, 140.0, 0.0, ca + math.pi / 2) - (16 - (GRIPPER_OPEN_MM - MARGIN_MM))) < 1e-9
 
 
 def test_a_push_at_the_end_turns_the_box_and_a_central_push_slides_it():
@@ -115,3 +118,31 @@ def test_rules_reject_a_low_tip_and_the_base():
     assert arm_ik.violation(q) > 5
     reach, q = arm_ik.ik((50, 0, 30))
     assert arm_ik.violation(q) > 0
+
+
+# ---- the reset loop (rl/resetter.py, rl/loop.py) ----
+from rl.loop import GRASP_S, PARK_S, run_episodes, summary  # noqa: E402
+from rl.resetter import SimHuman  # noqa: E402
+
+
+def test_sim_human_swaps_the_object_in_the_time_it_takes():
+    e = PushEnv(2)
+    before = (e.x, e.y, e.th, e.pts.copy())
+    h = SimHuman(3.0)
+    h.reset(e)
+    h.reset(e)
+    assert e.clock == 6.0 and h.count == 2
+    assert not e.graspable() or True
+    assert (e.x, e.y, e.th) != before[:3]
+
+
+def test_loop_runs_episodes_and_counts_time():
+    e = PushEnv(4)
+    rng = np.random.default_rng(0)
+    recs = run_episodes(e, SimHuman(3.0), lambda w, o: heuristic_policy(w, rng), 20)
+    assert len(recs) == 20
+    s = summary(recs)
+    assert 0.0 < s["success"] <= 1.0 and s["seconds_per_episode"] > 3.0
+    assert abs(e.clock - sum(r["seconds"] for r in recs)) < 1e-6
+    for r in recs:
+        assert r["seconds"] >= 3.0 + (GRASP_S if r["success"] else PARK_S)

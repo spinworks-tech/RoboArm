@@ -1,0 +1,135 @@
+"""The pushing world on the full arm model: PushEnv's rules and rewards, but a push is carried out by the
+MuJoCo arm (real finger shapes) moving a free box, and the arm is checked against its rules. Also a real
+grasp-and-lift to test the grasp rule, and a clock that counts what the real arm would take.
+Needs mujoco. Used by run_sim_loop.py and tests."""
+from __future__ import annotations
+
+import math
+import sys
+from pathlib import Path
+
+import numpy as np
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent.parent / "console"))
+
+import mujoco  # noqa: E402
+
+import push_arm_check as P  # noqa: E402
+from rl import arm_ik  # noqa: E402
+from rl.grasp_geometry import can_grasp, in_reach  # noqa: E402
+from rl.push_env import PushEnv, _gyration  # noqa: E402
+
+TRANSIT_S = 2.5        # the real arm going from its resting pose to the start of a push and back (each push)
+LOOK_S = 1.0           # the camera looking
+PARK_S = 2.0           # to the resting pose after an episode
+OPEN_J4_DEG = -79.8    # fingers wide open (model's J4 limit)
+FINGER_MM_PER_RAD = 5.0
+GRASP_Z = 15.0         # tip height when the fingers close (the arm rules keep the tip >= 15 mm)
+FINGERS_GAP0_MM = 12.4  # inner gap of the fingers at J4 = 0 (finger collision boxes)
+
+
+def j4_for_gap(gap_mm: float) -> float:
+    """J4 (degrees) that gives the fingers an inner gap of gap_mm."""
+    return math.degrees((FINGERS_GAP0_MM - gap_mm) / 2.0 / FINGER_MM_PER_RAD)
+
+
+class ArmPushEnv(PushEnv):
+    """PushEnv whose pushes run in the MuJoCo arm model. Only boxes (the free body is a box)."""
+
+    def __init__(self, seed=None, rig=None, **kw):
+        self.rig = rig or P.Rig()
+        self.clock = 0.0               # seconds the real arm would have spent
+        self.refused = {}
+        self._qs = None
+        self.shadow = None             # list: for each push, what the flat world predicted and what the arm model did
+        self.noops = 0                 # pushes the arm could not or would not do
+        kw.setdefault("kinds", ["box"])
+        super().__init__(seed, **kw)
+
+    # ----- the object -----
+    def reset(self, kind=None):
+        obs = super().reset(kind or "box")
+        self.mu = P.FRICTION
+        self.rho = _gyration(self.pts)
+        self._sync_box()
+        return obs
+
+    def box_size(self):
+        return 2 * np.abs(self.pts[:, 1]).max(), 2 * np.abs(self.pts[:, 0]).max()    # width, length
+
+    def _sync_box(self):
+        w, l = self.box_size()
+        self.rig.set_box(self.x, self.y, self.th, w, l)
+        mujoco.mj_forward(self.rig.m, self.rig.d)
+
+    # ----- pushing -----
+    def _can_reach(self, w0, w1):
+        if not super()._can_reach(w0, w1):
+            self.noops += 1
+            self.refused['out of the arm\'s zone'] = self.refused.get('out of the arm\'s zone', 0) + 1
+            return False
+        qs, why = P.joint_path(P.tip_path(w0, w1))
+        if qs is None:
+            self.refused[why] = self.refused.get(why, 0) + 1
+            self.noops += 1
+            return False
+        self._qs = qs
+        return True
+
+    def _push(self, w0, w1):
+        self._sync_box()
+        steps0 = self.rig.d.time
+        start = (self.x, self.y, self.th)
+        pred = None
+        if self.shadow is not None:           # what the flat world would have done from the same state
+            f = PushEnv.__new__(PushEnv)
+            f.__dict__.update(x=self.x, y=self.y, th=self.th, pts=self.pts, rho=self.rho, mu=self.mu)
+            PushEnv._push(f, w0, w1)
+            pred = (f.x, f.y, f.th)
+        self.rig.run(self._qs)
+        self.x, self.y, self.th, z = self.rig.box_pose()
+        if pred is not None:
+            self.shadow.append(dict(start=start, pred=pred, actual=(self.x, self.y, self.th), w0=tuple(w0), w1=tuple(w1)))
+        self.clock += (self.rig.d.time - steps0) + TRANSIT_S + LOOK_S
+
+    # ----- grasping -----
+    def grasp(self, squeeze_mm=0.8):
+        """Close the fingers on the object where it lies and lift it. -> dict(lifted, why).
+        The fingers are driven to a gap 0.8 mm under the object's width (no force model: a position squeeze)."""
+        w_obj = None
+        rig = self.rig
+        self._sync_box()
+        # the width between the fingers is across the arm's plane: ask the model, with the box where it is
+        reach, q = arm_ik.ik((self.x, self.y, 45.0))
+        if not reach:
+            return dict(lifted=False, why="out of reach")
+        pts = []
+        for z in (45.0, GRASP_Z):
+            pts.append(arm_ik.ik((self.x, self.y, z))[1])
+        open_q = tuple(pts[0]) + (OPEN_J4_DEG,)
+        down_q = tuple(pts[1]) + (OPEN_J4_DEG,)
+        # width across the closing axis, measured in the model's frame: the finger faces are planes
+        # perpendicular to the arm plane's horizontal direction, i.e. along J1
+        j1 = math.radians(pts[1][0])
+        a = j1 - self.th
+        proj = self.pts @ np.array([math.cos(a), math.sin(a)])
+        w_obj = float(proj.max() - proj.min())
+        close_q = tuple(pts[1]) + (j4_for_gap(max(0.0, w_obj - squeeze_mm)),)
+        lift_q = tuple(arm_ik.ik((self.x, self.y, 70.0))[1]) + (close_q[3],)
+        for qq in (open_q, down_q, lift_q):
+            if arm_ik.violation(qq[:3], P.RANGES) > 1e-6:
+                return dict(lifted=False, why="breaks the arm's rules")
+        rig.pose(open_q)
+        mujoco.mj_forward(rig.m, rig.d)
+        # does the open gripper at the top already hit the object? (the descent will tell)
+        rig.run([open_q, down_q], seconds=[1.5])
+        z_before = rig.box_pose()[3]
+        rig.run([down_q, close_q], seconds=[1.2])
+        rig.run([close_q, lift_q], seconds=[1.5])
+        rig.run([lift_q, lift_q], seconds=[0.3])
+        z = rig.box_pose()[3]
+        self.clock += 12.0
+        lifted = z > P.BOX_H * 1000 / 2 + 20.0
+        return dict(lifted=lifted, why="" if lifted else ("knocked on the way down" if z_before > P.BOX_H * 500 + 2.0 else "slipped"),
+                    width=w_obj, z=z)

@@ -12,7 +12,7 @@ import math
 
 import numpy as np
 
-from .grasp_geometry import GRIPPER_OPEN_MM, can_grasp, grasp_gap, in_reach
+from .grasp_geometry import GRIPPER_OPEN_MM, can_grasp, closing_angle, grasp_gap, in_reach
 
 PUSHER_R = 6.0              # radius of the tip that touches the object
 STEP_MM = 1.5               # the pusher is moved in steps this long
@@ -113,6 +113,7 @@ class PushEnv:
         self.opening = opening
         self.kinds = kinds
         self.obs_noise = obs_noise
+        self.clock = 0.0                  # seconds the real arm would have spent (only the arm-model world counts)
         self.mu_range, self.rho_range, self.noise, self.long_max = mu_range, rho_range, noise, long_max
         self.reset()
 
@@ -144,7 +145,7 @@ class PushEnv:
             x += self.rng.normal(0, self.noise[0])
             y += self.rng.normal(0, self.noise[0])
             th += self.rng.normal(0, self.noise[1])
-        az = math.atan2(y, x)
+        az = closing_angle(x, y)
         rel = th - az
         gap = grasp_gap(self.pts, x, y, th, self.opening)
         return np.concatenate([
@@ -173,11 +174,14 @@ class PushEnv:
         w1 = w0 + R @ direction * length
         return w0, w1
 
+    def _can_reach(self, w0, w1):
+        return in_reach(*w0) and in_reach(*w1)
+
     def step(self, a):
         w0, w1 = self.plan(a)
         self.n += 1
         gap0 = self.gap()
-        if not (in_reach(*w0) and in_reach(*w1)):
+        if not self._can_reach(w0, w1):
             # the arm can't go there: nothing moves
             reward, done, info = -0.1 - 0.02, False, {"why": "unreachable"}
         else:

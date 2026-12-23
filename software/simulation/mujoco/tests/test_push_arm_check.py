@@ -42,3 +42,16 @@ def test_paths_through_the_base_or_out_of_reach_are_refused():
     assert qs is None
     qs, why = P.joint_path(P.tip_path((260.0, 0.0), (240.0, 0.0)))
     assert qs is None
+
+
+def test_the_reset_loop_runs_in_the_arm_model():
+    import arm_world
+    from rl.loop import run_episodes
+    from rl.resetter import SimHuman
+    import numpy as np
+    from rl.baselines import heuristic_policy
+    world = arm_world.ArmPushEnv(5)
+    rng = np.random.default_rng(0)
+    recs = run_episodes(world, SimHuman(3.0), lambda w, o: heuristic_policy(w, rng), 3)
+    assert len(recs) == 3 and world.clock > 9.0
+    assert all(r["why"] in ("grasp", "lost", "out of pushes") for r in recs)

@@ -56,6 +56,9 @@ class Rig:
             tmp.unlink()
         self.d = mujoco.MjData(self.m)
         m = self.m
+        self.frame_cb = None           # called ~15 times per simulated second while the arm moves (videos)
+        self.frame_every = 66
+        self._n = 0
         self.arm_q = [m.jnt_qposadr[m.joint(j).id] for j in ("J1", "J2", "J3", "J4")]
         self.arm_v = [m.jnt_dofadr[m.joint(j).id] for j in ("J1", "J2", "J3", "J4")]
         self.fing = (m.jnt_qposadr[m.joint("dito_dx").id], m.jnt_qposadr[m.joint("dito_sx").id])
@@ -78,7 +81,7 @@ class Rig:
     def pose(self, q):
         d = self.d
         d.qpos[self.arm_q[:3]] = np.radians(q[:3])
-        j4 = np.radians(CLOSED_J4_DEG)
+        j4 = np.radians(q[3] if len(q) > 3 else CLOSED_J4_DEG)
         d.qpos[self.arm_q[3]] = j4
         d.qpos[self.fing[0]], d.qpos[self.fing[1]] = 0.005 * j4, -0.005 * j4
         d.qvel[self.arm_v] = 0
@@ -105,16 +108,22 @@ class Rig:
         th = 2 * math.atan2(q[6], q[3])
         return q[0] * 1000.0, q[1] * 1000.0, (th + math.pi) % (2 * math.pi) - math.pi, q[2] * 1000.0
 
-    def run(self, qpath, mm_per_sample=SAMPLE_MM):
+    def run(self, qpath, mm_per_sample=SAMPLE_MM, seconds=None):
         """Drive the arm through the list of joint poses at SPEED_MM_S; -> number of steps the arm touched the table."""
         m, d = self.m, self.d
         steps = int(round(mm_per_sample / SPEED_MM_S / m.opt.timestep))
         touched = 0
-        for a, b in zip(qpath[:-1], qpath[1:]):
+        for k, (a, b) in enumerate(zip(qpath[:-1], qpath[1:])):
+            if seconds is not None:
+                steps = max(1, int(round(seconds[k] / m.opt.timestep)))
             for s in range(steps):
                 self.pose(np.asarray(a) + (np.asarray(b) - np.asarray(a)) * (s + 1) / steps)
                 mujoco.mj_step(m, d)
                 self.pose(np.asarray(a) + (np.asarray(b) - np.asarray(a)) * (s + 1) / steps)
+                self._n += 1
+                if self.frame_cb is not None and self._n % self.frame_every == 0:
+                    mujoco.mj_forward(m, d)
+                    self.frame_cb()
                 for c in d.contact[:d.ncon]:
                     if self.plane in (c.geom1, c.geom2) and (c.geom1 in self.arm_geoms or c.geom2 in self.arm_geoms):
                         touched += 1

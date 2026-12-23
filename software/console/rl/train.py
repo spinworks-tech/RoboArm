@@ -53,60 +53,90 @@ def learned_policy(actor):
     return lambda env, rng: act(actor, env.observe_clean() if hasattr(env, "observe_clean") else env.observe())
 
 
+class SAC:
+    """Soft actor-critic with a replay buffer. update() draws from `buffers` (list of Buffer) evenly."""
+
+    def __init__(self, seed=0, lr=LR):
+        torch.manual_seed(seed)
+        torch.set_num_threads(4)
+        self.actor, self.critic, self.targ = Actor(), Critic(), Critic()
+        self.targ.load_state_dict(self.critic.state_dict())
+        self.log_alpha = torch.tensor(np.log(0.2), requires_grad=True)
+        self.oa = torch.optim.Adam(self.actor.parameters(), lr)
+        self.oc = torch.optim.Adam(self.critic.parameters(), lr)
+        self.ol = torch.optim.Adam([self.log_alpha], lr)
+        self.rng = np.random.default_rng(seed)
+
+    def update(self, buffers, actor_update=True):
+        parts = [b.sample(self.rng, BATCH // len(buffers)) for b in buffers if b.n > 0]
+        o, a_, r_, o2_, d_ = (torch.as_tensor(np.concatenate([p[i] for p in parts])) for i in range(5))
+        alpha = self.log_alpha.exp().detach()
+        with torch.no_grad():
+            a2, lp2 = self.actor(o2_)
+            q1t, q2t = self.targ(o2_, a2)
+            y = r_ + GAMMA * (1 - d_) * (torch.min(q1t, q2t) - alpha * lp2)
+        q1, q2 = self.critic(o, a_)
+        lc = F.mse_loss(q1, y) + F.mse_loss(q2, y)
+        self.oc.zero_grad(); lc.backward(); self.oc.step()
+        if actor_update:
+            an, lp = self.actor(o)
+            q1n, q2n = self.critic(o, an)
+            la = (alpha * lp - torch.min(q1n, q2n)).mean()
+            self.oa.zero_grad(); la.backward(); self.oa.step()
+            ll = -(self.log_alpha * (lp.detach() - 3.0 * 0.5).mean())          # target entropy: -1.5
+            self.ol.zero_grad(); ll.backward(); self.ol.step()
+        with torch.no_grad():
+            for p, pt in zip(self.critic.parameters(), self.targ.parameters()):
+                pt.mul_(1 - TAU).add_(TAU * p)
+
+
+class Buffer:
+    def __init__(self, cap):
+        self.cap, self.n, self.i = cap, 0, 0
+        self.O, self.A = np.zeros((cap, OBS_DIM), np.float32), np.zeros((cap, 3), np.float32)
+        self.R, self.D = np.zeros(cap, np.float32), np.zeros(cap, np.float32)
+        self.O2 = np.zeros((cap, OBS_DIM), np.float32)
+
+    def add(self, o, a, r, o2, d):
+        i = self.i % self.cap
+        self.O[i], self.A[i], self.R[i], self.O2[i], self.D[i] = o, a, r, o2, d
+        self.i += 1
+        self.n = min(self.i, self.cap)
+
+    def sample(self, rng, k):
+        idx = rng.integers(0, self.n, k)
+        return self.O[idx], self.A[idx], self.R[idx], self.O2[idx], self.D[idx]
+
+
+def terminal(info):
+    return float(info["why"] in ("grasp", "lost"))
+
+
 def train(steps, out, seed=0, eval_every=5000, log=print, guide=0.25):
-    torch.manual_seed(seed)
-    torch.set_num_threads(4)
     rng = np.random.default_rng(seed)
     env = PushEnv(seed)
-    actor, critic, targ = Actor(), Critic(), Critic()
-    targ.load_state_dict(critic.state_dict())
-    log_alpha = torch.tensor(np.log(0.2), requires_grad=True)
-    oa = torch.optim.Adam(actor.parameters(), LR)
-    oc = torch.optim.Adam(critic.parameters(), LR)
-    ol = torch.optim.Adam([log_alpha], LR)
-    cap = min(steps, 300000)
-    O, A, R, O2, D = (np.zeros((cap, OBS_DIM), np.float32), np.zeros((cap, 3), np.float32), np.zeros(cap, np.float32),
-                      np.zeros((cap, OBS_DIM), np.float32), np.zeros(cap, np.float32))
+    agent = SAC(seed)
+    buf = Buffer(min(steps, 300000))
     obs, done, t0, best = env.reset(), False, time.time(), -1.0
     for t in range(steps):
         # the first pushes follow the hand-made rule part of the time, so the buffer holds some successes
         if t < 3000:
             a = heuristic_policy(env, rng) if rng.random() < guide else rng.uniform(-1, 1, 3)
         else:
-            a = act(actor, obs, deterministic=False)
+            a = act(agent.actor, obs, deterministic=False)
         o2, r, done, info = env.step(a)
-        i = t % cap
-        O[i], A[i], R[i], O2[i], D[i] = obs, a, r, o2, float(info["why"] in ("grasp", "lost"))
+        buf.add(obs, a, r, o2, terminal(info))
         obs = env.reset() if done else o2
         if t >= 1000:
-            n = min(t + 1, cap)
-            idx = rng.integers(0, n, BATCH)
-            o, a_, r_, o2_, d_ = (torch.as_tensor(x[idx]) for x in (O, A, R, O2, D))
-            alpha = log_alpha.exp().detach()
-            with torch.no_grad():
-                a2, lp2 = actor(o2_)
-                q1t, q2t = targ(o2_, a2)
-                y = r_ + GAMMA * (1 - d_) * (torch.min(q1t, q2t) - alpha * lp2)
-            q1, q2 = critic(o, a_)
-            lc = F.mse_loss(q1, y) + F.mse_loss(q2, y)
-            oc.zero_grad(); lc.backward(); oc.step()
-            an, lp = actor(o)
-            q1n, q2n = critic(o, an)
-            la = (alpha * lp - torch.min(q1n, q2n)).mean()
-            oa.zero_grad(); la.backward(); oa.step()
-            ll = -(log_alpha * (lp.detach() - 3.0 * 0.5).mean())          # target entropy: -1.5
-            ol.zero_grad(); ll.backward(); ol.step()
-            with torch.no_grad():
-                for p, pt in zip(critic.parameters(), targ.parameters()):
-                    pt.mul_(1 - TAU).add_(TAU * p)
+            agent.update([buf])
         if (t + 1) % eval_every == 0:
-            sr, used, why = evaluate(learned_policy(actor), 200, seed=1000)
-            log(f"step {t + 1:7d}  success {sr:.2f}  pushes {used:.1f}  {why}  alpha {log_alpha.exp().item():.3f}  {time.time() - t0:.0f}s")
+            sr, used, why = evaluate(learned_policy(agent.actor), 200, seed=1000)
+            log(f"step {t + 1:7d}  success {sr:.2f}  pushes {used:.1f}  {why}  alpha {agent.log_alpha.exp().item():.3f}  {time.time() - t0:.0f}s")
             if sr >= best:
                 best = sr
                 os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
-                torch.save(actor.state_dict(), out)
-    return actor
+                torch.save(agent.actor.state_dict(), out)
+    return agent.actor
 
 
 if __name__ == "__main__":

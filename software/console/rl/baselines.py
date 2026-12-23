@@ -4,7 +4,7 @@ import math
 import numpy as np
 
 from .push_env import CONE, PUSH_MAX, PUSH_MIN, PUSHER_R, _closest, _ray_hit
-from .grasp_geometry import in_reach
+from .grasp_geometry import closing_angle, in_reach
 
 
 def random_policy(env, rng):
@@ -20,7 +20,7 @@ def heuristic_policy(env, rng=None):
     angs = np.linspace(-math.pi, math.pi, 72, endpoint=False)
     hits = np.array([_ray_hit(pts, a) for a in angs])
     long_a = angs[hits.argmax()]
-    az = math.atan2(env.y, env.x)
+    az = closing_angle(env.x, env.y)
     # want the long axis tangential: world angle of the long axis = az + pi/2 (mod pi)
     cur = env.th + long_a
     err = (az + math.pi / 2 - cur + math.pi / 2) % math.pi - math.pi / 2     # signed, (-pi/2, pi/2]
