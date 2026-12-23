@@ -72,3 +72,46 @@ def test_heuristic_beats_random():
     h, _, _ = evaluate(heuristic_policy, episodes=120, seed=5)
     r, _, _ = evaluate(random_policy, episodes=120, seed=5)
     assert h > r + 0.15
+
+
+# ---- the Python port of the arm's kinematics (web-console/js/arm-ik.js) ----
+import re  # noqa: E402
+
+from rl import arm_ik  # noqa: E402
+
+JS_VECTORS = [  # computed with the JS ik / fk
+    ((120, 0, 30), (-7.999627719302225, -49.88099350412318, 111.38984417242084)),
+    ((150, 40, 15), (8.755922056568465, -65.58700139806865, 85.25345546817788)),
+    ((90, -60, 40), (-42.5715776568872, -41.760380608819446, 120.34809023238635)),
+    ((180, -20, 25), (-11.63096998512458, -69.62808473690313, 67.77824496457212)),
+    ((100, 80, 60), (31.166806649222053, -35.9284252972497, 111.47279758393208)),
+]
+
+
+def test_ik_port_matches_the_js_and_fk_inverts_it():
+    for p, q in JS_VECTORS:
+        reach, got = arm_ik.ik(p)
+        assert reach and np.allclose(got, q, atol=1e-6)
+        assert np.allclose(arm_ik.fk(got)[0], p, atol=1e-6)
+        assert arm_ik.violation(got) < 1e-9
+
+
+def test_ik_geometry_matches_the_model_xml():
+    xml = open(os.path.join(os.path.dirname(__file__), "..", "..", "simulation", "mujoco",
+                            "braccio_hd1910_light.xml")).read()
+
+    def pos(name):
+        return [float(v) for v in re.search(r'<body name="%s" pos="([^"]+)"' % name, xml).group(1).split()]
+
+    g = arm_ik.GEO
+    assert abs(g["h"] - 1000 * (pos("spalla")[2] + pos("braccio")[2])) < 1e-3
+    assert abs(g["L2"] - 1000 * pos("avambraccio")[2]) < 1e-3
+    assert abs(g["L3"] - 1000 * pos("carico")[2]) < 1e-3
+    assert abs(g["off"] - 1000 * (pos("braccio")[1] + pos("avambraccio")[1] + pos("carico")[1])) < 1e-3
+
+
+def test_rules_reject_a_low_tip_and_the_base():
+    reach, q = arm_ik.ik((150, 0, 5))
+    assert arm_ik.violation(q) > 5
+    reach, q = arm_ik.ik((50, 0, 30))
+    assert arm_ik.violation(q) > 0
