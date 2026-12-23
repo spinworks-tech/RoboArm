@@ -18,11 +18,12 @@ PUSHER_R = 6.0              # radius of the round tip (used when blade=None)
 BLADE = (9.6, 8.3)          # half sizes (along the closing axis, across it) of the closed fingers, mm:
                             # finger boxes of braccio_hd1910_light.xml pressed together. It turns with J1.
 STEP_MM = 1.5               # the pusher is moved in steps this long
-PUSH_MIN, PUSH_MAX = 10.0, 40.0
+PUSH_MIN, PUSH_MAX = 3.0, 40.0          # v4 and older used 10 mm as the shortest push
 CONE = math.radians(45.0)
 MAX_PUSHES = 8
 OBS_RAYS = 16
-OBS_DIM = 4 + OBS_RAYS + 6
+MEMORY = 4                   # the last push (3 numbers) and how much the gap closed
+OBS_DIM = 4 + OBS_RAYS + 6 + MEMORY
 # Fitted to pushes in the MuJoCo arm model (simulation/mujoco/fit_flat.py): a wide flat blade turns objects less
 # than one contact point would, so the object's turning resistance is ~2x its radius of gyration; friction low.
 FIT_MU, FIT_RHO = 0.1, 2.0
@@ -162,12 +163,14 @@ def _clip(subject, clip):
 
 class PushEnv:
     def __init__(self, seed=None, opening=GRIPPER_OPEN_MM, kinds=None, obs_noise=True, mu_range=(0.05, 0.5),
-                 rho_range=(1.4, 2.8), noise=(1.5, 0.04), long_max=62.0, blade=BLADE, snap=True):
+                 rho_range=(1.4, 2.8), noise=(1.5, 0.04), long_max=62.0, blade=BLADE, snap=True,
+                 push_min=PUSH_MIN, memory=True, far_bias=0.0):
         self.rng = np.random.default_rng(seed)
         self.opening = opening
         self.kinds = kinds
         self.obs_noise = obs_noise
         self.blade = blade                # None: a round tip of PUSHER_R
+        self.push_min, self.memory, self.far_bias = push_min, memory, far_bias   # far_bias: share of starts 150-175 mm out, on top of the even spread
         self.snap = snap                  # an unreachable contact is moved to the nearest reachable one
         self.clock = 0.0                  # seconds the real arm would have spent (only the arm-model world counts)
         self.mu_range, self.rho_range, self.noise, self.long_max = mu_range, rho_range, noise, long_max
@@ -181,11 +184,13 @@ class PushEnv:
         self.mu = rng.uniform(*self.mu_range)
         self.rays = np.array([_ray_hit(self.pts, 2 * math.pi * k / OBS_RAYS) for k in range(OBS_RAYS)])
         for _ in range(50):
-            r, az = rng.uniform(95.0, 175.0), rng.uniform(-45.0, 45.0) * math.pi / 180
+            far = self.far_bias > 0 and rng.random() < self.far_bias
+            r, az = rng.uniform(150.0 if far else 95.0, 175.0), rng.uniform(-45.0, 45.0) * math.pi / 180
             self.x, self.y, self.th = r * math.cos(az), r * math.sin(az), rng.uniform(-math.pi, math.pi)
             if not self.graspable():
                 break
         self.n = 0
+        self.last = np.zeros(MEMORY, np.float32)
         return self.observe()
 
     def graspable(self):
@@ -204,12 +209,15 @@ class PushEnv:
         az = closing_angle(x, y)
         rel = th - az
         gap = grasp_gap(self.pts, x, y, th, self.opening)
-        return np.concatenate([
+        parts = [
             [(x - 140.0) / 60.0, y / 80.0, math.cos(th), math.sin(th)],
             self.rays / 30.0,
             [math.cos(2 * rel), math.sin(2 * rel), gap / 20.0, az / 1.0, math.hypot(x, y) / 150.0 - 1.0,
              1.0 - self.n / MAX_PUSHES],
-        ]).astype(np.float32)
+        ]
+        if self.memory:
+            parts.append(self.last)
+        return np.concatenate(parts).astype(np.float32)
 
     # ----- the push primitive -----
     def _clear(self, nw, pos):
@@ -230,7 +238,7 @@ class PushEnv:
         _, c, n = _closest(self.pts, c)
         beta = a[1] * CONE
         direction = _rot(beta) @ (-n)                  # inward normal, turned
-        length = PUSH_MIN + (a[2] + 1) / 2 * (PUSH_MAX - PUSH_MIN)
+        length = self.push_min + (a[2] + 1) / 2 * (PUSH_MAX - self.push_min)
         R = _rot(self.th)
         o = np.array([self.x, self.y])
         cw, nw = o + R @ c, R @ n
@@ -245,11 +253,11 @@ class PushEnv:
         return in_reach(*w0) and in_reach(*w1)
 
     def _fit(self, w0, w1):
-        """The push as asked if the arm can do it, else the longest shorter one it can (at least 6 mm), else None."""
+        """The push as asked if the arm can do it, else the longest shorter one it can (at least 6 mm, or 90 % of the shortest push), else None."""
         d = w1 - w0
         L = float(np.hypot(*d))
         for frac in (1.0, 0.8, 0.6, 0.45, 0.3):
-            if frac * L >= 6.0:
+            if frac * L >= min(6.0, 0.9 * self.push_min):
                 e = w0 + d * frac
                 if self._can_reach(w0, e):
                     self.fit_fraction = frac
@@ -302,6 +310,8 @@ class PushEnv:
         if not done and self.n >= MAX_PUSHES:
             done, info = True, {"why": "out of pushes"}
         info["success"] = info["why"] == "grasp"
+        moved = info["why"] != "unreachable"
+        self.last = np.array([*np.clip(np.asarray(a, float), -1, 1), np.clip((gap0 - self.gap()) / 20.0, -1, 1) if moved else 0.0], np.float32)
         return self.observe(), float(reward), done, info
 
     _fit_ok = True

@@ -16,7 +16,7 @@ import numpy as np
 # centre 10.95, half width 4.75) and each slides 6.2 to 7.0 mm outward -> ~25 mm. A starting guess: read the
 # real number from the calibrated gripper (Save open) and pass it in.
 GRIPPER_OPEN_MM = 25.0
-MARGIN_MM = 3.0             # room to spare on the width
+MARGIN_MM = 1.5             # room to spare on the width
 # Where the tip may go (arm-ik.js WORK.minR / baseR and PointTab reachShare 0.95 of L2 + L3 = 226 mm)
 R_MIN_MM = 80.0
 R_MAX_MM = 200.0

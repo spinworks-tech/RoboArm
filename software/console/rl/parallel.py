@@ -10,7 +10,7 @@ _S = {}
 
 def _env(seed):
     if _S.get("seed") != seed:
-        _S.update(seed=seed, env=PushEnv(seed), rng=np.random.default_rng(seed + 7), obs=None, done=True)
+        _S.update(seed=seed, env=PushEnv(seed, far_bias=0.5), rng=np.random.default_rng(seed + 7), obs=None, done=True)
     return _S
 
 

@@ -35,7 +35,9 @@ def test_grasp_rule():
     ca = closing_angle(140.0, 0.0)
     assert -0.13 < ca < -0.10                                # the arm plane is shifted: J1 = -6.8 deg, not 0
     assert can_grasp(BOX, 140.0, 0.0, ca + math.pi / 2)      # long side across the fingers: width 16 fits
-    assert not can_grasp(BOX, 140.0, 0.0, math.pi / 2)       # square to the azimuth: 60 sin(6.8 deg) adds 7 mm: 23 mm
+    wide = np.array([[-30., -10.], [30., -10.], [30., 10.], [-30., 10.]])
+    assert not can_grasp(wide, 140.0, 0.0, math.pi / 2)      # square to the azimuth: 60 sin(6.8 deg) adds 7 mm: 27 mm
+    assert can_grasp(BOX, 140.0, 0.0, math.pi / 2)           # the 16 mm box: 23 mm, inside 25 - 1.5
     assert not can_grasp(BOX, 140.0, 0.0, ca)                # long side along the fingers: 60 mm
     assert not can_grasp(BOX, 30.0, 0.0, ca + math.pi / 2)   # too near the base
     assert grasp_gap(BOX, 140.0, 0.0, ca) > 0
