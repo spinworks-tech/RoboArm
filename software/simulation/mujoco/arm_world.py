@@ -43,6 +43,7 @@ class ArmPushEnv(PushEnv):
         self.refused = {}
         self._qs = None
         self.shadow = None             # list: for each push, what the flat world predicted and what the arm model did
+        self.last_push = None
         self.noops = 0                 # pushes the arm could not or would not do
         kw.setdefault("kinds", ["box"])
         super().__init__(seed, **kw)
@@ -80,6 +81,7 @@ class ArmPushEnv(PushEnv):
         self.refused[why] = self.refused.get(why, 0) + 1
 
     def _push(self, w0, w1):
+        self.last_push = (np.array(w0), np.array(w1))          # for the videos
         self._sync_box()
         steps0 = self.rig.d.time
         start = (self.x, self.y, self.th)
