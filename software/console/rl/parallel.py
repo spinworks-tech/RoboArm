@@ -29,7 +29,7 @@ def collect(layers, n, seed, warm=False, guide=0.25):
         else:
             a = sample(layers, obs, rng)
         o2, r, done, info = env.step(a)
-        O.append(obs); A.append(a); R.append(r); O2.append(o2); D.append(float(info["why"] in ("grasp", "lost")))
+        O.append(obs); A.append(info.get("action_done", a)); R.append(r); O2.append(o2); D.append(float(info["why"] in ("grasp", "lost")))
         S["obs"], S["done"] = o2, done
         if done:
             eps += 1
