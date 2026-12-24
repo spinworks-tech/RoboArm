@@ -286,6 +286,7 @@ class PushEnv:
         self.n += 1
         gap0 = self.gap()
         self.fit_fraction = 0.0
+        self.snapped = False
         w1 = self._fit(w0, w1) if self._fit_ok else (w1 if self._can_reach(w0, w1) else None)
         snapped = False
         if w1 is None and self.snap:
@@ -310,6 +311,7 @@ class PushEnv:
         if not done and self.n >= MAX_PUSHES:
             done, info = True, {"why": "out of pushes"}
         info["success"] = info["why"] == "grasp"
+        self.snapped = snapped                     # for the diagnostics
         moved = info["why"] != "unreachable"
         self.last = np.array([*np.clip(np.asarray(a, float), -1, 1), np.clip((gap0 - self.gap()) / 20.0, -1, 1) if moved else 0.0], np.float32)
         return self.observe(), float(reward), done, info
