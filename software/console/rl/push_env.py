@@ -360,7 +360,7 @@ class PushEnv:
             move = move + (far * (g - 1.0) * along) * d             # only the part along the push is scaled
             self.x, self.y = start[0] + move[0], start[1] + move[1]
             turn = self.g_turn * ((self.th - start[2] + math.pi) % (2 * math.pi) - math.pi)
-            if far > 0:                                            # far out the arm model is less predictable (measured)
+            if far > 0 and getattr(self, "far_noise", True):       # far out the arm model is less predictable (measured)
                 n = np.array([-d[1], d[0]])
                 lat = self.rng.normal(0.0, far * (7.0 if radial < -0.5 else 2.5))
                 self.x += lat * n[0]

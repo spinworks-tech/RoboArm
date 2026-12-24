@@ -89,7 +89,7 @@ class ArmPushEnv(PushEnv):
         if self.shadow is not None:           # what the flat world would have done from the same state
             f = PushEnv.__new__(PushEnv)
             f.__dict__.update(x=self.x, y=self.y, th=self.th, pts=self.pts, rho=self.rho, mu=self.mu, blade=self.blade,
-                              gain=self.gain, g_in=self.g_in, g_side=self.g_side, g_out=self.g_out, g_turn=self.g_turn)
+                              gain=self.gain, g_in=self.g_in, g_side=self.g_side, g_out=self.g_out, g_turn=self.g_turn, far_noise=False)
             PushEnv._push(f, w0, w1)
             pred = (f.x, f.y, f.th)
         self.rig.run(self._qs)
