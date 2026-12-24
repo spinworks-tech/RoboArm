@@ -48,7 +48,7 @@ class Rig:
                'diaginertia="1e-6 4e-6 4.5e-6"/><geom name="box_g" type="box" size="0.03 0.01 %g" contype="1" '
                'conaffinity="1" friction="%g 0.005 0.0001" rgba="0.8 0.2 0.2 1"/></body></worldbody>'
                % (BOX_H / 2, BOX_H / 2, FRICTION))
-        tmp = HERE / "_push_arm_check_tmp.xml"       # next to the model, so meshdir still works
+        tmp = HERE / ("_push_arm_check_tmp_%d.xml" % os.getpid())       # next to the model, so meshdir still works
         tmp.write_text(XML.read_text().replace("</worldbody>", box))
         try:
             self.m = mujoco.MjModel.from_xml_path(str(tmp))

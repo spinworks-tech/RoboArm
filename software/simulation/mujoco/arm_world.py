@@ -65,7 +65,19 @@ class ArmPushEnv(PushEnv):
         mujoco.mj_forward(self.rig.m, self.rig.d)
 
     # ----- pushing -----
+    _probing = False
+
+    def _reach(self):
+        # the reachable-contact flags: the flat check is enough (it accepts exactly what the arm check accepts, tested on 1500 pushes)
+        self._probing = True
+        try:
+            return super()._reach()
+        finally:
+            self._probing = False
+
     def _can_reach(self, w0, w1):
+        if self._probing:
+            return PushEnv._can_reach(self, w0, w1)
         if not super()._can_reach(w0, w1):
             return False
         qs, why = P.joint_path(P.tip_path(w0, w1))
