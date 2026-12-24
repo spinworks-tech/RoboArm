@@ -172,7 +172,7 @@ class PushEnv:
         self.obs_noise = obs_noise
         self.blade = blade                # None: a round tip of PUSHER_R
         self.push_min, self.memory, self.far_bias = push_min, memory, far_bias   # far_bias: share of starts 150-175 mm out, on top of the even spread
-        self.reach_flags, self.gain = reach_flags, gain   # gain: the arm model moves far objects more than the flat push does
+        self.reach_flags, self.gain = reach_flags, gain   # gain: far objects move differently in the arm model than in the flat push
         self.snap = snap                  # an unreachable contact is moved to the nearest reachable one
         self.clock = 0.0                  # seconds the real arm would have spent (only the arm-model world counts)
         self.mu_range, self.rho_range, self.noise, self.long_max = mu_range, rho_range, noise, long_max
@@ -192,8 +192,12 @@ class PushEnv:
             if not self.graspable():
                 break
         self.fit_fraction = 0.0
-        self.g_far = rng.uniform(0.2, 0.6) if self.gain else 0.0      # extra movement of an object 170 mm out (measured 0.4)
-        self.g_turn = rng.uniform(1.1, 1.5) if self.gain else 1.0     # the arm model turns objects ~1.3 times more
+        # measured against the arm model (push_compare.py): far out, a push towards the base moves the object only ~0.6 times as far,
+        # sideways and outward pushes a little more; and the arm model turns objects ~1.4 times more everywhere
+        self.g_in = rng.uniform(0.45, 0.85) if self.gain else 1.0
+        self.g_side = rng.uniform(1.0, 1.3) if self.gain else 1.0
+        self.g_out = rng.uniform(0.95, 1.25) if self.gain else 1.0
+        self.g_turn = rng.uniform(1.2, 1.6) if self.gain else 1.0
         self.n = 0
         self.last = np.zeros(MEMORY, np.float32)
         return self.observe()
@@ -345,10 +349,25 @@ class PushEnv:
         start = (self.x, self.y, self.th)
         self._push_flat(w0, w1)
         if self.gain:
-            s = float(np.clip((math.hypot(start[0], start[1]) - 140.0) / 30.0, 0.0, 1.0))
-            kp = 1.0 + self.g_far * s
-            self.x, self.y = start[0] + kp * (self.x - start[0]), start[1] + kp * (self.y - start[1])
-            self.th = start[2] + self.g_turn * ((self.th - start[2] + math.pi) % (2 * math.pi) - math.pi)
+            r = math.hypot(start[0], start[1])
+            far = float(np.clip((r - 140.0) / 30.0, 0.0, 1.0))
+            d = np.asarray(w1, float) - np.asarray(w0, float)
+            d = d / max(float(np.hypot(*d)), 1e-6)
+            radial = float(d @ (np.array(start[:2]) / max(r, 1e-6)))
+            g = self.g_in if radial < -0.5 else (self.g_out if radial > 0.5 else self.g_side)
+            move = np.array([self.x - start[0], self.y - start[1]])
+            along = float(move @ d)
+            move = move + (far * (g - 1.0) * along) * d             # only the part along the push is scaled
+            self.x, self.y = start[0] + move[0], start[1] + move[1]
+            turn = self.g_turn * ((self.th - start[2] + math.pi) % (2 * math.pi) - math.pi)
+            if far > 0:                                            # far out the arm model is less predictable (measured)
+                n = np.array([-d[1], d[0]])
+                lat = self.rng.normal(0.0, far * (7.0 if radial < -0.5 else 2.5))
+                self.x += lat * n[0]
+                self.y += lat * n[1]
+                if self.rng.random() < 0.22 * far:                 # it turns the other way in about a quarter of far pushes
+                    turn = -turn
+            self.th = start[2] + turn
 
     def _push_flat(self, w0, w1):
         d = w1 - w0
