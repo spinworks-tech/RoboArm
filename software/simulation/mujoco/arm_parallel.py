@@ -8,7 +8,7 @@ from arm_world import ArmPushEnv
 from rl.policy_np import forward, sample
 
 _S = {}
-ENV_KW = dict(far_bias=0.5, gain=False)        # the arm model is the real thing here: no flat-world gains
+ENV_KW = dict(far_bias=float(os.environ.get("ARM_FAR_BIAS", "0.5")), gain=False)        # the arm model is the real thing here: no flat-world gains
 
 
 def _env():
