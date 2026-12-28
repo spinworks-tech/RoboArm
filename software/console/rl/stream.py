@@ -25,6 +25,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from .push_env import OBS_DIM, PushEnv
+from .shifts import apply as apply_shift
 
 
 def sparse_init(layer, sparsity=0.9):
@@ -216,8 +217,8 @@ class StreamAC:
         return dead, srank
 
 
-def evaluate(agent, episodes, seed, **env_kw):
-    env = PushEnv(seed, **env_kw)
+def evaluate(agent, episodes, seed, shift="none", **env_kw):
+    env = apply_shift(PushEnv(seed, **env_kw), shift)
     wins = 0
     for _ in range(episodes):
         o, done = env.reset(), False
@@ -227,8 +228,8 @@ def evaluate(agent, episodes, seed, **env_kw):
     return wins / episodes
 
 
-def evaluate_fn(policy, episodes, seed, **env_kw):
-    env = PushEnv(seed, **env_kw)
+def evaluate_fn(policy, episodes, seed, shift="none", **env_kw):
+    env = apply_shift(PushEnv(seed, **env_kw), shift)
     wins = 0
     for _ in range(episodes):
         o, done = env.reset(), False
@@ -238,7 +239,7 @@ def evaluate_fn(policy, episodes, seed, **env_kw):
     return wins / episodes
 
 
-def run(steps, seed, report, drift_at, far_bias, center, out, init=None, critic_only=0, freeze=False, distill_states=15000, **hp):
+def run(steps, seed, report, drift_at, far_bias, center, out, init=None, critic_only=0, freeze=False, distill_states=15000, drift_kind="friction_high", **hp):
     agent = StreamAC(seed, center=center, **hp)
     env = PushEnv(seed, far_bias=far_bias)
     if init:
@@ -251,13 +252,15 @@ def run(steps, seed, report, drift_at, far_bias, center, out, init=None, critic_
     obs, t0 = env.reset(), time.time()
     wins, eps, hist, keep = 0, 0, [], []
     best = -1.0
+    current_shift = "none"
     for step in range(1, steps + 1):
         if critic_only and step == critic_only + 1 and not freeze:
             agent.actor_on = True
             print(f"--- the actor starts learning at step {step}")
         if drift_at and step == drift_at:
-            env.mu_range = (0.6, 1.2)                      # a much grippier table: pushes now move the object less
-            print(f"--- drift at step {step}: friction 0.05-0.5 -> 0.6-1.2")
+            apply_shift(env, drift_kind)
+            current_shift = drift_kind
+            print(f"--- drift at step {step}: {drift_kind}", flush=True)
         x = agent.norm(obs)
         a = agent.act(x)
         obs2, r, done, info = env.step(np.clip(a, -1, 1))
@@ -274,7 +277,7 @@ def run(steps, seed, report, drift_at, far_bias, center, out, init=None, critic_
         if step % report == 0:
             dead, srank = agent.plasticity(keep)
             recent = np.mean(hist[-300:]) if hist else 0.0
-            ev = evaluate(agent, 200, 1000 + seed, mu_range=env.mu_range)
+            ev = evaluate(agent, 200, 1000 + seed, shift=current_shift)
             if out:
                 snap = dict(actor=agent.actor.state_dict(), critic=agent.critic.state_dict(), mean=agent.obs_stat.mean, std=agent.obs_stat.std, step=step, eval=ev)
                 torch.save(snap, out.replace('.pt', '_latest.pt'))
@@ -304,6 +307,7 @@ if __name__ == "__main__":
     ap.add_argument("--kappa-actor", type=float, default=3.0)
     ap.add_argument("--entropy", type=float, default=0.01)
     ap.add_argument("--hidden", type=int, default=128)
+    ap.add_argument("--drift-kind", default="friction_high", help="which shift happens at --drift-at (see rl/shifts.py)")
     ap.add_argument("--init", default=None, help="a SAC policy (.npz) to copy into the streaming actor first")
     ap.add_argument("--distill-states", type=int, default=15000)
     ap.add_argument("--critic-only", type=int, default=0, help="steps at the start in which only the critic learns")
@@ -313,4 +317,4 @@ if __name__ == "__main__":
     torch.set_num_threads(1)
     run(a.steps, a.seed, a.report, a.drift_at, a.far_bias, a.center, a.out, lr=a.lr, gamma=a.gamma, lam=a.lam,
         kappa_critic=a.kappa_critic, kappa_actor=a.kappa_actor, entropy=a.entropy, hidden=a.hidden,
-        init=a.init, critic_only=a.critic_only, freeze=a.freeze_actor, distill_states=a.distill_states)
+        init=a.init, critic_only=a.critic_only, freeze=a.freeze_actor, distill_states=a.distill_states, drift_kind=a.drift_kind)

@@ -174,6 +174,7 @@ class PushEnv:
         self.push_min, self.memory, self.far_bias = push_min, memory, far_bias   # far_bias: share of starts 150-175 mm out, on top of the even spread
         self.reach_flags, self.gain = reach_flags, gain   # gain: far objects move differently in the arm model than in the flat push
         self.snap = snap                  # an unreachable contact is moved to the nearest reachable one
+        self.obs_bias = np.zeros(3)       # a constant error of the camera: x mm, y mm, angle rad (for drift tests)
         self.clock = 0.0                  # seconds the real arm would have spent (only the arm-model world counts)
         self.mu_range, self.rho_range, self.noise, self.long_max = mu_range, rho_range, noise, long_max
         self.reset()
@@ -210,7 +211,7 @@ class PushEnv:
 
     def observe(self):
         """What the camera gives after the arm has moved away: the object's pose, plus its outline."""
-        x, y, th = self.x, self.y, self.th
+        x, y, th = self.x + self.obs_bias[0], self.y + self.obs_bias[1], self.th + self.obs_bias[2]
         if self.obs_noise:
             x += self.rng.normal(0, self.noise[0])
             y += self.rng.normal(0, self.noise[0])
