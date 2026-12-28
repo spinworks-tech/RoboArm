@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import math
+import os
 import time
 
 import numpy as np
@@ -111,6 +112,7 @@ class StreamAC:
         self.ret = 0.0
         self.rbar = 0.0                 # average reward, for centering
         self.recent = []
+        self.actor_on = True            # False: only the critic learns (warm-up, or a frozen actor as a control)
 
     # ----- helpers -----
     def norm(self, o):
@@ -148,13 +150,14 @@ class StreamAC:
             self.rbar += 0.001 * delta
         v.backward()
         self.tc.add_grad()
-        mu, sd = self.dist(x)
-        logp = torch.distributions.Normal(mu, sd).log_prob(torch.tensor(a, dtype=torch.float32)).sum()
-        logp.backward()
-        self.ta.add_grad()
         self.tc.step(delta)
-        self.ta.step(delta)
-        if self.entropy > 0:                                # keep exploring: a small push towards a wider policy
+        if self.actor_on:
+            mu, sd = self.dist(x)
+            logp = torch.distributions.Normal(mu, sd).log_prob(torch.tensor(a, dtype=torch.float32)).sum()
+            logp.backward()
+            self.ta.add_grad()
+            self.ta.step(delta)
+        if self.actor_on and self.entropy > 0:                                # keep exploring: a small push towards a wider policy
             mu, sd = self.dist(x)
             (torch.log(sd).sum()).backward()
             with torch.no_grad():
@@ -166,6 +169,39 @@ class StreamAC:
             self.ta.reset()
             self.tc.reset()
             self.ret = 0.0
+
+    # ----- start from a finished policy (the SAC one) -----
+    def distill(self, teacher, env_kw, states=40000, epochs=30, sd0=0.15, seed=0):
+        """Copy the teacher (a function obs -> action in [-1, 1]) into the actor: its mean follows the teacher on states the
+        teacher visits (with some noise in what it does, for variety), its spread starts at sd0."""
+        env = PushEnv(seed + 500, **env_kw)
+        rng = np.random.default_rng(seed)
+        O, A = [], []
+        obs = env.reset()
+        while len(O) < states:
+            O.append(obs)
+            a_t = teacher(obs)
+            A.append(a_t)
+            obs, r, done, info = env.step(np.clip(a_t + rng.normal(0, 0.15, 3), -1, 1))
+            if done:
+                obs = env.reset()
+        for o in O:
+            self.obs_stat.add(o.astype(np.float64))
+        X = torch.stack([self.prep(o) for o in O])
+        Y = torch.tensor(np.array(A), dtype=torch.float32)
+        sd_raw = float(np.log(np.expm1(sd0 - 1e-3)))                   # softplus^-1
+        opt = torch.optim.Adam(self.actor.parameters(), 1e-3)
+        n = len(X)
+        for ep in range(epochs):
+            perm = torch.randperm(n)
+            tot = 0.0
+            for i in range(0, n, 256):
+                idx = perm[i:i + 256]
+                out = self.actor(X[idx])
+                loss = F.mse_loss(out[:, :3], Y[idx]) + 0.1 * F.mse_loss(out[:, 3:], torch.full_like(out[:, 3:], sd_raw))
+                opt.zero_grad(); loss.backward(); opt.step()
+                tot += float(loss) * len(idx)
+        return tot / n
 
     # ----- plasticity -----
     def plasticity(self, obs_batch):
@@ -191,13 +227,34 @@ def evaluate(agent, episodes, seed, **env_kw):
     return wins / episodes
 
 
-def run(steps, seed, report, drift_at, far_bias, center, out, **hp):
+def evaluate_fn(policy, episodes, seed, **env_kw):
+    env = PushEnv(seed, **env_kw)
+    wins = 0
+    for _ in range(episodes):
+        o, done = env.reset(), False
+        while not done:
+            o, r, done, info = env.step(policy(o))
+        wins += info["success"]
+    return wins / episodes
+
+
+def run(steps, seed, report, drift_at, far_bias, center, out, init=None, critic_only=0, freeze=False, distill_states=15000, **hp):
     agent = StreamAC(seed, center=center, **hp)
     env = PushEnv(seed, far_bias=far_bias)
+    if init:
+        from . import policy_np
+        teacher = policy_np.load(os.path.expanduser(init))
+        print(f"teacher (flat world, 200 eps): {evaluate_fn(teacher, 200, 1000 + seed):.2f}", flush=True)
+        loss = agent.distill(teacher, dict(far_bias=far_bias), states=distill_states, seed=seed)
+        print(f"copied into the streaming actor (loss {loss:.4f}): {evaluate(agent, 200, 1000 + seed):.2f}", flush=True)
+    agent.actor_on = not (freeze or critic_only > 0)
     obs, t0 = env.reset(), time.time()
     wins, eps, hist, keep = 0, 0, [], []
     best = -1.0
     for step in range(1, steps + 1):
+        if critic_only and step == critic_only + 1 and not freeze:
+            agent.actor_on = True
+            print(f"--- the actor starts learning at step {step}")
         if drift_at and step == drift_at:
             env.mu_range = (0.6, 1.2)                      # a much grippier table: pushes now move the object less
             print(f"--- drift at step {step}: friction 0.05-0.5 -> 0.6-1.2")
@@ -247,8 +304,13 @@ if __name__ == "__main__":
     ap.add_argument("--kappa-actor", type=float, default=3.0)
     ap.add_argument("--entropy", type=float, default=0.01)
     ap.add_argument("--hidden", type=int, default=128)
+    ap.add_argument("--init", default=None, help="a SAC policy (.npz) to copy into the streaming actor first")
+    ap.add_argument("--distill-states", type=int, default=15000)
+    ap.add_argument("--critic-only", type=int, default=0, help="steps at the start in which only the critic learns")
+    ap.add_argument("--freeze-actor", action="store_true", help="control run: the actor never learns")
     ap.add_argument("--out", default=None)
     a = ap.parse_args()
     torch.set_num_threads(1)
     run(a.steps, a.seed, a.report, a.drift_at, a.far_bias, a.center, a.out, lr=a.lr, gamma=a.gamma, lam=a.lam,
-        kappa_critic=a.kappa_critic, kappa_actor=a.kappa_actor, entropy=a.entropy, hidden=a.hidden)
+        kappa_critic=a.kappa_critic, kappa_actor=a.kappa_actor, entropy=a.entropy, hidden=a.hidden,
+        init=a.init, critic_only=a.critic_only, freeze=a.freeze_actor, distill_states=a.distill_states)
