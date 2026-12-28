@@ -196,6 +196,7 @@ def run(steps, seed, report, drift_at, far_bias, center, out, **hp):
     env = PushEnv(seed, far_bias=far_bias)
     obs, t0 = env.reset(), time.time()
     wins, eps, hist, keep = 0, 0, [], []
+    best = -1.0
     for step in range(1, steps + 1):
         if drift_at and step == drift_at:
             env.mu_range = (0.6, 1.2)                      # a much grippier table: pushes now move the object less
@@ -216,7 +217,13 @@ def run(steps, seed, report, drift_at, far_bias, center, out, **hp):
         if step % report == 0:
             dead, srank = agent.plasticity(keep)
             recent = np.mean(hist[-300:]) if hist else 0.0
-            ev = evaluate(agent, 100, 1000 + seed, mu_range=env.mu_range)
+            ev = evaluate(agent, 200, 1000 + seed, mu_range=env.mu_range)
+            if out:
+                snap = dict(actor=agent.actor.state_dict(), critic=agent.critic.state_dict(), mean=agent.obs_stat.mean, std=agent.obs_stat.std, step=step, eval=ev)
+                torch.save(snap, out.replace('.pt', '_latest.pt'))
+                if ev >= best:
+                    best = ev
+                    torch.save(snap, out.replace('.pt', '_best.pt'))
             print(f"step {step:7d}  stream success (last 300 eps) {recent:.2f}  eval {ev:.2f}  dead units {dead:.2f}  "
                   f"effective rank {srank:.1f}  {step / (time.time() - t0):.0f} steps/s", flush=True)
     if out:
