@@ -21,6 +21,7 @@ import arm_world
 from arm_world import ArmPushEnv
 
 from rl import policy_np  # noqa: E402
+from rl.push_env import PUSH_MAX, PUSH_MIN  # noqa: E402
 from rl.grasp_geometry import GRIPPER_OPEN_MM, MARGIN_MM, R_MAX_MM, R_MIN_MM, AZ_MAX_DEG, closing_angle, width_along  # noqa: E402
 from rl.resetter import SimHuman  # noqa: E402
 
@@ -144,10 +145,10 @@ def run(args, film_eps=None):
         while not done:
             a = pol(obs)
             if rec:
-                film.caption, film.sub, film.show_push = f"episode {ep}: push {k + 1}", f"contact {a[0] * 180:+.0f} deg, turn {a[1] * 45:+.0f} deg, length {10 + (a[2] + 1) * 15:.0f} mm", True
+                film.caption, film.sub, film.show_push = f"episode {ep}: push {k + 1}", f"contact {a[0] * 180:+.0f} deg, turn {a[1] * 45:+.0f} deg, length {PUSH_MIN + (a[2] + 1) / 2 * (PUSH_MAX - PUSH_MIN):.0f} mm", True
             obs, r, done, info = world.step(a)
             k += 1
-            notes.append(f"push {k}: contact {a[0] * 180:+.0f} deg, turn {a[1] * 45:+.0f} deg, length {10 + (a[2] + 1) * 15:.0f} mm -> reward {r:+.2f}, "
+            notes.append(f"push {k}: contact {a[0] * 180:+.0f} deg, turn {a[1] * 45:+.0f} deg, length {PUSH_MIN + (a[2] + 1) / 2 * (PUSH_MAX - PUSH_MIN):.0f} mm -> reward {r:+.2f}, "
                          f"object now at r={math.hypot(world.x, world.y):.0f} mm, gap {world.gap():+.1f} mm" + (", end: " + info["why"] if done else ""))
             if rec:
                 film.show_push = False
@@ -185,11 +186,11 @@ def pick(res, n_best=3, n_worst=4):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("--policy", default=os.path.expanduser("~/.config/roboarm/push_policy_v4.npz"))
+    ap.add_argument("--policy", default=os.path.expanduser("~/.config/roboarm/push_policy_arm2_latest.npz"))
     ap.add_argument("--episodes", type=int, default=100)
-    ap.add_argument("--seed", type=int, default=21)
+    ap.add_argument("--seed", type=int, default=77)
     ap.add_argument("--stats-only", action="store_true")
-    ap.add_argument("--out", default=os.path.expanduser("~/roboarm_videos/v4"))
+    ap.add_argument("--out", default=os.path.expanduser("~/roboarm_videos/arm2"))
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     res = run(a)
