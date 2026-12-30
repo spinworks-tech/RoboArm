@@ -37,6 +37,20 @@ CLEAR_MM = -1.5        # no other part of the arm may overlap the object by more
 FULL_FLAGS = os.environ.get("ARM_FULL_FLAGS", "1") == "1"   # reachable-contact flags use the clearance rule too (0: old behaviour)
 
 
+def approach(x0, y0, w0, w1):
+    """How the pusher met the object, in the object's radial frame (0 deg = outward, away from the base). -> dict:
+    dir_deg: direction of the push against the outward radial (0 pushes it outward, 180 inward, +-90 sideways);
+    side_mm: where the pusher started along the radial, relative to the object's centre (negative: on the base side);
+    az_deg: the azimuth of the pusher's start seen from the base axis (the arm's turn, J1)."""
+    r = math.hypot(x0, y0) or 1.0
+    u = np.array([x0, y0]) / r
+    v = np.array([-u[1], u[0]])
+    p = np.asarray(w1, float) - np.asarray(w0, float)
+    d = math.degrees(math.atan2(p @ v, p @ u))
+    rel = np.asarray(w0, float) - np.array([x0, y0])
+    return dict(dir_deg=d, side_mm=float(rel @ u), across_mm=float(rel @ v), az_deg=math.degrees(math.atan2(w0[1], w0[0])))
+
+
 def j4_for_gap(gap_mm: float) -> float:
     """J4 (degrees) that gives the fingers an inner gap of gap_mm."""
     return math.degrees((FINGERS_GAP0_MM - gap_mm) / 2.0 / FINGER_MM_PER_RAD)

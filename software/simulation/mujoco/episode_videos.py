@@ -146,9 +146,15 @@ def run(args, film_eps=None):
             a = pol(obs)
             if rec:
                 film.caption, film.sub, film.show_push = f"episode {ep}: push {k + 1}", f"contact {a[0] * 180:+.0f} deg, turn {a[1] * 45:+.0f} deg, length {PUSH_MIN + (a[2] + 1) / 2 * (PUSH_MAX - PUSH_MIN):.0f} mm", True
+            x0, y0 = world.x, world.y
             obs, r, done, info = world.step(a)
             k += 1
-            notes.append(f"push {k}: contact {a[0] * 180:+.0f} deg, turn {a[1] * 45:+.0f} deg, length {PUSH_MIN + (a[2] + 1) / 2 * (PUSH_MAX - PUSH_MIN):.0f} mm -> reward {r:+.2f}, "
+            ap_txt = ""
+            if world.last_push is not None and info["why"] != "unreachable":
+                ap = arm_world.approach(x0, y0, *world.last_push)
+                ap_txt = (f"approach {ap['dir_deg']:+.0f} deg from outward, started {ap['side_mm']:+.0f} mm along the radial "
+                          f"({'base side' if ap['side_mm'] < 0 else 'far side'}), arm azimuth {ap['az_deg']:+.0f} deg, ")
+            notes.append(f"push {k}: contact {a[0] * 180:+.0f} deg, turn {a[1] * 45:+.0f} deg, length {PUSH_MIN + (a[2] + 1) / 2 * (PUSH_MAX - PUSH_MIN):.0f} mm, " + ap_txt + f"-> reward {r:+.2f}, "
                          f"object now at r={math.hypot(world.x, world.y):.0f} mm, gap {world.gap():+.1f} mm" + (", end: " + info["why"] if done else ""))
             if rec:
                 film.show_push = False
