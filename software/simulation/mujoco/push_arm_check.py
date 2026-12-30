@@ -30,7 +30,7 @@ from rl.push_env import FIT_MU, FIT_RHO, MAX_PUSHES, PushEnv, _gyration  # noqa:
 XML = HERE / "braccio_hd1910_light.xml"
 SAFE_DEG = np.array([[-180.0, 180.0], [-120.0, 120.0], [-149.0, 149.0], [-79.8, 71.4]])
 MARGIN_DEG = 5.0
-PUSH_Z, HOVER_Z = 17.0, 45.0     # tip height while pushing / while moving over the object (mm)
+PUSH_Z, HOVER_Z = float(os.environ.get("ROBOARM_PUSH_Z", 17.0)), 45.0     # tip height while pushing / while moving over the object (mm)
 SAMPLE_MM, SPEED_MM_S = 2.0, 30.0
 MAX_JUMP_DEG = 10.0
 CLOSED_J4_DEG = 70.0             # fingers closed: the pusher
