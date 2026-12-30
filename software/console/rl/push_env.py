@@ -9,6 +9,7 @@ One env step = one push primitive:  action a in [-1, 1]^3
 The tip goes down just outside the object at that point, pushes, lifts; then the camera looks again.
 """
 import math
+import os
 
 import numpy as np
 
@@ -28,6 +29,8 @@ OBS_DIM = 4 + OBS_RAYS + 6 + MEMORY + REACH
 # Fitted to pushes in the MuJoCo arm model (simulation/mujoco/fit_flat.py): a wide flat blade turns objects less
 # than one contact point would, so the object's turning resistance is ~2x its radius of gyration; friction low.
 FIT_MU, FIT_RHO = 0.1, 2.0
+RADIUS_COST = float(os.environ.get("ROBOARM_RADIUS_COST", "0"))   # reward cost of pushing the object out towards the edge (0: none)
+R_SOFT = 170.0                    # the cost starts where the object's middle is further than this from the base axis
 R_GONE = (60.0, 215.0)      # an object whose middle is outside this ring is lost for good
 
 
@@ -307,6 +310,7 @@ class PushEnv:
         w0, w1 = self.plan(a)
         self.n += 1
         gap0 = self.gap()
+        r_before = math.hypot(self.x, self.y)
         self.fit_fraction = 0.0
         self.snapped = False
         self.executed = np.clip(np.asarray(a, float), -1, 1)
@@ -326,6 +330,8 @@ class PushEnv:
                 or abs(math.atan2(self.y, self.x)) > math.radians(80)
             ok = self.graspable()
             reward = (gap0 - self.gap()) / 20.0 - 0.02 - (0.03 if snapped else 0.0)
+            if RADIUS_COST:        # moving out past R_SOFT costs, moving back in pays it back (a shaping that cancels over an episode)
+                reward -= RADIUS_COST * (max(math.hypot(self.x, self.y), R_SOFT) - max(r_before, R_SOFT)) / 20.0
             done, info = False, {"why": ""}
             if ok:
                 reward, done, info = reward + 1.0, True, {"why": "grasp"}

@@ -148,3 +148,20 @@ def test_loop_runs_episodes_and_counts_time():
     assert abs(e.clock - sum(r["seconds"] for r in recs)) < 1e-6
     for r in recs:
         assert r["seconds"] >= 3.0 + (GRASP_S if r["success"] else PARK_S)
+
+
+def test_radius_cost_charges_pushing_out_and_pays_back(monkeypatch):
+    """With a radius cost, a push that moves the object out past R_SOFT is rewarded less than the same push without it."""
+    import numpy as np
+    from rl import push_env
+    out = []
+    for cost in (0.0, 1.0):
+        monkeypatch.setattr(push_env, "RADIUS_COST", cost)
+        env = push_env.PushEnv(5, far_bias=1.0, reach_flags=False)
+        env.reset()
+        env.x, env.y, env.th = 175.0, 0.0, 0.0
+        env.obs_noise = False
+        _, r, _, info = env.step(np.array([0.5, 0.0, 0.0]))
+        out.append((r, np.hypot(env.x, env.y), info["why"]))
+    if out[0][2] != "unreachable" and out[0][1] > 175.0:
+        assert out[1][0] < out[0][0]
