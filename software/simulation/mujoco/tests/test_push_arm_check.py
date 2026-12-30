@@ -55,3 +55,25 @@ def test_the_reset_loop_runs_in_the_arm_model():
     recs = run_episodes(world, SimHuman(3.0), lambda w, o: heuristic_policy(w, rng), 3)
     assert len(recs) == 3 and world.clock > 9.0
     assert all(r["why"] in ("grasp", "lost", "out of pushes") for r in recs)
+
+
+def test_clearance_rule_refuses_pushes_that_squeeze_the_object():
+    """No arm part but the finger blades may sit inside the object (2026-12-30: the forearm head pressed a box against the table
+    and the solver threw it ~100 mm). Pushes the rule accepts overlap by at most CLEAR_MM; some random pushes are refused."""
+    import numpy as np
+    import arm_world
+    env = arm_world.ArmPushEnv(5)
+    rng = np.random.default_rng(1)
+    refused = 0
+    for _ in range(80):
+        env.reset()
+        w0, w1 = env.plan(rng.uniform(-1, 1, 3))
+        env.clear_check = False
+        if not env._can_reach(w0, w1):
+            continue
+        env.clear_check = True
+        if env._can_reach(w0, w1):
+            assert env.min_clearance(w0, w1, env._qs)[0] >= arm_world.CLEAR_MM
+        else:
+            refused += 1
+    assert refused > 0

@@ -18,9 +18,11 @@ def main():
     ap.add_argument("--policy", required=True)
     ap.add_argument("--episodes", type=int, default=100)
     ap.add_argument("--seed", type=int, default=77)
+    ap.add_argument("--no-clear", action="store_true", help="the old model, without the clearance rule")
     a = ap.parse_args()
     pol = policy_np.load(a.policy)
     world = ArmPushEnv(a.seed)
+    world.clear_check = not a.no_clear
     human = SimHuman(3.0)
     rig, m, d = world.rig, world.rig.m, world.rig.d
     dof = m.body("box").dofadr[0]
@@ -37,7 +39,7 @@ def main():
         rec.append((d.time, v, d.site_xpos[rig.tcp] * 1000.0, cons, d.qpos[rig.boxq:rig.boxq + 3] * 1000.0))
 
     rig.frame_cb = cb
-    ratios, flagged, n = [], 0, 0
+    ratios, flagged, n, wins = [], 0, 0, []
     for ep in range(a.episodes):
         human.reset(world)
         obs, done, k = world.observe(), False, 0
@@ -47,6 +49,8 @@ def main():
             rec.clear()
             obs, r, done, info = world.step(act)
             k += 1
+            if done:
+                wins.append(info["success"])
             if world.last_push is None or info["why"] == "unreachable":
                 continue
             w0, w1 = world.last_push
@@ -65,6 +69,7 @@ def main():
                         tt, vv, tp, cc, bb = rec[j]
                         print(f"     t={tt:.3f} speed {vv:6.0f} mm/s  tip z {tp[2]:5.1f}  box z {bb[2]:5.1f}  contacts {[(c[0][:14], round(c[1], 2)) for c in cc]}")
     ratios = np.array(ratios)
+    print(f"success {sum(1 for e in wins if e) / len(wins):.2f} over {len(wins)} episodes; refused pushes (noops) {world.noops}, reasons {world.refused}")
     print(f"{n} pushes; moved/length: median {np.median(ratios):.2f}, 90% {np.percentile(ratios, 90):.2f}, max {ratios.max():.2f}; flagged {flagged}")
 
 

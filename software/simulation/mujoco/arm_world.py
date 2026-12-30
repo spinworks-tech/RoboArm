@@ -27,6 +27,10 @@ OPEN_J4_DEG = -79.8    # fingers wide open (model's J4 limit)
 FINGER_MM_PER_RAD = 5.0
 GRASP_Z = 15.0         # tip height when the fingers close (the arm rules keep the tip >= 15 mm)
 FINGERS_GAP0_MM = 12.4  # inner gap of the fingers at J4 = 0 (finger collision boxes)
+BLADE_GEOMS = ("dito_dx_dito_collision", "dito_sx_dito_collision")   # the closed fingers: the only parts that may touch the object
+CLEAR_MM = -1.5        # no other part of the arm may overlap the object by more than 1.5 mm (a 2026-12-30 test: the forearm's head
+                       # pressed the box against the table and the solver threw it ~100 mm, 1 push in 40; over random pushes about
+                       # 30 % put some other arm part more than 1.5 mm into the box: the real arm cannot do those)
 
 
 def j4_for_gap(gap_mm: float) -> float:
@@ -45,6 +49,7 @@ class ArmPushEnv(PushEnv):
         self.shadow = None             # list: for each push, what the flat world predicted and what the arm model did
         self.last_push = None
         self.noops = 0                 # pushes the arm could not or would not do
+        self.clear_check = True        # False: the old behaviour (for comparisons)
         kw.setdefault("kinds", ["box"])
         super().__init__(seed, **kw)
 
@@ -84,8 +89,41 @@ class ArmPushEnv(PushEnv):
         if qs is None:
             self._why = why
             return False
+        if self.clear_check and not self._clear_of_arm(w0, w1, qs):
+            self._why = "the arm would press on the object"
+            return False
         self._qs = qs
         return True
+
+    def _clear_of_arm(self, w0, w1, qs):
+        """Along the whole push, with the object riding ahead of the pusher, does any part of the arm but the finger blades
+        overlap it by more than -CLEAR_MM mm?"""
+        return self.min_clearance(w0, w1, qs)[0] >= CLEAR_MM
+
+    def min_clearance(self, w0, w1, qs):
+        """-> (the smallest distance in mm between the object and any arm part but the finger blades over the whole push,
+        negative = overlapping; the name of that part). Works on its own copy of the simulation state."""
+        rig = self.rig
+        m = rig.m
+        if getattr(self, "_scratch", None) is None:
+            self._scratch = mujoco.MjData(m)
+            self._blades = {m.geom(n).id for n in BLADE_GEOMS}
+            self._others = [g for g in rig.arm_geoms if g not in self._blades]
+        d = self._scratch
+        tips = P.tip_path(w0, w1)
+        fromto = np.zeros(6)
+        h = P.BOX_H / 2
+        best, who = 1e9, None
+        for q, t in zip(qs, tips):
+            x, y = (self.x + t[0] - w0[0]) / 1000.0, (self.y + t[1] - w0[1]) / 1000.0
+            d.qpos[rig.boxq:rig.boxq + 7] = [x, y, h, math.cos(self.th / 2), 0, 0, math.sin(self.th / 2)]
+            rig.pose(q, d)
+            mujoco.mj_forward(m, d)
+            for g in self._others:
+                dist = mujoco.mj_geomDistance(m, d, g, rig.boxg, 0.02, fromto) * 1000.0
+                if dist < best:
+                    best, who = dist, mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_GEOM, g)
+        return best, who
 
     def _on_refused(self, w0, w1):
         self.noops += 1

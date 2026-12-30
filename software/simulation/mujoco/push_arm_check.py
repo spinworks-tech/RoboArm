@@ -78,8 +78,8 @@ class Rig:
         m.geom_friction[self.plane, 0] = FRICTION
         mujoco.mj_setConst(m, self.d)
 
-    def pose(self, q):
-        d = self.d
+    def pose(self, q, d=None):
+        d = self.d if d is None else d
         d.qpos[self.arm_q[:3]] = np.radians(q[:3])
         j4 = np.radians(q[3] if len(q) > 3 else CLOSED_J4_DEG)
         d.qpos[self.arm_q[3]] = j4
