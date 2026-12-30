@@ -5,6 +5,7 @@ Needs mujoco. Used by run_sim_loop.py and tests."""
 from __future__ import annotations
 
 import math
+import os
 import sys
 from pathlib import Path
 
@@ -31,6 +32,9 @@ BLADE_GEOMS = ("dito_dx_dito_collision", "dito_sx_dito_collision")   # the close
 CLEAR_MM = -1.5        # no other part of the arm may overlap the object by more than 1.5 mm (a 2026-12-30 test: the forearm's head
                        # pressed the box against the table and the solver threw it ~100 mm, 1 push in 40; over random pushes about
                        # 30 % put some other arm part more than 1.5 mm into the box: the real arm cannot do those)
+
+
+FULL_FLAGS = os.environ.get("ARM_FULL_FLAGS", "1") == "1"   # reachable-contact flags use the clearance rule too (0: old behaviour)
 
 
 def j4_for_gap(gap_mm: float) -> float:
@@ -73,7 +77,10 @@ class ArmPushEnv(PushEnv):
     _probing = False
 
     def _reach(self):
-        # the reachable-contact flags: the flat check is enough (it accepts exactly what the arm check accepts, tested on 1500 pushes)
+        # the reachable-contact flags. With the clearance rule on, they must use the same rule as the pushes (the flat check
+        # accepts 97 % of random pushes, the arm with clearance only 68 %); without it the flat check is enough
+        if self.clear_check and FULL_FLAGS:
+            return super()._reach()
         self._probing = True
         try:
             return super()._reach()
