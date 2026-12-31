@@ -191,6 +191,16 @@ P 32, D 40, I 0 · angle limits 0-4095 (no limit) · current limit 500 × 6.5 mA
 
 The *Settings* tab shows these next to each value and can fill them back in.
 
+## Learning to push, then grasp (`rl/`, experimental, console only)
+
+The arm has no wrist, so a box wider than the open gripper must be pushed until a narrow side faces the fingers. `rl/` holds a policy that learned where to push, in the MuJoCo simulator (nothing here has run on the real arm yet; no web twin).
+
+- **Result in the simulator** (arm model, 100 episodes, seed 77, with the rule that the forearm may not press on the box): 98 % of boxes reach a pose where the gripper can take them. Far starts (160 to 175 mm) can still creep past the 215 mm edge, because the arm can only push from the base side. A different pusher shape would be the next fix, not another reward.
+- **Policy:** `~/.config/roboarm/push_policy_arm3_latest.npz`. Training is done on cheap CPU machines in the cloud, never on a laptop.
+- **Test on the real arm:** [`rl/REAL_ARM_PROTOCOL.md`](rl/REAL_ARM_PROTOCOL.md): stages 0 to 6 with pass lines, safety rules and what to log (always the pusher's approach angles). Still to build first: `perception.py` (D415), `real_env.py` (the real-arm world) and a camera-to-table calibration good to a few mm.
+- **Hardware:** the policy and the camera step are light, so the Linux PC that drives the arm is enough for stages 0 to 5. A Raspberry Pi 4 can run the SO-ARM102 reset arm, but would struggle with the MuJoCo reach checks, the D415 driver build and the fine-tuning in stage 6 (an estimate, not measured). If one small computer must do everything, take a Pi 5 or a mini PC, and test it first.
+- **Simulator checks:** `simulation/mujoco/kick_diag.py` (objects thrown), `drift_diag.py` (outward drift and approach angles), `reach_clear.py` (what the clearance rule refuses).
+
 ## References
 
 - FeetechURT2 test bench (separate project): earlier HD1910M findings: HLS layout, speed unit, EEPROM lock, mode 4
